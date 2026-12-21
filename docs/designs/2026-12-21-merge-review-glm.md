@@ -1,6 +1,7 @@
 # huanyu-lumen — GLM × Gemini 方案对照与冲突裁决清单（GLM 5.4，2026-12-21）
 
 > 目的：汇总前的差异盘点。两边都是用户分别经 `grilling` 拍板的，冲突项需用户再裁一次；裁完后由一方统一写 `*-final.md` 并补 ADR。
+> **裁决结果（2026-12-21）**：用户对 C1–C12 全部采纳"推荐"列；已记入 [决策对齐 GLM v2](2026-12-21-decision-alignment-glm.md)。
 > 输入：GLM [决策对齐摘要](2026-12-21-decision-alignment-glm.md) / [架构设计 GLM 版](2026-12-21-architecture-design-glm.md)；Gemini [决策对齐摘要](2026-12-21-decision-alignment-gemini.md) / [架构设计](2026-12-21-architecture-design-gemini.md) / [实现计划](../plans/2026-12-21-implementation-plan-gemini.md)。
 
 ## 1. 直接采纳（Gemini 更好、与 GLM 决策无冲突）

@@ -1,6 +1,8 @@
-# huanyu-lumen — 架构设计（GLM 5.4 版 v1.0）
+# huanyu-lumen — 架构设计（GLM 5.4 版 v1.1）
 
-> 与 Gemini v1.1 并列的独立设计稿，供汇总；Gemini 的 v1.1 设计、ADR 0001–0005 与脚手架位于分支 `prototype/spike-0-wgpu`（`docs/designs/2026-12-21-architecture-design.md`、`docs/adr/`），main 上不存在。差异对照见 §9，决策基线见 [决策对齐摘要](2026-12-21-decision-alignment-glm.md)，证据见 `docs/research/`。标注【待原型 E1 / E2 / E5'】的结论待回填。
+> **v1.1 修订记录（2026-12-21，依据 [决策对齐 v2](2026-12-21-decision-alignment-glm.md) 的 12 项裁决）**：① 命令核接口改为 Gemini 提出的 `EditorSession` 四入口（`validate / commit / undo·redo / query_context`），两级 apply 作为 `commit` 的策略参数，取代 §7 的 `EditCommand + apply` 表述；② 采纳 Gemini 的 5 项量化红线、标准 1080p60 样例工程包、`cpal` 音频主时钟与 P0/P1/P2 三级 DAG、语义缩放三层降级、画布框选加缩放与 `user_manual` 锁；③ 字幕排版由 DirectWrite/CoreText 改为 `cosmic-text`（§8）；④ v0.1 画幅仅 16:9（§1）；⑤ 预览通道若 (a1) 不过，(a2) DirectComposition 为后备，需携带未合并的 wry PR #1762（§8）；⑥ 新增硬约束：应用内无 LLM BYOK，深度校对经外部 Agent；⑦ CLI 契约对齐 oil-studio 并随仓 SKILL，MCP 为薄壳。下文未逐句改写，以修订记录为准。
+>
+> 与 Gemini 设计并列的独立设计稿，供汇总；Gemini 的设计位于分支 `prototype/spike-0-wgpu`（v1.1）与 `docs/designs/2026-12-21-architecture-design-gemini.md`。差异对照见 [冲突裁决清单](2026-12-21-merge-review-glm.md)，证据见 `docs/research/`。标注【待原型 E1 / E2 / E5'】的结论待回填。
 
 ## 0. 一页总览
 - **一句话**：以**语义事件流**为统一变量的录屏剪辑器——采集层产出它，剪辑层按它编辑，导出层从它渲染，Agent 层基于它提案。
