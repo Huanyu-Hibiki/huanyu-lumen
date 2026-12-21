@@ -10,6 +10,8 @@ description = "huanyu-lumen engineering guardrails: AGENTS.md size cap, source f
 
 [dependencies]
 lumen-ir = { workspace = true }
+lumen-media = { workspace = true }
+thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

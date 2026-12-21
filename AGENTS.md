@@ -24,6 +24,7 @@
 - 快测：`cargo test --workspace`
 - 重测：快测 + `cargo clippy --workspace --all-targets -- -D warnings` + `cargo deny check` + `cargo about generate about.hbs -o THIRD_PARTY_NOTICES` + `cargo xtask check-guardrails`（M1-1 起加 `npm run build`）
 - 纪律：公开接缝 → 1 红 → 最小绿；重构留给 `code-review`；双模型交叉审查（一方实现、另一方双轴 `code-review`）；同前提连修 2 轮失败转 `bug-fix`。
+- 标准样例包（M0-3）：`cargo run --release -p xtask -- sample gen`（Media Foundation 真编码，debug 渲染过慢须 release；`--null-encoder` 便携干跑）
 
 ## 跨项目复利指针（`agent-kit/runtime/compound.py list --stack rust|tauri`）
 - `cargo-windows-tun-proxy-stall`：cargo 不读系统代理，本机已在 `~/.cargo/config.toml` 配 `[http] proxy`

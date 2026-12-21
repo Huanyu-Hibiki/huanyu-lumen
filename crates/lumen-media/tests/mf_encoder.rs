@@ -5,7 +5,8 @@
 #![cfg(windows)]
 
 use lumen_media::{
-    EncoderConfig, EncoderError, NullEncoder, VideoEncoder, WinMfEncoder, mp4_top_level_boxes,
+    EncoderConfig, EncoderError, NullEncoder, VideoEncoder, WinMfEncoder, mp4_duration_seconds,
+    mp4_top_level_boxes,
 };
 
 fn config(width: u32, height: u32, fps: u32) -> EncoderConfig {
@@ -39,7 +40,7 @@ fn encodes_frames_into_a_well_formed_mp4() {
     let bytes = std::fs::read(&path).unwrap();
     assert!(bytes.len() > 1_000, "file too small: {} bytes", bytes.len());
     let boxes = mp4_top_level_boxes(&bytes);
-    let types: Vec<&[u8]> = boxes.iter().map(|(k, _)| k.as_slice()).collect();
+    let types: Vec<&[u8]> = boxes.iter().map(|(k, _, _)| k.as_slice()).collect();
     assert_eq!(types.first(), Some(&b"ftyp".as_slice()), "boxes: {types:?}");
     assert!(
         types.contains(&b"moov".as_slice()),
@@ -50,12 +51,19 @@ fn encodes_frames_into_a_well_formed_mp4() {
         "mdat box missing: {types:?}"
     );
     // Every byte of the file belongs to exactly one top-level box.
-    let covered: usize = boxes.iter().map(|(_, s)| *s as usize).sum();
+    let covered: usize = boxes.iter().map(|(_, _, s)| *s as usize).sum();
     assert_eq!(covered, bytes.len());
     // The MP4 `moov` box names the codec: "avc1" (H.264) must appear in the sample entry.
     assert!(
         bytes.windows(4).any(|w| w == b"avc1"),
         "no avc1 sample description"
+    );
+    // The container must declare the real presentation length: 30 frames at 30fps = 1s.
+    // (An independent mvhd check is what caught a 100x timestamp unit error in M0-3.)
+    let duration = mp4_duration_seconds(&bytes).unwrap();
+    assert!(
+        (duration - 1.0).abs() < 0.05,
+        "declared duration {duration}s, expected ~1.0s"
     );
 }
 

@@ -173,10 +173,11 @@ impl VideoEncoder for WinMfEncoder {
             let sample = MFCreateSample().map_err(mf_err("MFCreateSample"))?;
             sample.AddBuffer(&buffer).map_err(mf_err("AddBuffer"))?;
             sample
-                .SetSampleTime(pts_us / 10)
+                .SetSampleTime(pts_us * 10)
                 .map_err(mf_err("SetSampleTime"))?;
+            // Media Foundation counts time in 100ns units: one frame = 10_000_000 / fps.
             sample
-                .SetSampleDuration(1_000_000 / i64::from(self.config.fps) / 10)
+                .SetSampleDuration(10_000_000 / i64::from(self.config.fps))
                 .map_err(mf_err("SetSampleDuration"))?;
             writer
                 .WriteSample(self.stream, &sample)
@@ -211,8 +212,8 @@ impl Drop for WinMfEncoder {
     }
 }
 
-/// Parses the top-level ISO BMFF boxes of an MP4 file: `(type, size)` in order.
-pub fn mp4_top_level_boxes(bytes: &[u8]) -> Vec<([u8; 4], u32)> {
+/// Parses the top-level ISO BMFF boxes of an MP4 file: `(type, offset, size)` in order.
+pub fn mp4_top_level_boxes(bytes: &[u8]) -> Vec<([u8; 4], usize, u32)> {
     let mut boxes = Vec::new();
     let mut offset = 0usize;
     while offset + 8 <= bytes.len() {
@@ -221,8 +222,47 @@ pub fn mp4_top_level_boxes(bytes: &[u8]) -> Vec<([u8; 4], u32)> {
         if size < 8 || offset + size as usize > bytes.len() {
             break;
         }
-        boxes.push((kind, size));
+        boxes.push((kind, offset, size));
         offset += size as usize;
     }
     boxes
+}
+
+/// Presentation duration declared by the `mvhd` box, in seconds (v0 and v1 boxes).
+pub fn mp4_duration_seconds(bytes: &[u8]) -> Option<f64> {
+    fn child_boxes(bytes: &[u8], start: usize, end: usize) -> Option<Vec<([u8; 4], usize, u32)>> {
+        let mut out = Vec::new();
+        let mut offset = start;
+        while offset + 8 <= end {
+            let size = u32::from_be_bytes(bytes[offset..offset + 4].try_into().ok()?);
+            let kind: [u8; 4] = bytes[offset + 4..offset + 8].try_into().ok()?;
+            if size < 8 || offset + size as usize > end {
+                break;
+            }
+            out.push((kind, offset, size));
+            offset += size as usize;
+        }
+        Some(out)
+    }
+    let (_, moov, size) = mp4_top_level_boxes(bytes)
+        .into_iter()
+        .find(|(k, _, _)| k == b"moov")?;
+    let (_, mvhd, _) = child_boxes(bytes, moov + 8, moov + size as usize)?
+        .into_iter()
+        .find(|(k, _, _)| k == b"mvhd")?;
+    let be = |range: std::ops::Range<usize>| -> Option<u64> {
+        let v = bytes.get(range)?;
+        match v.len() {
+            4 => Some(u64::from(u32::from_be_bytes(v.try_into().ok()?))),
+            8 => Some(u64::from_be_bytes(v.try_into().ok()?)),
+            _ => None,
+        }
+    };
+    let version = *bytes.get(mvhd + 8)?;
+    let (timescale, duration) = if version == 1 {
+        (be(mvhd + 28..mvhd + 32)?, be(mvhd + 32..mvhd + 40)?)
+    } else {
+        (be(mvhd + 20..mvhd + 24)?, be(mvhd + 24..mvhd + 28)?)
+    };
+    (timescale > 0).then(|| duration as f64 / timescale as f64)
 }

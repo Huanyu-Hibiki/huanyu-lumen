@@ -11,4 +11,4 @@ pub mod mf;
 
 pub use encoder::{EncoderConfig, EncoderError, NullEncoder, VideoEncoder};
 #[cfg(windows)]
-pub use mf::{WinMfEncoder, mp4_top_level_boxes};
+pub use mf::{WinMfEncoder, mp4_duration_seconds, mp4_top_level_boxes};
