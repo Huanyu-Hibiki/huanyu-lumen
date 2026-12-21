@@ -16,6 +16,7 @@ pub mod model;
 pub mod payload;
 pub mod projection;
 pub mod session;
+pub mod store;
 pub mod time;
 
 pub use command::{ApplyPolicy, Command, Transaction};
@@ -30,4 +31,5 @@ pub use model::{
 pub use payload::{Payload, WordSpan, ZoomOrigin};
 pub use projection::{project_source_to_timeline, project_timeline_to_source, timeline_duration};
 pub use session::{CommitReceipt, CommitStatus, EditorSession, ValidationReport};
+pub use store::{DirProjectStore, MemProjectStore, ProjectStore, StoreError, StoredProject};
 pub use time::TimeUs;
