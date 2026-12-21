@@ -10,6 +10,8 @@ description = "Pure domain core for huanyu-lumen: Project IR v2, microsecond sou
 
 [dependencies]
 serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
+tempfile = "3"

@@ -17,13 +17,14 @@ pub enum MaterialKind {
 }
 
 /// Read-only media asset, decoupled from tracks and referenced by stable ID.
+///
+/// Field order matches the §5.2 literal so the canonical serialization *is* the design
+/// document (only the `materials` map is key-sorted); this keeps `project_fingerprint`
+/// reproducible by independent tools.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Material {
     pub kind: MaterialKind,
     pub rel_path: String,
-    pub duration_us: TimeUs,
-    /// Offset of this track's source zero relative to the recording base `t0`.
-    pub origin_us: TimeUs,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -32,6 +33,9 @@ pub struct Material {
     pub sample_rate: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<u32>,
+    pub duration_us: TimeUs,
+    /// Offset of this track's source zero relative to the recording base `t0`.
+    pub origin_us: TimeUs,
     /// Present for screen video (explicitly `false` when the cursor is composited later,
     /// never baked); omitted for camera and audio materials, as in the §5.2 literal.
     #[serde(default, skip_serializing_if = "Option::is_none")]

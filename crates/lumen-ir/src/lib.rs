@@ -8,11 +8,13 @@
 //!
 //! This crate must stay free of OS, GPU and async-runtime dependencies.
 
+pub mod fingerprint;
 pub mod model;
 pub mod payload;
 pub mod projection;
 pub mod time;
 
+pub use fingerprint::{ContextInputs, Fingerprint, context_fingerprint};
 pub use model::{
     AnchorKind, Background, BackgroundKind, Canvas, CursorStyle, Marker, Material, MaterialKind,
     ProjectIr, SCHEMA_VERSION, Segment, SegmentAnchor, SourceAnchor, Telemetry, Track, TrackKind,
