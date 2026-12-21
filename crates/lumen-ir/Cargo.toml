@@ -1,0 +1,15 @@
+[package]
+name = "lumen-ir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pure domain core for huanyu-lumen: Project IR v2, microsecond source-time projection, EditorSession transactions, semantic zoom planning, webcam avoidance and step derivation. Zero OS/GPU/async dependencies."
+
+[dependencies]
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

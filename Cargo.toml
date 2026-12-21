@@ -2,7 +2,7 @@
 # 架构真相源：docs/designs/2026-12-21-architecture-design-final.md §4
 [workspace]
 resolver = "3"
-members = ["xtask"]
+members = ["crates/*", "xtask"]
 # 隔离实验原型有独立 target，绝不进入产品构建（决策 C8）
 exclude = ["experiments", ".scratch"]
 
@@ -13,6 +13,10 @@ rust-version = "1.85"
 authors = ["Huanyu"]
 license = "AGPL-3.0-only"
 publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [profile.release]
 codegen-units = 1

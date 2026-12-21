@@ -1,0 +1,52 @@
+{
+  "schema_version": 2,
+  "project_id": "01J...",
+  "canvas": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 60,
+    "aspect": "16:9",
+    "background": { "kind": "gradient", "angle_deg": 135, "stops": ["#131b2e", "#090d17"] },
+    "padding_ratio": 0.06,
+    "corner_radius_px": 16.0,
+    "shadow_intensity": 0.35
+  },
+  "materials": {
+    "m_screen": { "kind": "screen_video", "rel_path": "media/screen-000.mp4", "width": 2560, "height": 1440, "duration_us": 30000000, "origin_us": 0, "has_cursor_baked": false },
+    "m_camera": { "kind": "camera_video", "rel_path": "media/camera.mp4", "width": 1920, "height": 1080, "duration_us": 30000000, "origin_us": 12000 },
+    "m_mic":    { "kind": "mic_audio", "rel_path": "media/mic.wav", "sample_rate": 48000, "channels": 1, "duration_us": 30000000, "origin_us": 0 }
+  },
+  "telemetry": {
+    "input": "telemetry/input.jsonl",
+    "semantic": "telemetry/semantic.jsonl"
+  },
+  "transcript": {
+    "rel_path": "transcript/raw.json",
+    "model": "ggml-small",
+    "engine": "whisper-vulkan"
+  },
+  "tracks": [
+    {
+      "id": "t_main",
+      "kind": "main_video",
+      "segments": [
+        { "id": "s1", "material_id": "m_screen", "source": [0, 30000000], "speed": 1.0, "payload": { "type": "plain" } }
+      ]
+    },
+    {
+      "id": "t_camera",
+      "kind": "camera",
+      "segments": [
+        { "id": "c1", "material_id": "m_camera", "source": [0, 30000000], "speed": 1.0, "payload": { "type": "camera", "layout": "pip_auto_avoid", "shape": "rounded", "mirror": false, "size": 0.20, "margin": 0.03 } }
+      ]
+    },
+    {
+      "id": "t_audio_mic",
+      "kind": "audio",
+      "segments": [
+        { "id": "a1", "material_id": "m_mic", "source": [0, 30000000], "speed": 1.0, "payload": { "type": "audio", "gain_db": 0.0, "muted": false } }
+      ]
+    }
+  ],
+  "cursor": { "visible": true, "smoothing": 0.35, "size_scale": 1.15, "click_ripple": true }
+}
