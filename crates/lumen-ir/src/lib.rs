@@ -14,6 +14,7 @@ pub mod error;
 pub mod fingerprint;
 pub mod framing;
 pub mod model;
+pub mod package;
 pub mod payload;
 pub mod projection;
 pub mod session;
@@ -34,6 +35,7 @@ pub use model::{
     ProjectIr, SCHEMA_VERSION, Segment, SegmentAnchor, SourceAnchor, Telemetry, Track, TrackKind,
     Transcript,
 };
+pub use package::{Generator, Manifest, PackageError, ProjectPackage};
 pub use payload::{Payload, WordSpan, ZoomOrigin};
 pub use projection::{project_source_to_timeline, project_timeline_to_source, timeline_duration};
 pub use session::{CommitReceipt, CommitStatus, EditorSession, ValidationReport};

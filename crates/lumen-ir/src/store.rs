@@ -48,6 +48,29 @@ pub struct StoredProject {
     pub transcript_json: Option<Vec<u8>>,
 }
 
+impl std::fmt::Debug for StoredProject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredProject")
+            .field("ir", &self.ir)
+            .field(
+                "input_jsonl",
+                &format_args!("{} bytes", self.input_jsonl.len()),
+            )
+            .field(
+                "semantic_jsonl",
+                &format_args!("{} bytes", self.semantic_jsonl.len()),
+            )
+            .field(
+                "transcript_json",
+                &self
+                    .transcript_json
+                    .as_ref()
+                    .map_or("none".to_owned(), |b| format!("{} bytes", b.len())),
+            )
+            .finish()
+    }
+}
+
 impl StoredProject {
     pub fn context_inputs(&self) -> ContextInputs<'_> {
         ContextInputs {
@@ -102,7 +125,7 @@ pub trait ProjectStore {
 }
 
 /// In-memory adapter: drives unit and UI tests; `write_atomic` is trivially atomic.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct MemProjectStore {
     files: BTreeMap<String, Vec<u8>>,
 }
@@ -115,6 +138,11 @@ impl MemProjectStore {
     pub fn insert(&mut self, rel_path: &str, bytes: impl Into<Vec<u8>>) -> &mut Self {
         self.files.insert(rel_path.into(), bytes.into());
         self
+    }
+
+    /// Removes a file; lets tests inject "file missing on disk" faults.
+    pub fn remove(&mut self, rel_path: &str) -> Option<Vec<u8>> {
+        self.files.remove(rel_path)
     }
 }
 

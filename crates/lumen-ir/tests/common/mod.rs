@@ -1,6 +1,8 @@
 //! Fixtures and helpers shared by the `EditorSession` integration tests.
 #![allow(dead_code)]
 
+pub mod package;
+
 use lumen_ir::{
     AnchorKind, ApplyPolicy, Command, EditorSession, Fingerprint, Payload, ProjectIr, Segment,
     SegmentAnchor, SourceAnchor, TimeUs, Transaction, ZoomOrigin,

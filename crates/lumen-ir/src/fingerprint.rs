@@ -24,7 +24,7 @@ impl fmt::Display for Fingerprint {
     }
 }
 
-fn sha256(bytes: &[u8]) -> Fingerprint {
+pub(crate) fn sha256(bytes: &[u8]) -> Fingerprint {
     Fingerprint(format!("sha256:{:x}", Sha256::digest(bytes)))
 }
 
