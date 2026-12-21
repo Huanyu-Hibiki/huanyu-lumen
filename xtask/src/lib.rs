@@ -3,6 +3,8 @@
 //! Single deep entry point: [`check_guardrails`] walks a repository root and
 //! returns every violation. The `xtask` binary is a thin exit-code wrapper.
 
+pub mod sample;
+
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
