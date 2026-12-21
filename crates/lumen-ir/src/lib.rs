@@ -8,12 +8,19 @@
 //!
 //! This crate must stay free of OS, GPU and async-runtime dependencies.
 
+pub mod command;
+pub mod context;
+pub mod error;
 pub mod fingerprint;
 pub mod model;
 pub mod payload;
 pub mod projection;
+pub mod session;
 pub mod time;
 
+pub use command::{ApplyPolicy, Command, Transaction};
+pub use context::{ContextItem, ContextQuery, ProjectContext};
+pub use error::IrError;
 pub use fingerprint::{ContextInputs, Fingerprint, context_fingerprint};
 pub use model::{
     AnchorKind, Background, BackgroundKind, Canvas, CursorStyle, Marker, Material, MaterialKind,
@@ -21,5 +28,6 @@ pub use model::{
     Transcript,
 };
 pub use payload::{Payload, WordSpan, ZoomOrigin};
-pub use projection::{project_source_to_timeline, project_timeline_to_source};
+pub use projection::{project_source_to_timeline, project_timeline_to_source, timeline_duration};
+pub use session::{CommitReceipt, CommitStatus, EditorSession, ValidationReport};
 pub use time::TimeUs;

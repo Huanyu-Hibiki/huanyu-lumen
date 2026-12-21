@@ -1,0 +1,63 @@
+use thiserror::Error;
+
+use crate::command::Command;
+use crate::fingerprint::Fingerprint;
+use crate::time::TimeUs;
+
+/// Every way the transaction core can refuse or fail an operation. Each stale
+/// variant carries both sides so callers can report the latest state (decision I4).
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum IrError {
+    #[error("stale project fingerprint: expected {expected}, actual {actual}")]
+    StaleFingerprint {
+        expected: Fingerprint,
+        actual: Fingerprint,
+    },
+    #[error("stale context fingerprint: expected {expected}, actual {actual}")]
+    StaleContext {
+        expected: Fingerprint,
+        actual: Fingerprint,
+    },
+    #[error("context fingerprint unavailable in this session; cannot verify expected {expected}")]
+    ContextUnavailable { expected: Fingerprint },
+    #[error(
+        "`{command}` changes timeline or picture and cannot be applied Immediate; submit it as a Proposal"
+    )]
+    ImmediateNotAllowed { command: &'static str },
+    #[error("stale subtitle text for cue `{cue_id}`: expected {expected:?}, actual {actual:?}")]
+    StaleText {
+        cue_id: String,
+        expected: Option<String>,
+        actual: Option<String>,
+    },
+    #[error("segment `{segment_id}` exists but is not a {expected}")]
+    WrongSegmentKind {
+        segment_id: String,
+        expected: &'static str,
+    },
+    #[error("unknown segment `{segment_id}`")]
+    UnknownSegment { segment_id: String },
+    #[error("invalid split point {timeline_us}: not strictly inside a main_video segment")]
+    InvalidSplitPoint { timeline_us: TimeUs },
+    #[error("invalid zoom cue `{segment_id}`: {reason}")]
+    InvalidZoom {
+        segment_id: String,
+        reason: &'static str,
+    },
+    #[error("nothing to undo")]
+    NothingToUndo,
+    #[error("nothing to redo")]
+    NothingToRedo,
+    #[error("a proposal is already pending; accept or reject it first")]
+    ProposalPending,
+    #[error("no proposal pending")]
+    NoProposal,
+}
+
+impl IrError {
+    pub fn immediate_not_allowed(command: &Command) -> Self {
+        IrError::ImmediateNotAllowed {
+            command: command.name(),
+        }
+    }
+}

@@ -156,6 +156,31 @@ pub struct Marker {
     pub label: String,
 }
 
+/// ProjectIr accessors used by the transaction core.
+impl ProjectIr {
+    pub fn track(&self, kind: TrackKind) -> Option<&Track> {
+        self.tracks.iter().find(|t| t.kind == kind)
+    }
+
+    pub fn track_mut(&mut self, kind: TrackKind) -> Option<&mut Track> {
+        self.tracks.iter_mut().find(|t| t.kind == kind)
+    }
+
+    pub fn segment(&self, segment_id: &str) -> Option<&Segment> {
+        self.tracks
+            .iter()
+            .flat_map(|t| t.segments.iter())
+            .find(|s| s.id == segment_id)
+    }
+
+    pub fn segment_mut(&mut self, segment_id: &str) -> Option<&mut Segment> {
+        self.tracks
+            .iter_mut()
+            .flat_map(|t| t.segments.iter_mut())
+            .find(|s| s.id == segment_id)
+    }
+}
+
 /// Canonical single source of truth stored in `.lumenproj/project.json` (v2).
 ///
 /// Unknown top-level fields are rejected so no field can be silently dropped, which

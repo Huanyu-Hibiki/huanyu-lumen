@@ -11,8 +11,24 @@ fn media_tracks(ir: &ProjectIr) -> impl Iterator<Item = &Track> {
     })
 }
 
+/// Total timeline length of the `main_video` track (zero when there is none).
+pub fn timeline_duration(ir: &ProjectIr) -> TimeUs {
+    TimeUs(
+        media_tracks(ir)
+            .filter(|t| t.kind == TrackKind::MainVideo)
+            .flat_map(|t| t.segments.iter())
+            .filter_map(|seg| match &seg.anchor {
+                SegmentAnchor::Media { source, speed, .. } => {
+                    Some(segment_timeline_length(*source, *speed))
+                }
+                SegmentAnchor::Derived { .. } => None,
+            })
+            .sum(),
+    )
+}
+
 /// Timeline length of a media range: `(end - start) / speed`, rounded to whole microseconds.
-fn timeline_duration(source: [TimeUs; 2], speed: f64) -> i64 {
+pub(crate) fn segment_timeline_length(source: [TimeUs; 2], speed: f64) -> i64 {
     ((source[1].0 - source[0].0) as f64 / speed).round() as i64
 }
 
@@ -45,7 +61,7 @@ pub fn project_source_to_timeline(
                 let offset = ((source_us.0 - source[0].0) as f64 / speed).round() as i64;
                 return Some(TimeUs(cursor_us + offset));
             }
-            cursor_us += timeline_duration(*source, *speed);
+            cursor_us += segment_timeline_length(*source, *speed);
         }
     }
     None
@@ -77,7 +93,7 @@ pub fn project_timeline_to_source(
             else {
                 continue;
             };
-            let dur = timeline_duration(*source, *speed);
+            let dur = segment_timeline_length(*source, *speed);
             let inside = if Some(idx) == last_idx {
                 t >= cursor_us && t <= cursor_us + dur
             } else {

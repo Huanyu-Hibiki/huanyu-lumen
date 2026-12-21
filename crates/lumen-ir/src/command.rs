@@ -1,0 +1,247 @@
+use serde::{Deserialize, Serialize};
+
+use crate::error::IrError;
+use crate::model::{ProjectIr, Segment, TrackKind};
+use crate::payload::Payload;
+use crate::time::TimeUs;
+
+/// How a transaction is allowed to land (architecture §5.3, decision I4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplyPolicy {
+    /// Applied at once. Only permitted for commands that touch neither timeline nor
+    /// picture (subtitle text, step titles, markers).
+    Immediate,
+    /// Staged for review; applied only when accepted, as a single undo step.
+    #[default]
+    Proposal,
+}
+
+/// One atomic edit. Time fields are [`TimeUs`]; derived tracks never need rewriting
+/// because they are source-anchored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Command {
+    /// Splits the `main_video` segment containing `timeline_us` into two.
+    SplitMainAt { timeline_us: TimeUs },
+    /// Removes a segment from its track; the timeline ripples automatically.
+    DeleteSegment { segment_id: String },
+    /// Inserts or replaces a zoom cue by segment ID.
+    UpsertZoom { segment: Segment },
+    /// Replaces a subtitle cue's text. `expected_text` is a compare-and-swap guard.
+    SetSubtitleText {
+        cue_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_text: Option<String>,
+        new_text: String,
+    },
+    /// Renames a step.
+    SetStepTitle { step_id: String, new_title: String },
+}
+
+impl Command {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Command::SplitMainAt { .. } => "split_main_at",
+            Command::DeleteSegment { .. } => "delete_segment",
+            Command::UpsertZoom { .. } => "upsert_zoom",
+            Command::SetSubtitleText { .. } => "set_subtitle_text",
+            Command::SetStepTitle { .. } => "set_step_title",
+        }
+    }
+
+    /// Whether this command may be applied with [`ApplyPolicy::Immediate`].
+    pub fn is_immediate_safe(&self) -> bool {
+        matches!(
+            self,
+            Command::SetSubtitleText { .. } | Command::SetStepTitle { .. }
+        )
+    }
+}
+
+/// An atomic edit batch submitted to the transaction core.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Transaction {
+    pub policy: ApplyPolicy,
+    /// CAS guard on the project: must equal the current `project_fingerprint` when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_project: Option<crate::Fingerprint>,
+    /// CAS guard on the read-only inputs: must equal the session's context fingerprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_context: Option<crate::Fingerprint>,
+    pub summary: String,
+    pub commands: Vec<Command>,
+}
+
+/// Applies one command in place. Fails without leaving a partial edit of `ir`
+/// (callers apply onto a scratch clone so a failed transaction never lands partially).
+pub(crate) fn apply(ir: &mut ProjectIr, cmd: &Command) -> Result<(), IrError> {
+    match cmd {
+        Command::SetStepTitle { step_id, new_title } => {
+            let seg = segment_or_unknown(ir, step_id)?;
+            match &mut seg.payload {
+                Payload::Step { title, .. } => *title = new_title.clone(),
+                _ => {
+                    return Err(IrError::WrongSegmentKind {
+                        segment_id: step_id.clone(),
+                        expected: "step",
+                    });
+                }
+            }
+            Ok(())
+        }
+        Command::SetSubtitleText {
+            cue_id,
+            expected_text,
+            new_text,
+        } => {
+            let seg = segment_or_unknown(ir, cue_id)?;
+            match &mut seg.payload {
+                Payload::Subtitle { text, .. } => {
+                    if let Some(expected) = expected_text {
+                        if text != expected {
+                            return Err(IrError::StaleText {
+                                cue_id: cue_id.clone(),
+                                expected: Some(expected.clone()),
+                                actual: Some(text.clone()),
+                            });
+                        }
+                    }
+                    *text = new_text.clone();
+                }
+                _ => {
+                    return Err(IrError::WrongSegmentKind {
+                        segment_id: cue_id.clone(),
+                        expected: "subtitle",
+                    });
+                }
+            }
+            Ok(())
+        }
+        Command::UpsertZoom { segment } => {
+            validate_zoom(segment)?;
+            let track = ir
+                .track_mut(TrackKind::Zoom)
+                .ok_or_else(|| IrError::UnknownSegment {
+                    segment_id: segment.id.clone(),
+                })?;
+            match track.segments.iter_mut().find(|s| s.id == segment.id) {
+                Some(existing) => *existing = segment.clone(),
+                None => track.segments.push(segment.clone()),
+            }
+            Ok(())
+        }
+        Command::SplitMainAt { timeline_us } => split_main_at(ir, *timeline_us),
+        Command::DeleteSegment { segment_id } => {
+            let mut removed = false;
+            for track in &mut ir.tracks {
+                let before = track.segments.len();
+                track.segments.retain(|s| s.id != *segment_id);
+                removed |= track.segments.len() != before;
+            }
+            if removed {
+                Ok(())
+            } else {
+                Err(IrError::UnknownSegment {
+                    segment_id: segment_id.clone(),
+                })
+            }
+        }
+    }
+}
+
+fn segment_or_unknown<'a>(ir: &'a mut ProjectIr, id: &str) -> Result<&'a mut Segment, IrError> {
+    ir.segment_mut(id).ok_or_else(|| IrError::UnknownSegment {
+        segment_id: id.into(),
+    })
+}
+
+/// Structural checks for a zoom cue before it may enter the zoom track.
+fn validate_zoom(seg: &Segment) -> Result<(), IrError> {
+    use crate::model::SegmentAnchor;
+    let invalid = |reason: &'static str| IrError::InvalidZoom {
+        segment_id: seg.id.clone(),
+        reason,
+    };
+    let Payload::Zoom { scale, .. } = &seg.payload else {
+        return Err(invalid("payload must be a zoom"));
+    };
+    let SegmentAnchor::Derived { anchor } = &seg.anchor else {
+        return Err(invalid("zoom cues must carry a source anchor"));
+    };
+    if anchor.source[1].0 <= anchor.source[0].0 {
+        return Err(invalid("source range must be non-empty"));
+    }
+    if !scale.is_finite() || *scale <= 1.0 {
+        return Err(invalid("scale must be greater than 1.0"));
+    }
+    Ok(())
+}
+
+/// Splits the `main_video` segment strictly containing `timeline_us`. The left half
+/// keeps the segment ID; the right half gets a deterministic `{id}_r` so the same
+/// transaction yields the same fingerprint on every machine.
+fn split_main_at(ir: &mut ProjectIr, timeline_us: TimeUs) -> Result<(), IrError> {
+    use crate::model::SegmentAnchor;
+    let invalid = || IrError::InvalidSplitPoint { timeline_us };
+    let track = ir.track(TrackKind::MainVideo).ok_or_else(invalid)?;
+
+    // Phase 1 (read-only): locate the segment strictly containing `timeline_us`.
+    let mut cursor_us = 0_i64;
+    let mut hit = None;
+    for (idx, seg) in track.segments.iter().enumerate() {
+        let SegmentAnchor::Media { source, speed, .. } = &seg.anchor else {
+            continue;
+        };
+        let dur = crate::projection::segment_timeline_length(*source, *speed);
+        if timeline_us.0 > cursor_us && timeline_us.0 < cursor_us + dur {
+            let offset_src = ((timeline_us.0 - cursor_us) as f64 * speed).round() as i64;
+            let split_src = TimeUs(source[0].0 + offset_src);
+            if split_src.0 > source[0].0 && split_src.0 < source[1].0 {
+                hit = Some((idx, split_src));
+            }
+            break;
+        }
+        cursor_us += dur;
+    }
+    let (idx, split_src) = hit.ok_or_else(invalid)?;
+
+    // Phase 2: derive a project-unique, deterministic ID for the right half.
+    let orig = track.segments[idx].clone();
+    let SegmentAnchor::Media {
+        material_id,
+        source,
+        speed,
+    } = orig.anchor
+    else {
+        return Err(invalid());
+    };
+    let mut right_id = format!("{}_r", orig.id);
+    while ir.segment(&right_id).is_some() {
+        right_id.push_str("_r");
+    }
+
+    // Phase 3 (write): replace with left, insert right.
+    let left = Segment {
+        id: orig.id.clone(),
+        anchor: SegmentAnchor::Media {
+            material_id: material_id.clone(),
+            source: [source[0], split_src],
+            speed,
+        },
+        payload: orig.payload.clone(),
+    };
+    let right = Segment {
+        id: right_id,
+        anchor: SegmentAnchor::Media {
+            material_id,
+            source: [split_src, source[1]],
+            speed,
+        },
+        payload: orig.payload.clone(),
+    };
+    let track = ir.track_mut(TrackKind::MainVideo).ok_or_else(invalid)?;
+    track.segments[idx] = left;
+    track.segments.insert(idx + 1, right);
+    Ok(())
+}

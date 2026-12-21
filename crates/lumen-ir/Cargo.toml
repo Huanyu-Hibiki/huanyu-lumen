@@ -12,6 +12,7 @@ description = "Pure domain core for huanyu-lumen: Project IR v2, microsecond sou
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
