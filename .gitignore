@@ -1,5 +1,6 @@
 # Rust
 /target/
+/experiments/*/target/
 **/*.rs.bk
 
 # Node / Frontend

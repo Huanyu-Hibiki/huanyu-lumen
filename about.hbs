@@ -1,0 +1,17 @@
+Third-Party Notices for huanyu-lumen
+
+This file is generated automatically by `cargo about generate about.hbs -o THIRD_PARTY_NOTICES`.
+Do not edit by hand; rerun the command after changing dependencies.
+
+huanyu-lumen itself is licensed under AGPL-3.0-only (see LICENSE). The
+components listed below are its third-party dependencies, each under its
+own license. FFmpeg, when shipped, is a separately distributed LGPL-3.0
+dynamic library and is not covered by this file.
+
+{{#each licenses}}{{#unless (eq id "AGPL-3.0-only")}}================================================================================
+{{name}}
+Used by: {{#each used_by}}{{crate.name}} {{crate.version}}{{#unless @last}}, {{/unless}}{{/each}}
+
+{{{text}}}
+
+{{/unless}}{{/each}}

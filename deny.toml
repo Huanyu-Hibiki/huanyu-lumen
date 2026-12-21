@@ -1,0 +1,55 @@
+# cargo-deny — 第三方依赖许可硬门禁（决策 L2 / ADR-0005）
+#
+# 产品自身采用 AGPL-3.0-only，但这**不代表**依赖可以用 AGPL/GPL：
+# 唯有依赖全部停留在宽松许可白名单内，才保得住未来双重许可 / 商业化权利。
+# `cargo deny check` 在 M0-1 门禁与 CI 中强制执行。
+
+[graph]
+all-features = false
+
+[output]
+feature-depth = 1
+
+[advisories]
+# RustSec 公告默认全部拒绝；如需豁免必须在此登记原因
+ignore = []
+
+[licenses]
+# 许可文本识别置信度：SPDX 表达式缺失时才回退到文本比对
+confidence-threshold = 0.9
+# 宽松许可白名单（决策 L2：MIT / Apache-2.0 / BSD / Zlib / ISC / OFL）
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "ISC",
+    "OFL-1.1",
+    # 工具链邻近 crate 的数据许可（unicode-ident / 版权声明豁免），均为宽松非 copyleft
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
+]
+# 白名单之外的任何许可（含 GPL / LGPL / AGPL 全家族、SSPL、BUSL 等 copyleft 与源码可用许可）
+# 一律拒绝——cargo-deny 0.16+ 已移除 `[licenses] deny` 列表，未列入 allow 即为 deny。
+
+[licenses.private]
+# workspace 自有 crate 一律 publish = false 且为 AGPL-3.0-only，不参与依赖许可检查；
+# 这道门禁只看第三方。FFmpeg 以严格 LGPL **动态库**形式存在，不是 Rust crate，由
+# `cargo xtask check-guardrails` 的 ffmpeg-lgpl-only 规则另行把关。
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+# 版本通配符 `*` 会让 CI 无法复现，直接拒绝
+wildcards = "deny"
+highlight = "all"
+
+[sources]
+# 只允许 crates.io；若需携带未合并补丁（如 wry PR #1762）的 git 依赖，必须在此显式登记
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

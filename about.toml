@@ -1,0 +1,20 @@
+# cargo-about — THIRD_PARTY_NOTICES 自动生成配置（ADR-0005）
+#
+# 重新生成：cargo about generate about.hbs > THIRD_PARTY_NOTICES
+# 本文件只负责"把依赖许可文本收进 NOTICE"；依赖能否引入由 deny.toml 硬门禁决定。
+
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "ISC",
+    "OFL-1.1",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
+    # 仅因 cargo-about 无"跳过 workspace 成员"开关而接受；模板 about.hbs 会把自有 crate 的 AGPL 段落排除。
+    "AGPL-3.0-only",
+]
