@@ -1,0 +1,103 @@
+//! `WinMfEncoder` end to end: real Media Foundation encoding into a real MP4 file
+//! (windows-only). The artifact is checked structurally, not by re-encoding with the
+//! same code: ISO BMFF box layout, frame-count plausibility and stream properties.
+
+#![cfg(windows)]
+
+use lumen_media::{
+    EncoderConfig, EncoderError, NullEncoder, VideoEncoder, WinMfEncoder, mp4_top_level_boxes,
+};
+
+fn config(width: u32, height: u32, fps: u32) -> EncoderConfig {
+    EncoderConfig {
+        width,
+        height,
+        fps,
+        bitrate_bps: 2_000_000,
+    }
+}
+
+fn nv12_pattern(width: u32, height: u32, frame_index: u64) -> Vec<u8> {
+    let len = (width * height * 3 / 2) as usize;
+    (0..len)
+        .map(|i| ((i as u64 * 7 + frame_index * 31) % 251) as u8)
+        .collect()
+}
+
+#[test]
+fn encodes_frames_into_a_well_formed_mp4() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.mp4");
+    let cfg = config(320, 180, 30);
+    let mut enc = WinMfEncoder::create(&path, cfg).unwrap();
+    for i in 0..30i64 {
+        enc.write_frame(i * 33_333, &nv12_pattern(320, 180, i as u64))
+            .unwrap();
+    }
+    Box::new(enc).finalize().unwrap();
+
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.len() > 1_000, "file too small: {} bytes", bytes.len());
+    let boxes = mp4_top_level_boxes(&bytes);
+    let types: Vec<&[u8]> = boxes.iter().map(|(k, _)| k.as_slice()).collect();
+    assert_eq!(types.first(), Some(&b"ftyp".as_slice()), "boxes: {types:?}");
+    assert!(
+        types.contains(&b"moov".as_slice()),
+        "moov box missing: {types:?}"
+    );
+    assert!(
+        types.contains(&b"mdat".as_slice()),
+        "mdat box missing: {types:?}"
+    );
+    // Every byte of the file belongs to exactly one top-level box.
+    let covered: usize = boxes.iter().map(|(_, s)| *s as usize).sum();
+    assert_eq!(covered, bytes.len());
+    // The MP4 `moov` box names the codec: "avc1" (H.264) must appear in the sample entry.
+    assert!(
+        bytes.windows(4).any(|w| w == b"avc1"),
+        "no avc1 sample description"
+    );
+}
+
+#[test]
+fn encoder_rejects_bad_frames_and_non_monotonic_timestamps_before_touching_mf() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bad.mp4");
+    let cfg = config(64, 64, 30);
+    let mut enc = WinMfEncoder::create(&path, cfg).unwrap();
+    let frame = nv12_pattern(64, 64, 0);
+    assert!(matches!(
+        enc.write_frame(0, &frame[..10]),
+        Err(EncoderError::BadFrameSize { .. })
+    ));
+    enc.write_frame(1_000, &frame).unwrap();
+    assert!(matches!(
+        enc.write_frame(1_000, &frame),
+        Err(EncoderError::NonMonotonicPts { .. })
+    ));
+    Box::new(enc).finalize().unwrap();
+}
+
+#[test]
+fn null_encoder_validates_the_same_contract() {
+    let cfg = config(64, 64, 30);
+    let mut enc = NullEncoder::new(cfg);
+    let frame = nv12_pattern(64, 64, 0);
+    assert!(
+        matches!(enc.write_frame(0, &frame[..10]), Err(EncoderError::BadFrameSize { expected, actual, .. }) if expected == 64 * 64 * 3 / 2 && actual == 10)
+    );
+    // A rejected frame does not advance the timestamp watermark.
+    enc.write_frame(1_000, &frame).unwrap();
+    assert!(matches!(
+        enc.write_frame(5, &frame),
+        Err(EncoderError::NonMonotonicPts { .. })
+    ));
+    enc.write_frame(2_000_000, &frame).unwrap();
+    assert_eq!(enc.output(), b"null-encoder:64x64@30fps:2frames\n");
+}
+
+#[test]
+fn gop_is_one_second_of_frames() {
+    assert_eq!(config(1920, 1080, 60).gop_frames(), 60);
+    assert_eq!(config(1920, 1080, 30).gop_frames(), 30);
+}

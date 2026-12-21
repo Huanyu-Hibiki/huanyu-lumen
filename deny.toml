@@ -43,8 +43,9 @@ ignore = true
 
 [bans]
 multiple-versions = "warn"
-# 版本通配符 `*` 会让 CI 无法复现，直接拒绝
+# 版本通配符 `*` 会让 CI 无法复现，直接拒绝；workspace 内部的路径依赖不受此限
 wildcards = "deny"
+allow-wildcard-paths = true
 highlight = "all"
 
 [sources]
