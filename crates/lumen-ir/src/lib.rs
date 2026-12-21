@@ -12,6 +12,7 @@ pub mod command;
 pub mod context;
 pub mod error;
 pub mod fingerprint;
+pub mod framing;
 pub mod model;
 pub mod payload;
 pub mod projection;
@@ -23,6 +24,10 @@ pub use command::{ApplyPolicy, Command, Transaction};
 pub use context::{ContextItem, ContextQuery, ProjectContext};
 pub use error::IrError;
 pub use fingerprint::{ContextInputs, Fingerprint, context_fingerprint};
+pub use framing::{
+    ClickSample, FrameState, NormRect, PIP_CORNERS, PipCorner, PipLayout, ProbeResult,
+    WEBCAM_DWELL_HYSTERESIS_US, ZoomLayer, ZoomPlan, compute_semantic_zoom, solve_webcam_corner,
+};
 pub use model::{
     AnchorKind, Background, BackgroundKind, Canvas, CursorStyle, Marker, Material, MaterialKind,
     ProjectIr, SCHEMA_VERSION, Segment, SegmentAnchor, SourceAnchor, Telemetry, Track, TrackKind,
