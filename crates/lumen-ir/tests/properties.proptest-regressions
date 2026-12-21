@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8cb38a7dc1eb76fab7ef1b60097c880994f4e907402d59d8f8424135aeb63e0e # shrinks to segments = [Segment { id: "s1", anchor: Media { material_id: "m_screen", source: [TimeUs(0), TimeUs(9130856)], speed: 0.5 }, payload: Plain }, Segment { id: "s2", anchor: Media { material_id: "m_screen", source: [TimeUs(9130856), TimeUs(11944350)], speed: 0.5 }, payload: Plain }, Segment { id: "s3", anchor: Media { material_id: "m_screen", source: [TimeUs(11944350), TimeUs(12445715)], speed: 2.0 }, payload: Plain }], seed = 49888636804851481
+cc e25a71c2499ae4e9e43369d8be554f4d4ee6ce2bb8a119323762967bcfa26e50 # shrinks to segments = [Segment { id: "s1", anchor: Media { material_id: "m_screen", source: [TimeUs(0), TimeUs(1000)], speed: 0.5 }, payload: Plain }], pick = 0
