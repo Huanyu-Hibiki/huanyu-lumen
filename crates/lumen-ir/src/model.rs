@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+use crate::payload::Payload;
 use crate::time::TimeUs;
 
 /// Schema major version for `.lumenproj/project.json` (architecture §5.2).
@@ -31,8 +32,57 @@ pub struct Material {
     pub sample_rate: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<u32>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub has_cursor_baked: bool,
+    /// Present for screen video (explicitly `false` when the cursor is composited later,
+    /// never baked); omitted for camera and audio materials, as in the §5.2 literal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_cursor_baked: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundKind {
+    Gradient,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Background {
+    pub kind: BackgroundKind,
+    pub angle_deg: u16,
+    pub stops: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Canvas {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    /// Reserved for v0.2 multi-aspect; v0.1 is always `"16:9"` (decision P4).
+    pub aspect: String,
+    pub background: Background,
+    pub padding_ratio: f32,
+    pub corner_radius_px: f32,
+    pub shadow_intensity: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Telemetry {
+    pub input: String,
+    pub semantic: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Transcript {
+    pub rel_path: String,
+    pub model: String,
+    pub engine: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CursorStyle {
+    pub visible: bool,
+    pub smoothing: f32,
+    pub size_scale: f32,
+    pub click_ripple: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,32 +97,44 @@ pub enum TrackKind {
     Step,
 }
 
-/// Type payload of a segment, discriminated by `"type"` (architecture §5.2).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Payload {
-    Plain,
-    Camera {
-        layout: String,
-        shape: String,
-        mirror: bool,
-        size: f32,
-        margin: f32,
-    },
-    Audio {
-        gain_db: f32,
-        muted: bool,
-    },
+/// The only anchor kind that may be persisted. Timeline (`target`) coordinates are never
+/// stored; they are projected on the fly (architecture §5.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnchorKind {
+    Source,
 }
 
-/// A segment on a media track: a `source` range of `material_id` played at `speed`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Segment {
-    pub id: String,
+/// Source Time range on a material, used by derived tracks and markers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceAnchor {
+    pub kind: AnchorKind,
     pub material_id: String,
     /// `[start, end]` in the material's Source Time.
     pub source: [TimeUs; 2],
-    pub speed: f64,
+}
+
+/// How a segment is placed: media segments own a material range and a speed; derived
+/// segments (zoom / subtitle / step / annotation) carry a [`SourceAnchor`] instead.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SegmentAnchor {
+    Media {
+        material_id: String,
+        /// `[start, end]` in the material's Source Time.
+        source: [TimeUs; 2],
+        speed: f64,
+    },
+    Derived {
+        anchor: SourceAnchor,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Segment {
+    pub id: String,
+    #[serde(flatten)]
+    pub anchor: SegmentAnchor,
     pub payload: Payload,
 }
 
@@ -83,12 +145,28 @@ pub struct Track {
     pub segments: Vec<Segment>,
 }
 
-/// Canonical single source of truth stored in `.lumenproj/project.json` (v2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub id: String,
+    pub anchor: SourceAnchor,
+    pub label: String,
+}
+
+/// Canonical single source of truth stored in `.lumenproj/project.json` (v2).
+///
+/// Unknown top-level fields are rejected so no field can be silently dropped, which
+/// keeps the project fingerprint faithful to the file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectIr {
     pub schema_version: u32,
     pub project_id: String,
+    pub canvas: Canvas,
     /// Keyed by material ID; `BTreeMap` keeps serialization deterministic.
     pub materials: BTreeMap<String, Material>,
+    pub telemetry: Telemetry,
+    pub transcript: Transcript,
     pub tracks: Vec<Track>,
+    pub cursor: CursorStyle,
+    pub markers: Vec<Marker>,
 }

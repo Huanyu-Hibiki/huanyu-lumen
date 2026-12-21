@@ -1,4 +1,4 @@
-use crate::model::{ProjectIr, Track, TrackKind};
+use crate::model::{ProjectIr, SegmentAnchor, Track, TrackKind};
 use crate::time::TimeUs;
 
 /// Tracks whose segments own media and therefore lay out the timeline.
@@ -30,14 +30,22 @@ pub fn project_source_to_timeline(
     for track in media_tracks(ir) {
         let mut cursor_us = 0_i64;
         for seg in &track.segments {
-            if seg.material_id == material_id
-                && source_us.0 >= seg.source[0].0
-                && source_us.0 <= seg.source[1].0
+            let SegmentAnchor::Media {
+                material_id: seg_material,
+                source,
+                speed,
+            } = &seg.anchor
+            else {
+                continue;
+            };
+            if seg_material == material_id
+                && source_us.0 >= source[0].0
+                && source_us.0 <= source[1].0
             {
-                let offset = ((source_us.0 - seg.source[0].0) as f64 / seg.speed).round() as i64;
+                let offset = ((source_us.0 - source[0].0) as f64 / speed).round() as i64;
                 return Some(TimeUs(cursor_us + offset));
             }
-            cursor_us += timeline_duration(seg.source, seg.speed);
+            cursor_us += timeline_duration(*source, *speed);
         }
     }
     None
@@ -61,16 +69,24 @@ pub fn project_timeline_to_source(
         let last_idx = track.segments.len().checked_sub(1);
         let mut cursor_us = 0_i64;
         for (idx, seg) in track.segments.iter().enumerate() {
-            let dur = timeline_duration(seg.source, seg.speed);
+            let SegmentAnchor::Media {
+                material_id: seg_material,
+                source,
+                speed,
+            } = &seg.anchor
+            else {
+                continue;
+            };
+            let dur = timeline_duration(*source, *speed);
             let inside = if Some(idx) == last_idx {
                 t >= cursor_us && t <= cursor_us + dur
             } else {
                 t >= cursor_us && t < cursor_us + dur
             };
-            if inside && seg.material_id == material_id {
-                let offset = ((t - cursor_us) as f64 * seg.speed).round() as i64;
+            if inside && seg_material == material_id {
+                let offset = ((t - cursor_us) as f64 * speed).round() as i64;
                 return Some(TimeUs(
-                    (seg.source[0].0 + offset).clamp(seg.source[0].0, seg.source[1].0),
+                    (source[0].0 + offset).clamp(source[0].0, source[1].0),
                 ));
             }
             cursor_us += dur;

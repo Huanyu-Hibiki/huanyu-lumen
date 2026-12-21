@@ -9,11 +9,15 @@
 //! This crate must stay free of OS, GPU and async-runtime dependencies.
 
 pub mod model;
+pub mod payload;
 pub mod projection;
 pub mod time;
 
 pub use model::{
-    Material, MaterialKind, Payload, ProjectIr, SCHEMA_VERSION, Segment, Track, TrackKind,
+    AnchorKind, Background, BackgroundKind, Canvas, CursorStyle, Marker, Material, MaterialKind,
+    ProjectIr, SCHEMA_VERSION, Segment, SegmentAnchor, SourceAnchor, Telemetry, Track, TrackKind,
+    Transcript,
 };
+pub use payload::{Payload, WordSpan, ZoomOrigin};
 pub use projection::{project_source_to_timeline, project_timeline_to_source};
 pub use time::TimeUs;

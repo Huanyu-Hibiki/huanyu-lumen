@@ -46,7 +46,54 @@
       "segments": [
         { "id": "a1", "material_id": "m_mic", "source": [0, 30000000], "speed": 1.0, "payload": { "type": "audio", "gain_db": 0.0, "muted": false } }
       ]
+    },
+    {
+      "id": "t_zoom",
+      "kind": "zoom",
+      "segments": [
+        {
+          "id": "z1",
+          "anchor": { "kind": "source", "material_id": "m_screen", "source": [2000000, 6000000] },
+          "payload": {
+            "type": "zoom",
+            "rect": [0.52, 0.14, 0.32, 0.30],
+            "scale": 1.75,
+            "easing_in_us": 320000,
+            "easing_out_us": 380000,
+            "origin": "semantic_auto"
+          }
+        }
+      ]
+    },
+    {
+      "id": "t_sub",
+      "kind": "subtitle",
+      "segments": [
+        {
+          "id": "u1",
+          "anchor": { "kind": "source", "material_id": "m_mic", "source": [1000000, 4200000] },
+          "payload": {
+            "type": "subtitle",
+            "text": "点击右上角部署按钮",
+            "words": [
+              { "word": "部署", "source": [2100000, 2450000], "confidence": 0.96, "corrected_from": "部暑" }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "t_step",
+      "kind": "step",
+      "segments": [
+        {
+          "id": "p1",
+          "anchor": { "kind": "source", "material_id": "m_screen", "source": [2000000, 6000000] },
+          "payload": { "type": "step", "title": "点击「部署」", "click_ids": ["clk_17"] }
+        }
+      ]
     }
   ],
-  "cursor": { "visible": true, "smoothing": 0.35, "size_scale": 1.15, "click_ripple": true }
+  "cursor": { "visible": true, "smoothing": 0.35, "size_scale": 1.15, "click_ripple": true },
+  "markers": [ { "id": "mk1", "anchor": { "kind": "source", "material_id": "m_screen", "source": [12000000, 12000000] }, "label": "重拍" } ]
 }
