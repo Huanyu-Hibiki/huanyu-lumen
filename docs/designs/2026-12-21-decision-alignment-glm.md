@@ -74,5 +74,5 @@
 | E5' 预览通道 | (a) 原生子表面 vs (b) WebGPU-in-WebView：1080p60 帧率/CPU/GPU、DPI 切换、resize、输入焦点、IME | 1080p60 稳定 ≥55 fps、拖拽延迟 <35 ms、对齐误差 ≤1 px | T4、ADR-0002 修订 |
 
 ## 5. 外部阻塞项
-- F1 基线提交：等待用户确认 Gemini 已停止写入 huanyu-lumen（最后一次观测到的写入：`crates/lumen-render/src/lib.rs` 17:16:26）。
-- E2 与 macOS 预览槽 spike：需要在 MacBook Air M5 上运行。
+- E2 与 macOS 预览槽 spike：需要在 MacBook Air M5 上运行（跨平台 crate 由 E1/E5' 一并提供，用户在 Mac 上 `cargo run`）。
+- F1 基线锁定已完成（`prototype/spike-0-wgpu` @ `9b86176`），无阻塞。
