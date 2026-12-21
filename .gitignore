@@ -1,0 +1,29 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Node / Frontend
+/node_modules/
+/dist/
+/dist-ssr/
+*.local
+
+# Tauri / OS
+/src-tauri/target/
+/src-tauri/gen/schemas/
+.DS_Store
+Thumbs.db
+
+# Local research / scratch / sample media
+/.scratch/
+/.tmp/
+*.lumenproj/
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.onnx
+*.bin
+*.gguf
+.env
+.env.*
