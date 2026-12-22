@@ -109,3 +109,55 @@ fn gop_is_one_second_of_frames() {
     assert_eq!(config(1920, 1080, 60).gop_frames(), 60);
     assert_eq!(config(1920, 1080, 30).gop_frames(), 30);
 }
+
+#[test]
+fn hardware_encoder_reports_backend_and_small_frames_still_succeed() {
+    let dir = tempfile::tempdir().unwrap();
+    let hd_path = dir.path().join("hd1080p60.mp4");
+    let hd_cfg = EncoderConfig {
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        bitrate_bps: 24_000_000,
+    };
+    let mut enc = WinMfEncoder::create(&hd_path, hd_cfg).unwrap();
+    let label = enc.backend_label().to_string();
+    let is_hw = enc.is_hardware();
+    eprintln!("[mf_encoder test] 1080p60 backend={label} is_hardware={is_hw}");
+    assert!(!label.is_empty(), "backend_label must not be empty");
+    let frame = nv12_pattern(1920, 1080, 0);
+    for i in 0..5i64 {
+        enc.write_frame(i * 16_666, &frame).unwrap();
+    }
+    Box::new(enc).finalize().unwrap();
+
+    let bytes = std::fs::read(&hd_path).unwrap();
+    let boxes = mp4_top_level_boxes(&bytes);
+    let types: Vec<&[u8]> = boxes.iter().map(|(k, _, _)| k.as_slice()).collect();
+    assert_eq!(types.first(), Some(&b"ftyp".as_slice()), "boxes: {types:?}");
+    assert!(
+        types.contains(&b"moov".as_slice()),
+        "moov box missing: {types:?}"
+    );
+    assert!(
+        types.contains(&b"mdat".as_slice()),
+        "mdat box missing: {types:?}"
+    );
+    assert!(
+        bytes.windows(4).any(|w| w == b"avc1"),
+        "no avc1 sample description"
+    );
+
+    // Small resolution (64×64) must still succeed via automatic software fallback
+    // when the hardware MFT rejects tiny frames.
+    let small_path = dir.path().join("small64.mp4");
+    let mut small = WinMfEncoder::create(&small_path, config(64, 64, 30)).unwrap();
+    eprintln!(
+        "[mf_encoder test] 64x64 backend={} is_hardware={}",
+        small.backend_label(),
+        small.is_hardware()
+    );
+    assert!(!small.backend_label().is_empty());
+    small.write_frame(0, &nv12_pattern(64, 64, 0)).unwrap();
+    Box::new(small).finalize().unwrap();
+}

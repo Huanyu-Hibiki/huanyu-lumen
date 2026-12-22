@@ -6,7 +6,7 @@ use super::{FormatResources, FrameComposer};
 use crate::color::parse_stop_linear;
 use crate::geometry::card_rect_uv;
 use crate::uniforms::{BgUniforms, CardUniforms};
-use crate::{Nv12Frame, RenderError, ZoomState};
+use crate::{FrameInput, Nv12Frame, RenderError, ZoomState};
 use lumen_ir::Canvas;
 use std::collections::HashMap;
 
@@ -41,6 +41,91 @@ pub(super) fn validate_nv12(video: &Nv12Frame) -> Result<(), RenderError> {
 }
 
 impl FrameComposer {
+    /// Encodes the §6.2 pass sequence onto `view` inside a caller-owned
+    /// command encoder (shared by live preview and GPU NV12 export).
+    pub(crate) fn encode_compose_passes(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        input: &FrameInput,
+        format: wgpu::TextureFormat,
+    ) -> Result<(), RenderError> {
+        self.ensure_pipelines(format);
+        if let Some(video) = &input.video {
+            validate_nv12(video)?;
+            self.ensure_video_textures(video.width, video.height, format);
+        }
+        let res = self
+            .pass_resources
+            .get(&format)
+            .expect("pass resources ensured above");
+        self.encode_background(res, encoder, view, width, height, input.canvas)?;
+        if let Some(video) = &input.video {
+            self.encode_main_screen(
+                res,
+                encoder,
+                view,
+                width,
+                height,
+                input.canvas,
+                input.zoom,
+                format,
+                video,
+            )?;
+            if let Some(cursor) = &input.cursor
+                && cursor.style.visible
+            {
+                self.encode_cursor(
+                    res,
+                    encoder,
+                    view,
+                    width,
+                    height,
+                    input.canvas,
+                    input.zoom,
+                    video,
+                    cursor,
+                )?;
+            }
+            if let Some(webcam) = &input.webcam {
+                self.encode_webcam(
+                    res,
+                    encoder,
+                    view,
+                    width,
+                    height,
+                    input.canvas,
+                    input.zoom,
+                    video,
+                    webcam,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// §6.2 pass sequence onto one sRGB target of `format`. Overlays live on
+    /// the card, so they need a decoded frame to be meaningful.
+    pub(crate) fn compose_frame(
+        &mut self,
+        view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        input: &FrameInput,
+        format: wgpu::TextureFormat,
+    ) -> Result<(), RenderError> {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("lumen-render.frame.encoder"),
+            });
+        self.encode_compose_passes(&mut encoder, view, width, height, input, format)?;
+        self.queue.submit(Some(encoder.finish()));
+        Ok(())
+    }
+
     pub(super) fn ensure_video_textures(
         &mut self,
         width: u32,

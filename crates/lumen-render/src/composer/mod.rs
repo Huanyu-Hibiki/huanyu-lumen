@@ -8,8 +8,8 @@
 mod overlays;
 mod passes;
 
+use crate::RenderError;
 use crate::uniforms::{BgUniforms, CardUniforms, OverlayUniforms};
-use crate::{FrameInput, RenderError};
 use passes::VideoPlanes;
 use std::collections::HashMap;
 
@@ -115,7 +115,7 @@ impl FrameComposer {
 
     /// Lazily builds (once per target format) the pass pipelines and their
     /// bind groups. Bind groups reference the composer-owned uniform buffers.
-    fn ensure_pipelines(&mut self, format: wgpu::TextureFormat) {
+    pub(super) fn ensure_pipelines(&mut self, format: wgpu::TextureFormat) {
         if self.pass_resources.contains_key(&format) {
             return;
         }
@@ -314,77 +314,6 @@ impl FrameComposer {
 
     pub(crate) fn queue(&self) -> &wgpu::Queue {
         &self.queue
-    }
-
-    /// §6.2 pass sequence onto one sRGB target of `format`. Overlays live on
-    /// the card, so they need a decoded frame to be meaningful.
-    pub(crate) fn compose_frame(
-        &mut self,
-        view: &wgpu::TextureView,
-        width: u32,
-        height: u32,
-        input: &FrameInput,
-        format: wgpu::TextureFormat,
-    ) -> Result<(), RenderError> {
-        self.ensure_pipelines(format);
-        if let Some(video) = &input.video {
-            passes::validate_nv12(video)?;
-            self.ensure_video_textures(video.width, video.height, format);
-        }
-        let res = self
-            .pass_resources
-            .get(&format)
-            .expect("pass resources ensured above");
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("lumen-render.frame.encoder"),
-            });
-        self.encode_background(res, &mut encoder, view, width, height, input.canvas)?;
-        if let Some(video) = &input.video {
-            self.encode_main_screen(
-                res,
-                &mut encoder,
-                view,
-                width,
-                height,
-                input.canvas,
-                input.zoom,
-                format,
-                video,
-            )?;
-            if let Some(cursor) = &input.cursor {
-                if cursor.style.visible {
-                    self.encode_cursor(
-                        res,
-                        &mut encoder,
-                        view,
-                        width,
-                        height,
-                        input.canvas,
-                        input.zoom,
-                        video,
-                        cursor,
-                    )?;
-                }
-            }
-            if let Some(webcam) = &input.webcam {
-                self.encode_webcam(
-                    res,
-                    &mut encoder,
-                    view,
-                    width,
-                    height,
-                    input.canvas,
-                    input.zoom,
-                    video,
-                    webcam,
-                )?;
-            }
-        }
-        self.queue.submit(Some(encoder.finish()));
-        Ok(())
     }
 }
 

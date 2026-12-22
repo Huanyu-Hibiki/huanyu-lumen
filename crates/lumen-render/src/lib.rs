@@ -8,6 +8,7 @@
 
 mod color;
 mod composer;
+mod export_nv12;
 mod geometry;
 mod host_offscreen;
 #[cfg(windows)]
@@ -15,6 +16,7 @@ mod host_windows;
 mod uniforms;
 
 pub use composer::FrameComposer;
+pub use export_nv12::OffscreenNv12Pipeline;
 pub use host_offscreen::OffscreenHeadlessHost;
 #[cfg(windows)]
 pub use host_windows::{WinPreviewSurfaceHost, place_child_slot};

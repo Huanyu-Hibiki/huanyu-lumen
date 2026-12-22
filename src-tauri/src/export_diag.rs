@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use crate::export_service::{ExportConfig, export_segment};
+use crate::export_service::{ExportConfig, ExportStageTimings, export_segment};
 
 #[derive(Debug, Serialize)]
 pub struct ExportReport {
@@ -20,11 +20,13 @@ pub struct ExportReport {
     pub export_fps: f64,
     pub ssim_frame0: f64,
     pub ssim_gate_pass: bool,
+    pub encoder_backend: String,
+    pub timings: ExportStageTimings,
     pub out_path: String,
 }
 
 /// Runs the 30 s 1080p60 export, times it, writes the report, and returns
-/// the wall seconds for the caller's summary. Content: the standard sample
+/// the report for the caller's summary. Content: the standard sample
 /// package screen track (identity zoom; the sample gradient canvas + video
 /// card), encoded at 24 Mbps.
 pub fn run_export_gate(samples_root: &Path) -> ExportReport {
@@ -51,16 +53,25 @@ pub fn run_export_gate(samples_root: &Path) -> ExportReport {
     let result = export_segment(&source, &out, config);
     let wall_secs = started.elapsed().as_secs_f64();
 
-    let (frames, duration_us, ssim_frame0, out_path) = match result {
+    let (frames, duration_us, ssim_frame0, encoder_backend, timings, out_path) = match result {
         Ok(r) => (
             r.frames,
             r.duration_us,
             r.ssim_frame0,
+            r.encoder_backend,
+            r.timings,
             r.path.display().to_string(),
         ),
         Err(e) => {
             eprintln!("[lumen-diag] export FAILED: {e}");
-            (0, 0, 0.0, format!("FAILED: {e}"))
+            (
+                0,
+                0,
+                0.0,
+                "failed".into(),
+                ExportStageTimings::default(),
+                format!("FAILED: {e}"),
+            )
         }
     };
     let export_fps = if wall_secs > 0.0 {
@@ -76,7 +87,9 @@ pub fn run_export_gate(samples_root: &Path) -> ExportReport {
         export_fps,
         ssim_frame0,
         ssim_gate_pass: ssim_frame0 >= 0.995,
-        out_path: out_path.clone(),
+        encoder_backend,
+        timings,
+        out_path,
     };
     let path = out_dir.join("export-report.json");
     let written = std::fs::write(
@@ -84,8 +97,15 @@ pub fn run_export_gate(samples_root: &Path) -> ExportReport {
         serde_json::to_string_pretty(&report).unwrap_or_default(),
     );
     eprintln!(
-        "[lumen-diag] export gate pass={} wall={wall_secs:.2}s frames={frames} report={:?} ({written:?})",
+        "[lumen-diag] export gate pass={} wall={wall_secs:.2}s frames={frames} ssim={:.4} backend=\"{}\" decode={:.2}s gpu={:.2}s encode={:.2}s finalize={:.2}s ssim_t={:.2}s report={:?} ({written:?})",
         report.gate_pass_10s,
+        report.ssim_frame0,
+        report.encoder_backend,
+        report.timings.decode_active_secs,
+        report.timings.gpu_active_secs,
+        report.timings.encode_active_secs,
+        report.timings.finalize_secs,
+        report.timings.ssim_secs,
         path.display()
     );
     report
@@ -101,10 +121,6 @@ pub fn run_export_gate_or_continue(samples_root: &std::path::Path) {
     }
     let started = Instant::now();
     let report = run_export_gate(samples_root);
-    let _ = std::fs::write(
-        std::path::Path::new(".scratch/diag/export-report.json"),
-        serde_json::to_string_pretty(&report).unwrap_or_default(),
-    );
     eprintln!(
         "[lumen-diag] export gate pass={} wall={:.2}s (total {}s)",
         report.gate_pass_10s,

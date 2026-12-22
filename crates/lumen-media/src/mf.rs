@@ -60,18 +60,81 @@ pub struct WinMfEncoder {
     config: EncoderConfig,
     frames: u64,
     last_pts_us: Option<i64>,
+    is_hardware: bool,
+    backend_label: String,
+}
+
+/// RAII guard balancing `MFStartup` with `MFShutdown` on early error returns.
+struct MfSession(bool);
+impl MfSession {
+    fn start() -> Result<Self, EncoderError> {
+        unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(mf_err("MFStartup"))? };
+        Ok(Self(true))
+    }
+    fn disarm(&mut self) {
+        self.0 = false;
+    }
+}
+impl Drop for MfSession {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                let _ = MFShutdown();
+            }
+        }
+    }
 }
 
 impl WinMfEncoder {
-    /// Creates the container at `path` and configures the H.264 stream.
+    /// Creates the container at `path` and configures the H.264 stream,
+    /// preferring hardware MFTs and falling back to the software MFT on error.
     pub fn create(path: &Path, config: EncoderConfig) -> Result<Self, EncoderError> {
+        match Self::create_inner(path, config, true) {
+            Ok(enc) => Ok(enc),
+            Err(hw_err) => {
+                eprintln!(
+                    "[lumen-media] MF hardware encoder failed ({hw_err}), falling back to software MFT"
+                );
+                Self::create_inner(path, config, false)
+            }
+        }
+    }
+
+    pub fn is_hardware(&self) -> bool {
+        self.is_hardware
+    }
+
+    pub fn backend_label(&self) -> &str {
+        &self.backend_label
+    }
+
+    fn create_inner(
+        path: &Path,
+        config: EncoderConfig,
+        enable_hardware: bool,
+    ) -> Result<Self, EncoderError> {
         ensure_com().map_err(EncoderError::MediaFoundation)?;
         let path_wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         unsafe {
-            MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(mf_err("MFStartup"))?;
-            let writer =
-                MFCreateSinkWriterFromURL(PCWSTR::from_raw(path_wide.as_ptr()), None, None)
-                    .map_err(mf_err("MFCreateSinkWriterFromURL"))?;
+            let mut session = MfSession::start()?;
+            let attrs = if enable_hardware {
+                let mut a: Option<IMFAttributes> = None;
+                MFCreateAttributes(&mut a, 1).map_err(mf_err("MFCreateAttributes"))?;
+                let a = a.ok_or_else(|| {
+                    EncoderError::MediaFoundation("MFCreateAttributes returned none".into())
+                })?;
+                a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
+                    .map_err(mf_err("enable hardware transforms"))?;
+                Some(a)
+            } else {
+                None
+            };
+            let writer = MFCreateSinkWriterFromURL(
+                PCWSTR::from_raw(path_wide.as_ptr()),
+                None,
+                attrs.as_ref(),
+            )
+            .map_err(mf_err("MFCreateSinkWriterFromURL"))?;
 
             let output = MFCreateMediaType().map_err(mf_err("MFCreateMediaType"))?;
             output
@@ -128,15 +191,73 @@ impl WinMfEncoder {
 
             set_gop(&writer, stream, config.gop_frames())?;
             writer.BeginWriting().map_err(mf_err("BeginWriting"))?;
+            let (is_hardware, backend_label) =
+                probe_encoder_backend(&writer, stream, enable_hardware);
+            session.disarm();
             Ok(WinMfEncoder {
                 writer: Some(writer),
                 stream,
                 config,
                 frames: 0,
                 last_pts_us: None,
+                is_hardware,
+                backend_label,
             })
         }
     }
+}
+
+/// Best-effort inspection of the selected encoder MFT. Never fails creation.
+fn probe_encoder_backend(
+    writer: &IMFSinkWriter,
+    stream: u32,
+    requested_hw: bool,
+) -> (bool, String) {
+    let fallback_label = if requested_hw {
+        "mf-hw-requested"
+    } else {
+        "mf-software"
+    };
+    let mut raw: *mut core::ffi::c_void = std::ptr::null_mut();
+    let mft_res = unsafe {
+        writer.GetServiceForStream(stream, &GUID::zeroed(), &IMFTransform::IID, &mut raw)
+    };
+    if mft_res.is_err() || raw.is_null() {
+        return (requested_hw, fallback_label.to_string());
+    }
+    let mft: IMFTransform = unsafe { Interface::from_raw(raw as *mut _) };
+    let Ok(attrs) = (unsafe { mft.GetAttributes() }) else {
+        return (requested_hw, fallback_label.to_string());
+    };
+    let friendly_guid = GUID::from_u128(0x314f_fbae_5b41_4c95_9c19_4e7d_586f_ace3);
+    let name = unsafe { attrs.GetStringLength(&friendly_guid) }
+        .ok()
+        .and_then(|len| {
+            let mut buf = vec![0u16; len as usize + 1];
+            unsafe { attrs.GetString(&friendly_guid, &mut buf, None) }.ok()?;
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            let s = String::from_utf16_lossy(&buf[..end]);
+            (!s.is_empty()).then_some(s)
+        });
+    let is_async = unsafe { attrs.GetUINT32(&MF_TRANSFORM_ASYNC) }.is_ok_and(|v| v != 0);
+    let d3d11_aware = unsafe { attrs.GetUINT32(&MF_SA_D3D11_AWARE) }.is_ok_and(|v| v != 0);
+    let is_hw = requested_hw
+        && (is_async
+            || d3d11_aware
+            || name.as_deref().is_some_and(|n| {
+                let l = n.to_ascii_lowercase();
+                l.contains("amd")
+                    || l.contains("nvidia")
+                    || l.contains("intel")
+                    || l.contains("hardware")
+                    || l.contains("nvenc")
+                    || l.contains("qsv")
+            }));
+    let display = name.unwrap_or_else(|| fallback_label.to_string());
+    (
+        is_hw,
+        format!("{display} (async={is_async}, d3d11={d3d11_aware})"),
+    )
 }
 
 /// Asks the encoder for a GOP of at most `gop_frames` (one second of frames).
