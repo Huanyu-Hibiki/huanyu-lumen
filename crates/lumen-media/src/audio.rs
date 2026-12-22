@@ -22,6 +22,11 @@ pub struct AudioClock {
 }
 
 impl AudioClock {
+    /// Shareable handle: the shell keeps one to read the clock from other
+    /// threads (timeline playhead).
+    pub fn position_handle(&self) -> Arc<AtomicI64> {
+        self.position_us.clone()
+    }
     /// Starts playing `samples` (mono f32, `sample_rate` Hz) on the default
     /// output device. The device is requested at the source rate when it
     /// supports it; otherwise fractional-cursor linear stepping resamples.

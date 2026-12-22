@@ -1,8 +1,66 @@
 //! Playback wiring (M1-2 slice 3): the render loop presents frames against
 //! the AudioClock through the shared composer, with diagnostics sampling.
-//! Split out of lib.rs to honour the 400-line guardrail hint.
+//! The playback session lives in `Arc<Mutex<…>>` so the timeline commands
+//! can read the clock position (timeline playhead) on other threads.
 
 use lumen_ir::{Background, BackgroundKind, Canvas};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// One playback session: engine + master clock + duration. Owned by the
+/// shell (`Arc<Mutex<…>>`); the render thread presents, commands read.
+pub(crate) struct PlaybackSession {
+    pub(crate) engine: lumen_media::PlaybackEngine,
+    /// Keeps the cpal stream alive; audio position reads go through
+    /// `pos_handle`. (Clippy would flag it unread — the lifetime IS the job.)
+    #[allow(dead_code)]
+    pub(crate) clock: lumen_media::AudioClock,
+    pub(crate) duration_us: i64,
+    pub(crate) pos_handle: Arc<AtomicI64>,
+}
+
+impl PlaybackSession {
+    /// Opens the sample video + audio as a playback session: the AudioClock
+    /// is the master (real sound when unmuted), video presents against it.
+    pub fn open(
+        video_path: &std::path::Path,
+        audio_path: &std::path::Path,
+        muted: bool,
+    ) -> Result<Self, String> {
+        use std::sync::Mutex as StdMutex;
+        let dec = lumen_media::open_decoder(video_path).map_err(|e| e.to_string())?;
+        let duration_us = dec.info().duration_us;
+        let engine = lumen_media::PlaybackEngine::new(dec);
+        let wav_bytes = std::fs::read(audio_path).map_err(|e| e.to_string())?;
+        let pcm = lumen_media::parse_pcm_mono(&wav_bytes).map_err(|e| e.to_string())?;
+        let clock = lumen_media::AudioClock::start(
+            Arc::new(StdMutex::new(pcm.samples)),
+            pcm.sample_rate,
+            muted,
+        )
+        .map_err(|e| e.to_string())?;
+        let pos_handle = clock.position_handle();
+        Ok(Self {
+            engine,
+            clock,
+            duration_us,
+            pos_handle,
+        })
+    }
+
+    /// Audio-clock presentation (plan §3 M1-2): presents the frame matching
+    /// the clock, saturating at EOF.
+    pub fn present_at(
+        &mut self,
+        t_us: i64,
+    ) -> Result<lumen_media::DecodedFrame, lumen_media::EngineError> {
+        self.engine.present_at(t_us.min(self.duration_us))
+    }
+
+    pub fn position_us(&self) -> i64 {
+        self.pos_handle.load(Ordering::Acquire)
+    }
+}
 
 /// Placeholder stage until playback opens: the standard sample-pack canvas
 /// literal (same gradient the golden tests pin).
@@ -24,17 +82,38 @@ fn placeholder_canvas() -> Canvas {
 }
 
 /// Renders the shared composer graph onto the preview child HWND until the
-/// process exits. One thread owns the host (spike-proven model); slot
-/// positioning happens on the command thread via `place_child_slot`, which
-/// needs no GPU state.
+/// process exits. One thread owns the host (spike-proven model); the
+/// playback session is shared with the timeline commands via `Arc<Mutex>`.
 #[cfg(windows)]
-pub fn render_loop(
+pub(crate) fn render_loop(
     mut host: lumen_render::WinPreviewSurfaceHost,
     handle: tauri::AppHandle,
     muted: bool,
+    playback: Arc<Mutex<Option<PlaybackSession>>>,
 ) {
     use lumen_render::{FrameInput, SurfaceHost, ZoomState};
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::Ordering as AtomicOrdering;
+
+    // Open Media Foundation resources on THIS (MTA) thread: the Tauri main
+    // thread runs STA and cannot host them (RPC_E_CHANGED_MODE).
+    let opened = PlaybackSession::open(
+        &std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../.scratch/samples/lumen-sample.lumenproj/media/screen-000.mp4"
+        )),
+        &std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../.scratch/samples/lumen-sample.lumenproj/media/mic.wav"
+        )),
+        muted,
+    );
+    match opened {
+        Ok(session) => {
+            *playback.lock().expect("playback lock") = Some(session);
+            eprintln!("[lumen] playback session opened (muted={muted})");
+        }
+        Err(e) => eprintln!("[lumen] playback unavailable: {e}"),
+    }
 
     let mut composer = match host.build_composer() {
         Ok(composer) => composer,
@@ -45,47 +124,25 @@ pub fn render_loop(
     };
     let canvas = placeholder_canvas();
 
-    // M1-2 slice 3: play the standard sample package (video + audio) through
-    // the AudioClock when present; otherwise stay on the gradient placeholder.
-    // Missing files degrade gracefully to the placeholder.
-    let samples_dir = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../.scratch/samples/lumen-sample.lumenproj"
-    );
-    let video_path = std::path::PathBuf::from(format!("{samples_dir}/media/screen-000.mp4"));
-    let audio_path = std::path::PathBuf::from(format!("{samples_dir}/media/mic.wav"));
-    let mut playback: Option<(
-        lumen_media::PlaybackEngine,
-        lumen_media::AudioClock,
-        i64, // duration_us
-    )> = if video_path.exists() && audio_path.exists() {
-        match try_open_playback(&video_path, &audio_path, muted) {
-            Ok(opened) => Some(opened),
-            Err(e) => {
-                eprintln!("[lumen] playback unavailable, placeholder stays: {e}");
-                None
-            }
-        }
-    } else {
-        None
-    };
-
     let mut last_video: Option<lumen_media::DecodedFrame> = None;
     let mut last_present_at: Option<std::time::Instant> = None;
     loop {
         // Audio-clock presentation: advance the decode position to the clock
         // and stop rendering once the 30 s sample has fully played out (the
         // window freezes on the last frame; reopening replays).
-        let video = match playback.as_mut() {
-            None => None,
-            Some((engine, clock, duration_us)) => {
-                let t = clock.position_us().min(*duration_us);
-                match engine.present_at(t) {
-                    Ok(frame) => Some(frame),
-                    Err(e) => {
-                        eprintln!("[lumen] present: {e}");
-                        std::thread::sleep(std::time::Duration::from_millis(200));
-                        last_video.clone()
+        let video = {
+            let mut guard = playback.lock().expect("playback lock");
+            match guard.as_mut() {
+                None => None,
+                Some(session) => {
+                    let t = session.position_us().min(session.duration_us);
+                    match session.present_at(t) {
+                        Ok(frame) => Some(frame),
+                        Err(e) => {
+                            eprintln!("[lumen] present: {e}");
+                            std::thread::sleep(std::time::Duration::from_millis(200));
+                            last_video.clone()
+                        }
                     }
                 }
             }
@@ -96,14 +153,14 @@ pub fn render_loop(
 
         // Playback exit-gate sampling (LUMEN_DIAG_PLAYBACK=1): A/V error =
         // presented pts vs audio position now (decode latency included),
-        // plus present-to-present intervals. The measurement window ends
-        // early when the audio clock saturates at EOF.
+        // plus present-to-present intervals.
         if let Some(pd) = crate::diag::playback_diag() {
             if pd.started.elapsed() < pd.duration {
                 let audio_now = playback
+                    .lock()
+                    .expect("playback lock")
                     .as_ref()
-                    .map(|(_, clock, _)| clock.position_us())
-                    .unwrap_or(-1);
+                    .map_or(-1, |s| s.position_us());
                 let frame_pts = video.as_ref().map(|f| f.pts_us).unwrap_or(-1);
                 let now = std::time::Instant::now();
                 let interval_ms = last_present_at
@@ -115,7 +172,7 @@ pub fn render_loop(
                     frame_pts,
                     interval_ms,
                 ));
-            } else if !pd.reported.swap(true, Ordering::SeqCst) {
+            } else if !pd.reported.swap(true, AtomicOrdering::SeqCst) {
                 let samples = pd.samples.lock().expect("playback samples lock");
                 let errors: Vec<i64> = samples.iter().map(|(audio, pts, _)| pts - audio).collect();
                 let intervals: Vec<f64> = samples.iter().map(|(_, _, ms)| *ms).collect();
@@ -186,7 +243,7 @@ pub fn render_loop(
             eprintln!("[lumen] render: {e}");
             std::thread::sleep(std::time::Duration::from_millis(100));
         } else if let Some(d) = crate::DIAG.get() {
-            let idx = d.size_idx.load(Ordering::Relaxed);
+            let idx = d.size_idx.load(AtomicOrdering::Relaxed);
             let mut last = d.last_present.lock().expect("last_present lock");
             let now = std::time::Instant::now();
             match *last {
@@ -204,30 +261,4 @@ pub fn render_loop(
         // AutoVsync paces `present`; this yield only bounds the error path.
         std::thread::sleep(std::time::Duration::from_millis(4));
     }
-}
-
-/// Opens the sample video + audio as a playback session: the AudioClock is
-/// the master (real sound), video presents against it.
-#[cfg(windows)]
-fn try_open_playback(
-    video_path: &std::path::Path,
-    audio_path: &std::path::Path,
-    muted: bool,
-) -> Result<(lumen_media::PlaybackEngine, lumen_media::AudioClock, i64), String> {
-    use std::sync::Arc;
-    use std::sync::Mutex as StdMutex;
-
-    let dec = lumen_media::open_decoder(video_path).map_err(|e| e.to_string())?;
-    let duration_us = dec.info().duration_us;
-    let engine = lumen_media::PlaybackEngine::new(dec);
-
-    let wav_bytes = std::fs::read(audio_path).map_err(|e| e.to_string())?;
-    let pcm = lumen_media::parse_pcm_mono(&wav_bytes).map_err(|e| e.to_string())?;
-    let clock = lumen_media::AudioClock::start(
-        Arc::new(StdMutex::new(pcm.samples)),
-        pcm.sample_rate,
-        muted,
-    )
-    .map_err(|e| e.to_string())?;
-    Ok((engine, clock, duration_us))
 }

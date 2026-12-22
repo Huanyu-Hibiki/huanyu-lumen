@@ -26,21 +26,27 @@ fn mf_err(context: &'static str) -> impl Fn(windows::core::Error) -> EncoderErro
     move |e| EncoderError::MediaFoundation(format!("{context}: {e}"))
 }
 
-/// Initialises COM (multi-threaded apartment) once per process. S_FALSE ("already
-/// initialised") is fine; a thread that initialised a different apartment model is not.
+/// Initialises COM (multi-threaded apartment) per thread. S_FALSE ("already
+/// initialised") is fine; RPC_E_CHANGED_MODE (thread initialised with a
+/// different apartment — Tauri's main thread runs STA) fails cleanly, and
+/// callers must therefore open Media Foundation resources on their own
+/// (MTA) threads, never on the Tauri main thread.
 pub(crate) fn ensure_com() -> Result<(), String> {
-    static COM: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
-    match COM.get_or_init(|| {
+    thread_local! {
+        static COM_INITED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    COM_INITED.with(|cell| {
+        if cell.get() {
+            return Ok(());
+        }
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if hr.is_ok() || hr == S_FALSE {
+            cell.set(true);
             Ok(())
         } else {
-            Err(format!("CoInitializeEx failed: {hr}"))
+            Err(format!("CoInitializeEx failed: {:#x}", hr.0))
         }
-    }) {
-        Ok(()) => Ok(()),
-        Err(message) => Err(format!("COM initialisation: {message}")),
-    }
+    })
 }
 
 fn packed_pair(a: u32, b: u32) -> u64 {

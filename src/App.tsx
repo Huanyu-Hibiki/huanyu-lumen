@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { PreviewSlot } from "./PreviewSlot";
+import { Timeline } from "./Timeline";
 import { detectLang, t, type Lang } from "./i18n";
 
 export function App() {
@@ -11,6 +12,7 @@ export function App() {
         <span className="status">{t(lang, "channelStatus")}</span>
       </header>
       <PreviewSlot />
+      <Timeline lang={lang} />
       <footer className="hintbar">
         <span className="hint">{t(lang, "awaitingDecoder")}</span>
       </footer>

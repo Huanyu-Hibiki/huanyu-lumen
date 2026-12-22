@@ -1,19 +1,30 @@
-//! huanyu-lumen desktop shell (slices 4–5 + M1-2/M1-3 wiring): product
-//! Tauri shell for the native preview channel (E5' locked (a1): child HWND
-//! under the transparent WebView2). The React frontend only measures and
-//! reports; stage geometry lives in [`preview_layout`], timeline math in
-//! [`timeline`], playback wiring in [`playback`], diagnostics in [`diag`].
+//! huanyu-lumen desktop shell (M1-2/M1-3 wiring): product Tauri shell for
+//! the native preview channel (E5' locked (a1)) + timeline editing session.
+//! The React frontend only measures and reports; stage geometry lives in
+//! [`preview_layout`], timeline math in [`timeline`], playback wiring in
+//! [`playback`], the edit session in [`timeline_session`], diagnostics in
+//! [`diag`].
 
 pub mod diag;
 pub mod playback;
 pub mod preview_layout;
 pub mod timeline;
+pub mod timeline_session;
+
+use std::sync::{Arc, Mutex};
 
 /// Stage constants owned by the shell; the frontend never re-derives them.
 const STAGE_ASPECT: f64 = 16.0 / 9.0;
 const SLOT_MARGIN: f64 = 32.0;
 const SLOT_MIN_W: f64 = 160.0;
 const SLOT_MIN_H: f64 = 90.0;
+
+/// Sample package used by playback + the timeline session (slice-scoped
+/// constant; M1-3 replaces it with a real open-project flow).
+const SAMPLE_DIR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../.scratch/samples/lumen-sample.lumenproj"
+);
 
 /// Slot rect as measured by the React overlay, in CSS pixels plus the device
 /// pixel ratio it was measured at.
@@ -120,15 +131,89 @@ fn report_ready() -> Result<(), String> {
     Ok(())
 }
 
-/// Prototype route selector for the webview bootstrap (`M1-3 slice 2 A/B`).
+/// Timeline state snapshot for the frontend.
 #[tauri::command]
-fn proto_mode() -> Result<String, String> {
-    let mode = if std::env::var("LUMEN_PROTO_AB").ok().as_deref() == Some("1") {
-        "ab"
-    } else {
-        ""
-    };
-    Ok(mode.into())
+fn timeline_state(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let guard = state.timeline.lock().map_err(|e| e.to_string())?;
+    guard
+        .as_ref()
+        .ok_or_else(|| "timeline session unavailable".to_string())
+        .map(|session| serde_json::to_value(session.state()).expect("state serializes"))
+}
+
+/// Applies one timeline edit command and returns the fresh state.
+fn timeline_edit(
+    state: &AppState,
+    apply: impl FnOnce(
+        &mut timeline_session::TimelineSession,
+    ) -> Result<
+        timeline_session::TimelineState,
+        timeline_session::TimelineSessionError,
+    >,
+) -> Result<serde_json::Value, String> {
+    let mut guard = state.timeline.lock().map_err(|e| e.to_string())?;
+    let session = guard
+        .as_mut()
+        .ok_or_else(|| "timeline session unavailable".to_string())?;
+    let new_state = apply(session).map_err(|e| e.to_string())?;
+    serde_json::to_value(new_state).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn timeline_split(
+    state: tauri::State<'_, AppState>,
+    t_us: i64,
+) -> Result<serde_json::Value, String> {
+    timeline_edit(&state, |session| session.split(t_us))
+}
+
+#[tauri::command]
+fn timeline_delete(
+    state: tauri::State<'_, AppState>,
+    segment_id: String,
+) -> Result<serde_json::Value, String> {
+    timeline_edit(&state, |session| session.delete(&segment_id))
+}
+
+#[tauri::command]
+fn timeline_move(
+    state: tauri::State<'_, AppState>,
+    segment_id: String,
+    to_index: usize,
+) -> Result<serde_json::Value, String> {
+    timeline_edit(&state, |session| {
+        session.move_segment(&segment_id, to_index)
+    })
+}
+
+#[tauri::command]
+fn timeline_set_speed(
+    state: tauri::State<'_, AppState>,
+    segment_id: String,
+    speed: f64,
+) -> Result<serde_json::Value, String> {
+    timeline_edit(&state, |session| session.set_speed(&segment_id, speed))
+}
+
+#[tauri::command]
+fn timeline_undo(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
+    timeline_edit(&state, |session| session.undo())
+}
+
+#[tauri::command]
+fn timeline_redo(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
+    timeline_edit(&state, |session| session.redo())
+}
+
+/// Playback head position in µs (timeline playhead); -1 when not playing.
+#[tauri::command]
+fn playback_position_us(state: tauri::State<'_, AppState>) -> Result<i64, String> {
+    Ok(state
+        .playback
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .map_or(-1, |session| session.position_us()))
 }
 
 /// M1-3 prototype A/B results (throwaway page `?proto=ab`): persist to
@@ -152,20 +237,43 @@ fn report_proto_ab(report: serde_json::Value, handle: tauri::AppHandle) -> Resul
     Ok(())
 }
 
+/// Prototype route selector for the webview bootstrap (`M1-3 slice 2 A/B`).
+#[tauri::command]
+fn proto_mode() -> Result<String, String> {
+    let mode = if std::env::var("LUMEN_PROTO_AB").ok().as_deref() == Some("1") {
+        "ab"
+    } else {
+        ""
+    };
+    Ok(mode.into())
+}
+
 /// AppState handed to Tauri commands.
 #[cfg(windows)]
 struct AppState {
     child_hwnd: std::sync::Mutex<Option<isize>>,
     parent_hwnd: std::sync::Mutex<isize>,
+    timeline: Mutex<Option<timeline_session::TimelineSession>>,
+    playback: Arc<Mutex<Option<playback::PlaybackSession>>>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
     {
+        let sample_dir = std::path::PathBuf::from(SAMPLE_DIR);
+        // Timeline session: opened from the sample package; a failure keeps
+        // the shell alive with the editing commands reporting unavailable.
+        let timeline = timeline_session::TimelineSession::open_package(&sample_dir);
+        if let Err(e) = &timeline {
+            eprintln!("[lumen] timeline session unavailable: {e}");
+        }
+        let playback = Arc::new(Mutex::new(None::<playback::PlaybackSession>));
         let app_state = AppState {
             child_hwnd: std::sync::Mutex::new(None),
             parent_hwnd: std::sync::Mutex::new(0),
+            timeline: Mutex::new(timeline.ok()),
+            playback: Arc::clone(&playback),
         };
         tauri::Builder::default()
             .manage(app_state)
@@ -174,9 +282,17 @@ pub fn run() {
                 preview_slot_size,
                 report_ready,
                 report_proto_ab,
-                proto_mode
+                proto_mode,
+                timeline_state,
+                timeline_split,
+                timeline_delete,
+                timeline_move,
+                timeline_set_speed,
+                timeline_undo,
+                timeline_redo,
+                playback_position_us
             ])
-            .setup(|app| {
+            .setup(move |app| {
                 use tauri::Manager;
                 let window = app.get_webview_window("main").expect("main window");
                 let main_raw = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
@@ -205,7 +321,7 @@ pub fn run() {
                 let muted = std::env::var("LUMEN_DIAG_PLAYBACK").ok().as_deref() == Some("1")
                     || std::env::var("LUMEN_DIAG").ok().as_deref() == Some("1");
                 let handle = app.handle().clone();
-                std::thread::spawn(move || playback::render_loop(host, handle, muted));
+                std::thread::spawn(move || playback::render_loop(host, handle, muted, playback));
                 Ok(())
             })
             .run(tauri::generate_context!())

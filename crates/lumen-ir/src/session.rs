@@ -189,6 +189,11 @@ impl EditorSession {
         Ok(())
     }
 
+    /// Whether a redo would land anything (UI enable/disable).
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
     pub fn redo(&mut self) -> Result<(), IrError> {
         let next = self.redo_stack.pop().ok_or(IrError::NothingToRedo)?;
         let current = std::mem::replace(&mut self.ir, next);
