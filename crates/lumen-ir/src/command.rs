@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::IrError;
-use crate::model::{ProjectIr, Segment, TrackKind};
+use crate::model::{ProjectIr, Segment, SegmentAnchor, TrackKind};
 use crate::payload::Payload;
 use crate::time::TimeUs;
 
@@ -37,6 +37,13 @@ pub enum Command {
     },
     /// Renames a step.
     SetStepTitle { step_id: String, new_title: String },
+    /// Reorders a segment within its track (timeline drag): removes it and
+    /// inserts it at `to_index` of the same track. Tight-layout model: the
+    /// timeline position IS the segment order (projection.rs).
+    MoveSegment { segment_id: String, to_index: usize },
+    /// Sets the constant playback speed of a media segment. The timeline
+    /// length re-projects as `(end - start) / speed` (projection.rs).
+    SetSpeed { segment_id: String, speed: f64 },
 }
 
 impl Command {
@@ -47,6 +54,8 @@ impl Command {
             Command::UpsertZoom { .. } => "upsert_zoom",
             Command::SetSubtitleText { .. } => "set_subtitle_text",
             Command::SetStepTitle { .. } => "set_step_title",
+            Command::MoveSegment { .. } => "move_segment",
+            Command::SetSpeed { .. } => "set_speed",
         }
     }
 
@@ -132,6 +141,11 @@ pub(crate) fn apply(ir: &mut ProjectIr, cmd: &Command) -> Result<(), IrError> {
             Ok(())
         }
         Command::SplitMainAt { timeline_us } => split_main_at(ir, *timeline_us),
+        Command::MoveSegment {
+            segment_id,
+            to_index,
+        } => move_segment(ir, segment_id, *to_index),
+        Command::SetSpeed { segment_id, speed } => set_speed(ir, segment_id, *speed),
         Command::DeleteSegment { segment_id } => {
             let mut removed = false;
             for track in &mut ir.tracks {
@@ -148,6 +162,56 @@ pub(crate) fn apply(ir: &mut ProjectIr, cmd: &Command) -> Result<(), IrError> {
             }
         }
     }
+}
+
+/// Timeline drag (plan M1-3): reorders a segment within its own track.
+/// The tight-layout model stores no absolute positions, so "move" IS the
+/// segment order (projection.rs re-projects everything downstream).
+fn move_segment(ir: &mut ProjectIr, segment_id: &str, to_index: usize) -> Result<(), IrError> {
+    for track in &mut ir.tracks {
+        let Some(pos) = track.segments.iter().position(|s| s.id == segment_id) else {
+            continue;
+        };
+        // After removal the valid insertion range is 0..=len; beyond that is
+        // a caller bug and must fail, not clamp.
+        if to_index > track.segments.len() {
+            return Err(IrError::InvalidMoveIndex {
+                segment_id: segment_id.into(),
+                to_index,
+            });
+        }
+        let seg = track.segments.remove(pos);
+        track.segments.insert(to_index, seg);
+        return Ok(());
+    }
+    Err(IrError::UnknownSegment {
+        segment_id: segment_id.into(),
+    })
+}
+
+/// Constant speed (plan M1-3): re-projects the segment timeline length as
+/// `(end - start) / speed`. Media segments only — derived tracks are
+/// source-anchored and follow automatically.
+fn set_speed(ir: &mut ProjectIr, segment_id: &str, speed: f64) -> Result<(), IrError> {
+    if !speed.is_finite() || speed <= 0.0 {
+        return Err(IrError::InvalidSpeed {
+            segment_id: segment_id.into(),
+            speed,
+        });
+    }
+    let seg = segment_or_unknown(ir, segment_id)?;
+    match &mut seg.anchor {
+        SegmentAnchor::Media {
+            speed: existing, ..
+        } => *existing = speed,
+        SegmentAnchor::Derived { .. } => {
+            return Err(IrError::WrongSegmentKind {
+                segment_id: segment_id.into(),
+                expected: "media",
+            });
+        }
+    }
+    Ok(())
 }
 
 fn segment_or_unknown<'a>(ir: &'a mut ProjectIr, id: &str) -> Result<&'a mut Segment, IrError> {

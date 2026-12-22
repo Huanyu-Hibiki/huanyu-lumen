@@ -6,7 +6,7 @@ use crate::time::TimeUs;
 
 /// Every way the transaction core can refuse or fail an operation. Each stale
 /// variant carries both sides so callers can report the latest state (decision I4).
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum IrError {
     #[error("stale project fingerprint: expected {expected}, actual {actual}")]
     StaleFingerprint {
@@ -35,6 +35,10 @@ pub enum IrError {
         segment_id: String,
         expected: &'static str,
     },
+    #[error("invalid speed {speed} for segment `{segment_id}`: must be a positive finite number")]
+    InvalidSpeed { segment_id: String, speed: f64 },
+    #[error("move index {to_index} out of range for the track of segment `{segment_id}`")]
+    InvalidMoveIndex { segment_id: String, to_index: usize },
     #[error("unknown segment `{segment_id}`")]
     UnknownSegment { segment_id: String },
     #[error("invalid split point {timeline_us}: not strictly inside a main_video segment")]

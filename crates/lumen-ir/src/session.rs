@@ -5,7 +5,7 @@ use crate::fingerprint::Fingerprint;
 use crate::model::ProjectIr;
 
 /// Outcome of [`EditorSession::validate`]: the first error a commit would hit, if any.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ValidationReport {
     pub error: Option<IrError>,
 }
