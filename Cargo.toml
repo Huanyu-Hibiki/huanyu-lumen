@@ -16,6 +16,7 @@ publish = false
 
 [workspace.dependencies]
 lumen-ir = { path = "crates/lumen-ir" }
+lumen-asr = { path = "crates/lumen-asr" }
 lumen-media = { path = "crates/lumen-media" }
 lumen-render = { path = "crates/lumen-render" }
 serde = { version = "1.0", features = ["derive"] }

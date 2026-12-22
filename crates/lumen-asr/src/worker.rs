@@ -1,0 +1,281 @@
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+
+use crate::audio::{Pcm16k, parse_wav_mono, resample_to_16k};
+use crate::engine::{AsrEngine, AsrRequest, LanguageHint};
+use crate::error::AsrError;
+use crate::models::CancelToken;
+use crate::schema::{TranscriptDocument, validate_transcript};
+
+/// Processing stage reported by [`P2AsrWorker`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsrStage {
+    LoadingAudio,
+    Resampling,
+    Transcribing,
+    Validating,
+}
+
+/// Observable status of the latest background ASR job.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AsrJobStatus {
+    Idle,
+    Running {
+        job_id: u64,
+        stage: AsrStage,
+    },
+    Completed {
+        job_id: u64,
+        document: TranscriptDocument,
+    },
+    Cancelled {
+        job_id: u64,
+    },
+    Failed {
+        job_id: u64,
+        error: String,
+    },
+}
+
+enum JobInput {
+    WavFile(PathBuf),
+    Pcm(Pcm16k),
+}
+
+struct PendingJob {
+    job_id: u64,
+    input: JobInput,
+    model_id: String,
+    model_path: Option<PathBuf>,
+    language: LanguageHint,
+    prompt: Option<String>,
+    cancel: CancelToken,
+}
+
+struct WorkerState {
+    next_job_id: u64,
+    shutdown: bool,
+    pending: Option<PendingJob>,
+    active_cancel: Option<CancelToken>,
+    active_job_id: Option<u64>,
+    status: AsrJobStatus,
+}
+
+struct Shared {
+    state: Mutex<WorkerState>,
+    cv: Condvar,
+}
+
+/// Preemptible P2 background worker executing local ASR jobs off the UI/render thread.
+pub struct P2AsrWorker {
+    shared: Arc<Shared>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl P2AsrWorker {
+    pub fn new(engine: Arc<dyn AsrEngine>) -> Self {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(WorkerState {
+                next_job_id: 1,
+                shutdown: false,
+                pending: None,
+                active_cancel: None,
+                active_job_id: None,
+                status: AsrJobStatus::Idle,
+            }),
+            cv: Condvar::new(),
+        });
+        let worker_shared = Arc::clone(&shared);
+        let handle = std::thread::spawn(move || worker_loop(engine, worker_shared));
+        Self {
+            shared,
+            handle: Some(handle),
+        }
+    }
+
+    pub fn submit_wav_file(
+        &self,
+        wav_path: PathBuf,
+        model_id: String,
+        model_path: Option<PathBuf>,
+        language: LanguageHint,
+        prompt: Option<String>,
+    ) -> u64 {
+        self.submit(
+            JobInput::WavFile(wav_path),
+            model_id,
+            model_path,
+            language,
+            prompt,
+        )
+    }
+
+    pub fn submit_pcm(
+        &self,
+        audio: Pcm16k,
+        model_id: String,
+        model_path: Option<PathBuf>,
+        language: LanguageHint,
+        prompt: Option<String>,
+    ) -> u64 {
+        self.submit(JobInput::Pcm(audio), model_id, model_path, language, prompt)
+    }
+
+    fn submit(
+        &self,
+        input: JobInput,
+        model_id: String,
+        model_path: Option<PathBuf>,
+        language: LanguageHint,
+        prompt: Option<String>,
+    ) -> u64 {
+        let mut st = self.shared.state.lock().expect("asr worker lock");
+        if let Some(prev_cancel) = st.active_cancel.take() {
+            prev_cancel.cancel();
+        }
+        let job_id = st.next_job_id;
+        st.next_job_id += 1;
+        let cancel = CancelToken::new();
+        st.active_job_id = Some(job_id);
+        st.active_cancel = Some(cancel.clone());
+        st.status = AsrJobStatus::Running {
+            job_id,
+            stage: AsrStage::LoadingAudio,
+        };
+        st.pending = Some(PendingJob {
+            job_id,
+            input,
+            model_id,
+            model_path,
+            language,
+            prompt,
+            cancel,
+        });
+        self.shared.cv.notify_all();
+        job_id
+    }
+
+    pub fn cancel(&self) {
+        let st = self.shared.state.lock().expect("asr worker lock");
+        if let Some(cancel) = &st.active_cancel {
+            cancel.cancel();
+        }
+    }
+
+    pub fn status(&self) -> AsrJobStatus {
+        self.shared
+            .state
+            .lock()
+            .expect("asr worker lock")
+            .status
+            .clone()
+    }
+
+    pub fn wait_idle(&self) -> AsrJobStatus {
+        let mut st = self.shared.state.lock().expect("asr worker lock");
+        while st.pending.is_some() || matches!(st.status, AsrJobStatus::Running { .. }) {
+            st = self.shared.cv.wait(st).expect("asr worker condvar");
+        }
+        st.status.clone()
+    }
+}
+
+impl Drop for P2AsrWorker {
+    fn drop(&mut self) {
+        {
+            let mut st = self.shared.state.lock().expect("asr worker lock");
+            st.shutdown = true;
+            st.pending = None;
+            if let Some(cancel) = &st.active_cancel {
+                cancel.cancel();
+            }
+            self.shared.cv.notify_all();
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn set_stage(shared: &Shared, job_id: u64, stage: AsrStage) {
+    let mut st = shared.state.lock().expect("asr worker lock");
+    if st.active_job_id == Some(job_id) {
+        st.status = AsrJobStatus::Running { job_id, stage };
+    }
+}
+
+fn worker_loop(engine: Arc<dyn AsrEngine>, shared: Arc<Shared>) {
+    loop {
+        let job = {
+            let mut st = shared.state.lock().expect("asr worker lock");
+            while st.pending.is_none() && !st.shutdown {
+                st = shared.cv.wait(st).expect("asr worker condvar");
+            }
+            if st.shutdown {
+                return;
+            }
+            st.pending.take().expect("pending job checked")
+        };
+
+        let result = run_job(engine.as_ref(), &shared, &job);
+        let mut st = shared.state.lock().expect("asr worker lock");
+        if st.active_job_id == Some(job.job_id) {
+            st.active_cancel = None;
+            st.status = match result {
+                Ok(document) => AsrJobStatus::Completed {
+                    job_id: job.job_id,
+                    document,
+                },
+                Err(AsrError::Cancelled) => AsrJobStatus::Cancelled { job_id: job.job_id },
+                Err(err) => AsrJobStatus::Failed {
+                    job_id: job.job_id,
+                    error: err.to_string(),
+                },
+            };
+            shared.cv.notify_all();
+        }
+    }
+}
+
+fn run_job(
+    engine: &dyn AsrEngine,
+    shared: &Shared,
+    job: &PendingJob,
+) -> Result<TranscriptDocument, AsrError> {
+    if job.cancel.is_cancelled() {
+        return Err(AsrError::Cancelled);
+    }
+    let audio = match &job.input {
+        JobInput::WavFile(path) => {
+            set_stage(shared, job.job_id, AsrStage::LoadingAudio);
+            let bytes = std::fs::read(path)?;
+            if job.cancel.is_cancelled() {
+                return Err(AsrError::Cancelled);
+            }
+            set_stage(shared, job.job_id, AsrStage::Resampling);
+            let (mono, rate) = parse_wav_mono(&bytes)?;
+            resample_to_16k(&mono, rate)?
+        }
+        JobInput::Pcm(pcm) => pcm.clone(),
+    };
+    if job.cancel.is_cancelled() {
+        return Err(AsrError::Cancelled);
+    }
+    set_stage(shared, job.job_id, AsrStage::Transcribing);
+    let max_dur = audio.duration_us();
+    let doc = engine.transcribe(&AsrRequest {
+        audio,
+        model_id: job.model_id.clone(),
+        model_path: job.model_path.clone(),
+        language: job.language.clone(),
+        prompt: job.prompt.clone(),
+        cancel: job.cancel.clone(),
+    })?;
+    if job.cancel.is_cancelled() {
+        return Err(AsrError::Cancelled);
+    }
+    set_stage(shared, job.job_id, AsrStage::Validating);
+    validate_transcript(&doc, Some(max_dur))?;
+    Ok(doc)
+}
