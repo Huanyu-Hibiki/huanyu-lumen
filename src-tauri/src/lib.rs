@@ -6,6 +6,7 @@
 //! [`diag`].
 
 pub mod diag;
+pub mod export_service;
 pub mod playback;
 pub mod preview_layout;
 pub mod timeline;

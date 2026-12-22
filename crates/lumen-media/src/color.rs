@@ -1,7 +1,46 @@
-//! RGB8 → NV12 conversion in BT.709 limited range (the product's colour pipeline, T5).
+//! RGB8/RGBA8 → NV12 conversion in BT.709 limited range (the product's colour pipeline, T5).
 //!
 //! NV12 layout: a `width x height` Y plane followed by an interleaved `width/2 x height/2`
 //! CbCr plane where each chroma sample is the average of its 2x2 pixel block.
+
+/// Converts an RGBA8 buffer (`width * height * 4` bytes, as rendered by the
+/// composer readback) into NV12. Panics when the dimensions are odd or the
+/// buffer length does not match.
+pub fn rgba_to_nv12(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
+    assert_eq!(
+        rgba.len(),
+        width * height * 4,
+        "RGBA buffer length must be width * height * 4"
+    );
+    assert!(
+        width % 2 == 0 && height % 2 == 0,
+        "NV12 needs even dimensions"
+    );
+
+    let mut out = vec![0_u8; width * height * 3 / 2];
+    for i in 0..width * height {
+        out[i] = luma(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2])
+            .round()
+            .clamp(0.0, 255.0) as u8;
+    }
+    let (half_w, half_h) = (width / 2, height / 2);
+    for by in 0..half_h {
+        for bx in 0..half_w {
+            let (mut cb, mut cr) = (0.0_f32, 0.0_f32);
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let i = ((by * 2 + dy) * width + bx * 2 + dx) * 4;
+                    cb += chroma_blue(rgba[i], rgba[i + 1], rgba[i + 2]);
+                    cr += chroma_red(rgba[i], rgba[i + 1], rgba[i + 2]);
+                }
+            }
+            let o = width * height + (by * half_w + bx) * 2;
+            out[o] = (cb / 4.0).round().clamp(0.0, 255.0) as u8;
+            out[o + 1] = (cr / 4.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
 
 /// Converts an RGB8 buffer (`width * height * 3` bytes) into NV12. Panics when the
 /// dimensions are odd or the buffer length does not match.
