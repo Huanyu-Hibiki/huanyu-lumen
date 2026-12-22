@@ -33,11 +33,8 @@ pub enum CaptureError {
     Media(#[from] lumen_media::EncoderError),
     #[error("windows: {0}")]
     Windows(#[from] windows::core::Error),
-    /// The WGC session started but the compositor delivered no frames within
-    /// the recording window. Observed only in agent-spawned shells so far
-    /// (2026-12-22, see docs/handoff/handoff-20261222-m31-slice3.md); the
-    /// delivery investigation is a bug-fix item, and callers should treat it
-    /// as an environment condition for testing.
+    /// The WGC session started cleanly with no readback errors, yet no frames
+    /// arrived within the recording window.
     #[error("no frames captured: {0}")]
     NoFrames(String),
 }

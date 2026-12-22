@@ -9,9 +9,16 @@ use std::path::PathBuf;
 
 use lumen_capture::{QpcClock, RecorderConfig, ensure_parent, primary_monitor_map, record_screen};
 use lumen_media::{FrameDecoder, open_decoder};
+use windows::Win32::Foundation::POINT;
 
 #[test]
 fn records_two_seconds_of_decodable_screen_video() {
+    let mut cursor_pos = POINT::default();
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor_pos) }.is_err() {
+        eprintln!("[skip] interactive desktop unavailable (GetCursorPos denied)");
+        return;
+    }
+
     let map = match primary_monitor_map() {
         Ok(map) => map,
         Err(e) => panic!("primary monitor: {e}"),
@@ -29,18 +36,11 @@ fn records_two_seconds_of_decodable_screen_video() {
         bitrate_bps: 8_000_000,
         duration_us: 2_000_000,
     };
-    let stats = match record_screen(clock, origin, &config) {
-        Ok(stats) => stats,
-        Err(lumen_capture::CaptureError::NoFrames(details)) => {
-            // WGC frame delivery is blocked in this shell context (agent-
-            // spawned process; see the M3-1 slice 3 handoff for the full
-            // investigation log). The pipeline itself is verified by the
-            // bgra_to_nv12 + recorder-loop contracts.
-            eprintln!("[skip] WGC delivery unavailable here: {details}");
-            return;
-        }
-        Err(e) => panic!("recording failed: {e}"),
-    };
+    let stats = record_screen(clock, origin, &config).expect("record_screen succeeds");
+    assert!(
+        stats.frames_captured >= 1,
+        "at least one WGC frame captured"
+    );
 
     // Cadence: 2 s at 30 fps ≈ 60 frames (a few dropped frames are allowed;
     // the MP4 timeline stays cadence-complete regardless).
@@ -77,4 +77,8 @@ fn records_two_seconds_of_decodable_screen_video() {
         .expect("has frames");
     assert_eq!(first.width, map.width as u32);
     assert_eq!(first.height, map.height as u32);
+    assert!(
+        first.y.iter().any(|&p| p != 0),
+        "decoded frame luma is non-blank"
+    );
 }
