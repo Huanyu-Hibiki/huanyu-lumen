@@ -1,13 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t, type Lang } from "./i18n";
 
 /**
- * Timeline (M1-3 slice 3): renders the Rust-projected track view on a
- * Canvas (content layer per the A/B ruling), with select/split/delete/
- * undo/redo wired through invoke into the Rust `EditorSession`. Every
- * sizing/positioning number comes from the backend snapshot; this file
- * copies no projection math.
+ * Timeline (M1-3 slice 3+5): renders the Rust-projected track view on a
+ * Canvas (content layer per the A/B ruling), wired through invoke into the
+ * Rust `EditorSession` — select / split-at-playhead / delete / drag-reorder
+ * (drop px → Rust magnet → index) / undo / redo. The playhead arrives as a
+ * Rust-pushed event (10 Hz); every sizing/positioning number comes from the
+ * backend snapshot. Drag latency (invoke → state) is sampled and shown in
+ * the toolbar for the M1-3 < 35 ms gate.
  */
 
 interface SegmentView {
@@ -31,7 +34,7 @@ interface TimelineStateJson {
   can_redo: boolean;
 }
 
-const PPS = 100; // px per second (fixed zoom in slice 3; zoom/scroll lands in slice 4)
+const PPS = 100; // px per second (fixed zoom in slice 3-5; zoom/scroll lands later)
 const TRACK_H = 64;
 const KIND_COLORS: Record<string, string> = {
   main_video: "#22335c",
@@ -44,9 +47,12 @@ const KIND_COLORS: Record<string, string> = {
 
 export function Timeline({ lang }: { lang: Lang }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const dragRef = useRef<{ id: string; grabbing: boolean } | null>(null);
   const [state, setState] = useState<TimelineStateJson | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [playhead, setPlayhead] = useState(-1);
   const [busy, setBusy] = useState(false);
+  const [moveLatency, setMoveLatency] = useState<number | null>(null);
 
   const refresh = useCallback(async () => {
     const s = await invoke<TimelineStateJson>("timeline_state").catch(() => null);
@@ -57,13 +63,18 @@ export function Timeline({ lang }: { lang: Lang }) {
     void refresh();
   }, [refresh]);
 
-  // Playhead follows the audio clock. NOTE (measured): the 300 ms invoke
-  // poll + React redraw contended with native playback in the exit
-  // measurement (41 fps, A/V −742 ms) — the slice-4 playhead comes from
-  // Rust push events at the vsync rate instead of invoke polling; this
-  // slice measures WITHOUT the poll to isolate the regression source.
+  // Playhead: Rust-pushed events at 10 Hz (no invoke polling — measured
+  // contention in the M1-2 exit regression).
+  useEffect(() => {
+    const unlisten = listen<number>("playhead", (e) => setPlayhead(e.payload)).catch(
+      () => () => {},
+    );
+    return () => {
+      unlisten.then((off) => off());
+    };
+  }, []);
 
-  // Draw on every state / selection change.
+  // Draw on every state / selection / playhead change.
   useEffect(() => {
     const cv = canvasRef.current;
     if (!cv || !state) return;
@@ -103,9 +114,16 @@ export function Timeline({ lang }: { lang: Lang }) {
       }
     });
 
-    // Slice-4 will draw the playhead from Rust-pushed events; this slice
-    // measures without it.
-  }, [state, selected]);
+    if (playhead >= 0) {
+      const x = (playhead / 1e6) * PPS;
+      ctx.strokeStyle = "#f87171";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x, 4);
+      ctx.lineTo(x, height - 4);
+      ctx.stroke();
+    }
+  }, [state, selected, playhead]);
 
   // Click select: px → time → hit test the clicked track row.
   const onClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -129,16 +147,60 @@ export function Timeline({ lang }: { lang: Lang }) {
     setSelected(hit ? hit.id : null);
   };
 
+  // Drag-reorder (M1-3 slice 5): mousedown grabs the hit clip; mousemove
+  // tracks the pointer; mouseup drops — the drop px goes to Rust
+  // (`timeline_move_at_px`: px → magnet → index, single truth).
+  const onMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!state) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    const t = Math.round((px / PPS) * 1e6);
+    const row = Math.floor((py - 8) / TRACK_H);
+    const track = state.tracks[row];
+    const hit = track?.segments.find(
+      (s) =>
+        s.timeline_w_us > 0 &&
+        t >= s.timeline_x_us &&
+        t <= s.timeline_x_us + s.timeline_w_us,
+    );
+    if (hit) {
+      setSelected(hit.id);
+      dragRef.current = { id: hit.id, grabbing: true };
+    }
+  };
+
+  const onMouseUp = async (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (!drag || !state) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const drop_px = e.clientX - rect.left;
+    if (drop_px < 0) return;
+    const t0 = performance.now();
+    setBusy(true);
+    await invoke("timeline_move_at_px", {
+      segmentId: drag.id,
+      dropPx: drop_px,
+      pxPerSecond: PPS,
+      scrollUs: 0,
+    })
+      .then(() => {
+        setMoveLatency(Math.round((performance.now() - t0) * 10) / 10);
+      })
+      .catch(() => {});
+    await refresh();
+    setBusy(false);
+  };
+
   const run = async (p: Promise<unknown>) => {
     setBusy(true);
     await p.catch(() => {});
     await refresh();
     setBusy(false);
   };
-  // Slice-4 playhead: split lands at the first clip boundary (a real
-  // editing action needs the Rust-pushed playhead, landing in slice 4).
   const split = () =>
-    run(invoke("timeline_split", { tUs: 10_000_000 }));
+    run(playhead >= 0 ? invoke("timeline_split", { tUs: playhead }) : Promise.resolve());
   const del = () =>
     run(selected ? invoke("timeline_delete", { segmentId: selected }) : Promise.resolve());
   const undo = () => run(invoke("timeline_undo"));
@@ -147,15 +209,27 @@ export function Timeline({ lang }: { lang: Lang }) {
   return (
     <div className="timeline">
       <div className="timeline-toolbar">
-        <button onClick={split} disabled={busy}>{t(lang, "splitBtn")} (10s)</button>
+        <button onClick={split} disabled={busy || playhead < 0}>{t(lang, "splitBtn")}</button>
         <button onClick={del} disabled={busy || !selected}>{t(lang, "deleteBtn")}</button>
         <button onClick={undo} disabled={busy}>{t(lang, "undoBtn")}</button>
         <button onClick={redo} disabled={busy}>{t(lang, "redoBtn")}</button>
         <span className="timeline-hint">
-          {selected ? `${t(lang, "selectedLabel")}: ${selected}` : t(lang, "selectHint")}
+          {selected
+            ? `${t(lang, "selectedLabel")}: ${selected}`
+            : t(lang, "dragHint")}
         </span>
+        {moveLatency !== null && (
+          <span className="timeline-latency">
+            {t(lang, "moveLatency")}: {moveLatency} ms
+          </span>
+        )}
       </div>
-      <canvas ref={canvasRef} onClick={onClick} />
+      <canvas
+        ref={canvasRef}
+        onClick={onClick}
+        onMouseDown={onMouseDown}
+        onMouseUp={onMouseUp}
+      />
     </div>
   );
 }

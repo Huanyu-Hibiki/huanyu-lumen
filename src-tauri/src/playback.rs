@@ -135,6 +135,8 @@ pub(crate) fn render_loop(
 
     let mut last_video: Option<lumen_media::DecodedFrame> = None;
     let mut last_present_at: Option<std::time::Instant> = None;
+    let mut last_playhead_emit = std::time::Instant::now() - std::time::Duration::from_millis(200);
+    use tauri::Emitter as _;
 
     // P0 prefetch pipeline (M1-3 slice 4): the engine worker self-drives
     // decode-ahead against the audio clock; the render thread presents the
@@ -161,6 +163,18 @@ pub(crate) fn render_loop(
         };
         if let Some(frame) = &video {
             last_video = Some(frame.clone());
+        }
+
+        // Playhead push (M1-3 slice 5): 10 Hz to the webview UI (vsync-rate
+        // pushes would re-enter the IPC path too hot).
+        if last_playhead_emit.elapsed() >= std::time::Duration::from_millis(100) {
+            last_playhead_emit = std::time::Instant::now();
+            let pos = playback
+                .lock()
+                .expect("playback lock")
+                .as_ref()
+                .map_or(-1_i64, |s| s.position_us());
+            let _ = handle.emit("playhead", pos);
         }
 
         // Playback exit-gate sampling (LUMEN_DIAG_PLAYBACK=1): A/V error =

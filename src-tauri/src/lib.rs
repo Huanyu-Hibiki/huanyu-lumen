@@ -176,17 +176,6 @@ fn timeline_delete(
 }
 
 #[tauri::command]
-fn timeline_move(
-    state: tauri::State<'_, AppState>,
-    segment_id: String,
-    to_index: usize,
-) -> Result<serde_json::Value, String> {
-    timeline_edit(&state, |session| {
-        session.move_segment(&segment_id, to_index)
-    })
-}
-
-#[tauri::command]
 fn timeline_set_speed(
     state: tauri::State<'_, AppState>,
     segment_id: String,
@@ -195,14 +184,31 @@ fn timeline_set_speed(
     timeline_edit(&state, |session| session.set_speed(&segment_id, speed))
 }
 
+/// Drag-drop handler: px→magnet→index derivation in Rust (single truth).
 #[tauri::command]
-fn timeline_undo(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
-    timeline_edit(&state, |session| session.undo())
+fn timeline_move_at_px(
+    state: tauri::State<'_, AppState>,
+    segment_id: String,
+    drop_px: f64,
+    px_per_second: f64,
+    scroll_us: i64,
+) -> Result<serde_json::Value, String> {
+    timeline_edit(&state, |session| {
+        session.move_at_px(&segment_id, drop_px, px_per_second, scroll_us)
+    })
 }
 
+/// Subtitle cue text edit (CAS via expected_text).
 #[tauri::command]
-fn timeline_redo(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
-    timeline_edit(&state, |session| session.redo())
+fn timeline_set_subtitle_text(
+    state: tauri::State<'_, AppState>,
+    cue_id: String,
+    expected_text: Option<String>,
+    new_text: String,
+) -> Result<serde_json::Value, String> {
+    timeline_edit(&state, |session| {
+        session.set_subtitle_text(&cue_id, expected_text.as_deref(), &new_text)
+    })
 }
 
 /// Playback head position in µs (timeline playhead); -1 when not playing.
@@ -214,6 +220,16 @@ fn playback_position_us(state: tauri::State<'_, AppState>) -> Result<i64, String
         .map_err(|e| e.to_string())?
         .as_ref()
         .map_or(-1, |session| session.position_us()))
+}
+
+#[tauri::command]
+fn timeline_undo(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
+    timeline_edit(&state, |session| session.undo())
+}
+
+#[tauri::command]
+fn timeline_redo(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
+    timeline_edit(&state, |session| session.redo())
 }
 
 /// M1-3 prototype A/B results (throwaway page `?proto=ab`): persist to
@@ -286,8 +302,9 @@ pub fn run() {
                 timeline_state,
                 timeline_split,
                 timeline_delete,
-                timeline_move,
+                timeline_move_at_px,
                 timeline_set_speed,
+                timeline_set_subtitle_text,
                 timeline_undo,
                 timeline_redo,
                 playback_position_us

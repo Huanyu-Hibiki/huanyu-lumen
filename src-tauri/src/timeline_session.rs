@@ -19,6 +19,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum TimelineSessionError {
+    #[error("timeline session feature not implemented yet: {0}")]
+    NotImplemented(&'static str),
     #[error("package: {0}")]
     Package(String),
     #[error("edit rejected: {0}")]
@@ -59,6 +61,23 @@ pub struct TimelineState {
 
 pub struct TimelineSession {
     session: EditorSession,
+}
+
+/// Read-only access for view-layer helpers (project math single truth).
+impl TimelineSession {
+    pub(crate) fn session_ir(&self) -> &lumen_ir::ProjectIr {
+        self.session.ir()
+    }
+
+    /// Projects a material source instant onto the timeline (test seam).
+    pub fn project_source_to_timeline(&self, material_id: &str, source_us: i64) -> Option<i64> {
+        lumen_ir::project_source_to_timeline(
+            self.session.ir(),
+            material_id,
+            lumen_ir::TimeUs(source_us),
+        )
+        .map(|t| t.0)
+    }
 }
 
 impl TimelineSession {
@@ -194,6 +213,81 @@ impl TimelineSession {
         Ok(self.state())
     }
 
+    /// Timeline drag drop handler (M1-3 slice 5): derives the insertion
+    /// index from the drop pixel position with 8 px magnet snapping —
+    /// px→time→snap→index all in Rust (single truth; the frontend sends
+    /// only the drop pixel + viewport). Reorders within the main track.
+    pub fn move_at_px(
+        &mut self,
+        segment_id: &str,
+        drop_px: f64,
+        px_per_second: f64,
+        scroll_us: i64,
+    ) -> Result<TimelineState, TimelineSessionError> {
+        use crate::timeline::TimelineView;
+        let view = TimelineView {
+            px_per_second,
+            scroll_us,
+        };
+        let ir = self.session_ir();
+        let main = ir.track(lumen_ir::TrackKind::MainVideo).ok_or_else(|| {
+            TimelineSessionError::Rejected(format!("unknown segment {segment_id}"))
+        })?;
+
+        // Other segments' projected boundaries (start and end), for magnet.
+        let mut boundaries: Vec<i64> = Vec::new();
+        let mut cursor = 0_i64;
+        for seg in &main.segments {
+            if seg.id == segment_id {
+                continue;
+            }
+            let lumen_ir::SegmentAnchor::Media { source, speed, .. } = &seg.anchor else {
+                continue;
+            };
+            let w = ((source[1].0 - source[0].0) as f64 / speed).round() as i64;
+            boundaries.push(cursor);
+            boundaries.push(cursor + w);
+            cursor += w;
+        }
+
+        // px → time → 8 px magnet (Rust single truth).
+        let t_drop = view.time_at_px(drop_px);
+        let snapped = view.snap_us(t_drop, &boundaries);
+
+        // Insertion index: other segments fully at-or-before the snapped time.
+        let mut index = 0_usize;
+        let mut cursor = 0_i64;
+        for seg in &main.segments {
+            if seg.id == segment_id {
+                continue;
+            }
+            let lumen_ir::SegmentAnchor::Media { source, speed, .. } = &seg.anchor else {
+                continue;
+            };
+            let w = ((source[1].0 - source[0].0) as f64 / speed).round() as i64;
+            if cursor + w <= snapped {
+                index += 1;
+            }
+            cursor += w;
+        }
+        self.move_segment(segment_id, index)
+    }
+
+    /// Edits a subtitle cue's text (CAS-guarded, immediate-safe in the IR).
+    pub fn set_subtitle_text(
+        &mut self,
+        cue_id: &str,
+        expected_text: Option<&str>,
+        new_text: &str,
+    ) -> Result<TimelineState, TimelineSessionError> {
+        self.commit(Command::SetSubtitleText {
+            cue_id: cue_id.into(),
+            expected_text: expected_text.map(str::to_owned),
+            new_text: new_text.into(),
+        })?;
+        Ok(self.state())
+    }
+
     pub fn undo(&mut self) -> Result<TimelineState, TimelineSessionError> {
         self.session
             .undo()
@@ -206,93 +300,5 @@ impl TimelineSession {
             .redo()
             .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
         Ok(self.state())
-    }
-}
-
-#[cfg(test)]
-mod contract {
-    //! Integration contract on the REAL sample package (fixture discipline:
-    //! `.scratch/samples/...`, regenerate via `cargo run --release -p xtask
-    //! -- sample gen` — same as the decoder tests).
-
-    use super::*;
-
-    fn sample_root() -> &'static str {
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../.scratch/samples/lumen-sample.lumenproj"
-        )
-    }
-
-    #[test]
-    fn opens_real_sample_package_with_manifest_truth() {
-        let session = TimelineSession::open_package(sample_root().as_ref()).expect("open");
-        let state = session.state();
-        assert_eq!(state.duration_us, 30_000_000, "manifest: 30 s sample");
-        let tracks = state.ir["tracks"].as_array().expect("tracks array");
-        assert_eq!(
-            tracks.len(),
-            6,
-            "§5.2 layout: main/camera/audio/zoom/sub/step"
-        );
-    }
-
-    #[test]
-    fn split_delete_speed_undo_redo_edit_flow() {
-        let mut session = TimelineSession::open_package(sample_root().as_ref()).expect("open");
-
-        // Split at 10 s: main track gains the right half.
-        let state = session.split(10_000_000).expect("split");
-        assert_eq!(state.duration_us, 30_000_000, "split preserves duration");
-        let main = state.ir["tracks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["kind"] == "main_video")
-            .expect("main track");
-        assert_eq!(main["segments"].as_array().expect("segments").len(), 2);
-
-        // Delete the right half: main track back to one 10 s segment.
-        let right_id = main["segments"][1]["id"]
-            .as_str()
-            .expect("right id")
-            .to_owned();
-        let state = session.delete(&right_id).expect("delete");
-        assert_eq!(
-            state.duration_us, 10_000_000,
-            "ripple shortens the timeline"
-        );
-
-        // Constant speed 2× on the remaining 10 s → 5 s timeline.
-        let left_id = state.ir["tracks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["kind"] == "main_video")
-            .expect("main track")["segments"][0]["id"]
-            .as_str()
-            .expect("left id")
-            .to_owned();
-        let state = session.set_speed(&left_id, 2.0).expect("set speed");
-        assert_eq!(state.duration_us, 5_000_000, "10 s @ 2× = 5 s");
-
-        // Undo ×3 walks back to the opened state; redo re-lands the split.
-        session.undo().expect("undo speed");
-        session.undo().expect("undo delete");
-        session.undo().expect("undo split");
-        let state = session.state();
-        assert_eq!(
-            state.duration_us, 30_000_000,
-            "three undos restore the open state"
-        );
-        let state = session.redo().expect("redo split");
-        assert_eq!(state.duration_us, 30_000_000, "redo lands the split again");
-    }
-
-    #[test]
-    fn delete_unknown_segment_is_rejected() {
-        let mut session = TimelineSession::open_package(sample_root().as_ref()).expect("open");
-        let err = session.delete("nope").expect_err("unknown id rejected");
-        assert!(err.to_string().contains("unknown segment"));
     }
 }

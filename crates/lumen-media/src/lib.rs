@@ -7,6 +7,8 @@
 //! expects (NV12, BT.709 limited range).
 
 pub mod audio;
+pub mod engine_worker;
+
 pub mod color;
 pub mod decoder;
 pub mod encoder;

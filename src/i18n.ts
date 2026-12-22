@@ -12,6 +12,12 @@ const STRINGS = {
     redoBtn: "重做",
     selectedLabel: "已选",
     selectHint: "点击片段以选择",
+    dragHint: "拖拽片段以重排（8px 磁吸）",
+    moveLatency: "重排延迟",
+    panelTitle: "字幕 · 文字稿",
+    noSubtitles: "暂无字幕 cue",
+    saveBtn: "保存",
+    cancelBtn: "取消",
   },
   en: {
     appTitle: "huanyu-lumen · Semantic Screen Studio",
@@ -24,6 +30,12 @@ const STRINGS = {
     redoBtn: "Redo",
     selectedLabel: "Selected",
     selectHint: "Click a clip to select it",
+    dragHint: "Drag clips to reorder (8 px magnet)",
+    moveLatency: "Move latency",
+    panelTitle: "Subtitles · Transcript",
+    noSubtitles: "No subtitle cues",
+    saveBtn: "Save",
+    cancelBtn: "Cancel",
   },
 } as const;
 

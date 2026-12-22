@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { PreviewSlot } from "./PreviewSlot";
 import { Timeline } from "./Timeline";
+import { TranscriptPanel } from "./TranscriptPanel";
 import { detectLang, t, type Lang } from "./i18n";
 
 export function App() {
@@ -13,6 +14,7 @@ export function App() {
       </header>
       <PreviewSlot />
       <Timeline lang={lang} />
+      <TranscriptPanel lang={lang} onChanged={() => {}} />
       <footer className="hintbar">
         <span className="hint">{t(lang, "awaitingDecoder")}</span>
       </footer>
