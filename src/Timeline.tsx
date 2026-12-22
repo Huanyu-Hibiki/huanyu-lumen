@@ -45,7 +45,7 @@ const KIND_COLORS: Record<string, string> = {
   step: "#3a3a1d",
 };
 
-export function Timeline({ lang }: { lang: Lang }) {
+export function Timeline({ lang, refreshKey = 0 }: { lang: Lang; refreshKey?: number }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragRef = useRef<{ id: string; grabbing: boolean } | null>(null);
   const [state, setState] = useState<TimelineStateJson | null>(null);
@@ -61,7 +61,7 @@ export function Timeline({ lang }: { lang: Lang }) {
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, refreshKey]);
 
   // Playhead: Rust-pushed events at 10 Hz (no invoke polling — measured
   // contention in the M1-2 exit regression).

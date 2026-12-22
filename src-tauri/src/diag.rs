@@ -257,6 +257,47 @@ pub fn run_protocol(handle: tauri::AppHandle, parent_hwnd: isize, child_hwnd: is
     handle.exit(0);
 }
 
+/// Under diagnostics: compare the just-placed child rect against the
+/// expected CSS->physical mapping, relative to the parent client origin.
+#[cfg(windows)]
+pub(crate) fn record_placement(
+    d: &crate::DiagState,
+    parent_hwnd: isize,
+    child_hwnd: isize,
+    slot: &crate::SlotPayload,
+) {
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    unsafe {
+        let expected = [
+            (slot.x * slot.dpr).round() as i32,
+            (slot.y * slot.dpr).round() as i32,
+            (slot.width * slot.dpr).round() as i32,
+            (slot.height * slot.dpr).round() as i32,
+        ];
+        let mut origin = POINT { x: 0, y: 0 };
+        let _ = ClientToScreen(HWND(parent_hwnd as *mut _), &mut origin);
+        let mut rc = RECT::default();
+        let _ = GetWindowRect(HWND(child_hwnd as *mut _), &mut rc);
+        let actual = [
+            rc.left - origin.x,
+            rc.top - origin.y,
+            rc.right - rc.left,
+            rc.bottom - rc.top,
+        ];
+        let delta = align_delta(expected, actual);
+        let entry = serde_json::json!({
+            "size_idx": d.size_idx.load(std::sync::atomic::Ordering::Relaxed),
+            "expected_px": expected,
+            "actual_px": actual,
+            "delta": { "dx": delta.dx, "dy": delta.dy, "dw": delta.dw, "dh": delta.dh },
+            "pass_within_1px": within_1px(&delta),
+        });
+        d.placements.lock().expect("placements lock").push(entry);
+    }
+}
+
 #[cfg(test)]
 mod golden {
     use super::*;

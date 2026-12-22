@@ -99,6 +99,7 @@ pub(crate) fn render_loop(
     handle: tauri::AppHandle,
     muted: bool,
     playback: Arc<Mutex<Option<PlaybackSession>>>,
+    timeline: Arc<Mutex<Option<crate::timeline_session::TimelineSession>>>,
 ) {
     use lumen_render::{FrameInput, SurfaceHost, ZoomState};
     use std::sync::atomic::Ordering as AtomicOrdering;
@@ -235,8 +236,41 @@ pub(crate) fn render_loop(
                 return;
             }
         }
-        // Build this vsync's frame input (borrow the decoded planes).
+        // Build this vsync's frame input (borrow the decoded planes) and pull
+        // live IR zoom/camera state without blocking the render thread.
         let present_frame = video.as_ref().or(last_video.as_ref());
+        let (zoom, webcam) = match present_frame.and_then(|f| {
+            timeline
+                .try_lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|s| (f.pts_us, s.ir_snapshot())))
+        }) {
+            Some((pts_us, ir)) => {
+                let screen_id = ir
+                    .materials
+                    .iter()
+                    .find(|(_, m)| m.kind == lumen_ir::MaterialKind::ScreenVideo)
+                    .map(|(id, _)| id.as_str())
+                    .unwrap_or("m_screen");
+                let z = lumen_ir::eval_zoom(&ir, screen_id, lumen_ir::TimeUs(pts_us));
+                let c = lumen_ir::eval_camera(&ir, lumen_ir::TimeUs(pts_us)).map(|cam| {
+                    lumen_render::WebcamOverlay {
+                        preferred: cam.preferred,
+                        dwell_us: cam.dwell_us,
+                        layout: cam.layout,
+                    }
+                });
+                (
+                    ZoomState {
+                        center_x: z.center_x,
+                        center_y: z.center_y,
+                        scale: z.scale,
+                    },
+                    c,
+                )
+            }
+            None => (ZoomState::default(), None),
+        };
         let rendered = if let Some(frame) = present_frame {
             let nv12 = lumen_render::Nv12Frame {
                 width: frame.width,
@@ -249,9 +283,9 @@ pub(crate) fn render_loop(
             let input = FrameInput {
                 canvas: &canvas,
                 video: Some(nv12),
-                zoom: ZoomState::default(),
+                zoom,
                 cursor: None,
-                webcam: None,
+                webcam,
             };
             host.render_frame(&mut composer, &input)
         } else {

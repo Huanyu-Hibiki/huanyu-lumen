@@ -11,6 +11,7 @@
 pub mod command;
 pub mod context;
 pub mod error;
+pub mod eval;
 pub mod fingerprint;
 pub mod framing;
 pub mod model;
@@ -18,13 +19,15 @@ pub mod package;
 pub mod payload;
 pub mod projection;
 pub mod session;
+pub mod srt;
 pub mod steps;
 pub mod store;
 pub mod time;
 
-pub use command::{ApplyPolicy, Command, Transaction};
+pub use command::{ApplyPolicy, Command, Transaction, VALID_CAMERA_LAYOUTS};
 pub use context::{ContextItem, ContextQuery, ProjectContext};
 pub use error::IrError;
+pub use eval::{EvaluatedCamera, EvaluatedZoom, eval_camera, eval_zoom, manual_zoom_from_rect};
 pub use fingerprint::{ContextInputs, Fingerprint, context_fingerprint, sha256};
 pub use framing::{
     ClickSample, FrameState, NormRect, PIP_CORNERS, PipCorner, PipLayout, ProbeResult,
@@ -39,6 +42,7 @@ pub use package::{Generator, Manifest, PackageError, ProjectPackage};
 pub use payload::{Payload, WordSpan, ZoomOrigin};
 pub use projection::{project_source_to_timeline, project_timeline_to_source, timeline_duration};
 pub use session::{CommitReceipt, CommitStatus, EditorSession, ValidationReport};
+pub use srt::export_srt;
 pub use steps::{
     CLUSTER_GAP_US, CLUSTER_RADIUS, ClickEvent, cluster_clicks, derive_steps, placeholder_title,
 };

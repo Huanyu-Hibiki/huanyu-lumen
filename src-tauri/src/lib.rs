@@ -1,12 +1,10 @@
-//! huanyu-lumen desktop shell (M1-2/M1-3 wiring): product Tauri shell for
-//! the native preview channel (E5' locked (a1)) + timeline editing session.
-//! The React frontend only measures and reports; stage geometry lives in
-//! [`preview_layout`], timeline math in [`timeline`], playback wiring in
-//! [`playback`], the edit session in [`timeline_session`], diagnostics in
-//! [`diag`].
+//! huanyu-lumen desktop shell (M1-2/M1-3/M1-4 wiring): product Tauri shell
+//! for the native preview channel (E5' locked (a1)), timeline session, live
+//! IR evaluation, and export commands.
 
 pub mod diag;
 pub mod export_diag;
+pub mod export_project;
 pub mod export_service;
 pub mod playback;
 pub mod preview_layout;
@@ -15,48 +13,37 @@ pub mod timeline_session;
 
 use std::sync::{Arc, Mutex};
 
-/// Stage constants owned by the shell; the frontend never re-derives them.
 const STAGE_ASPECT: f64 = 16.0 / 9.0;
 const SLOT_MARGIN: f64 = 32.0;
 const SLOT_MIN_W: f64 = 160.0;
 const SLOT_MIN_H: f64 = 90.0;
 
-/// Sample package used by playback + the timeline session (slice-scoped
-/// constant; M1-3 replaces it with a real open-project flow).
 const SAMPLE_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../.scratch/samples/lumen-sample.lumenproj"
 );
 
-/// Slot rect as measured by the React overlay, in CSS pixels plus the device
-/// pixel ratio it was measured at.
 #[cfg(windows)]
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
 pub struct SlotPayload {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-    dpr: f64,
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+    pub(crate) dpr: f64,
 }
 
-/// Diagnostics sampler shared by the render loop (playback.rs), the slot
-/// command and the protocol thread. `size_idx` labels intervals with the
-/// current sweep block.
 #[cfg(windows)]
 pub(crate) struct DiagState {
-    pub(crate) intervals: std::sync::Mutex<Vec<(usize, f64)>>,
-    pub(crate) placements: std::sync::Mutex<Vec<serde_json::Value>>,
+    pub(crate) intervals: Mutex<Vec<(usize, f64)>>,
+    pub(crate) placements: Mutex<Vec<serde_json::Value>>,
     pub(crate) size_idx: std::sync::atomic::AtomicUsize,
-    pub(crate) last_present: std::sync::Mutex<Option<(usize, std::time::Instant)>>,
+    pub(crate) last_present: Mutex<Option<(usize, std::time::Instant)>>,
 }
 
 #[cfg(windows)]
 pub(crate) static DIAG: std::sync::OnceLock<DiagState> = std::sync::OnceLock::new();
 
-/// Mirrors the frontend-measured slot onto the native child HWND (CSS × dpr,
-/// rounded per edge). Slots below 16 CSS px are ignored (page still laying
-/// out) exactly like the spike did.
 #[cfg(windows)]
 #[tauri::command]
 fn sync_preview_slot(state: tauri::State<'_, AppState>, slot: SlotPayload) -> Result<(), String> {
@@ -69,53 +56,12 @@ fn sync_preview_slot(state: tauri::State<'_, AppState>, slot: SlotPayload) -> Re
             .map_err(|e| e.to_string())?;
         let parent = *state.parent_hwnd.lock().map_err(|e| e.to_string())?;
         if let Some(d) = DIAG.get() {
-            record_placement(d, parent, hwnd, &slot);
+            diag::record_placement(d, parent, hwnd, &slot);
         }
     }
     Ok(())
 }
 
-/// Under diagnostics: compare the just-placed child rect against the
-/// expected CSS→physical mapping, relative to the parent client origin.
-#[cfg(windows)]
-fn record_placement(d: &DiagState, parent_hwnd: isize, child_hwnd: isize, slot: &SlotPayload) {
-    use windows::Win32::Foundation::{POINT, RECT};
-    use windows::Win32::Graphics::Gdi::ClientToScreen;
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
-    unsafe {
-        let expected = [
-            (slot.x * slot.dpr).round() as i32,
-            (slot.y * slot.dpr).round() as i32,
-            (slot.width * slot.dpr).round() as i32,
-            (slot.height * slot.dpr).round() as i32,
-        ];
-        let mut origin = POINT { x: 0, y: 0 };
-        let _ = ClientToScreen(HWND(parent_hwnd as *mut _), &mut origin);
-        let mut rc = RECT::default();
-        let _ = GetWindowRect(HWND(child_hwnd as *mut _), &mut rc);
-        let actual = [
-            rc.left - origin.x,
-            rc.top - origin.y,
-            rc.right - rc.left,
-            rc.bottom - rc.top,
-        ];
-        let delta = diag::align_delta(expected, actual);
-        let entry = serde_json::json!({
-            "size_idx": d.size_idx.load(std::sync::atomic::Ordering::Relaxed),
-            "expected_px": expected,
-            "actual_px": actual,
-            "delta": { "dx": delta.dx, "dy": delta.dy, "dw": delta.dw, "dh": delta.dh },
-            "pass_within_1px": diag::within_1px(&delta),
-        });
-        d.placements.lock().expect("placements lock").push(entry);
-    }
-}
-
-#[cfg(windows)]
-use windows::Win32::Foundation::HWND;
-
-/// Stage-fit answer for the frontend: the single sizing truth
-/// ([`preview_layout::fit_stage`]), golden-tested in this crate.
 #[tauri::command]
 fn preview_slot_size(stage_width: f64, stage_height: f64) -> (f64, f64) {
     preview_layout::fit_stage(
@@ -129,11 +75,11 @@ fn preview_slot_size(stage_width: f64, stage_height: f64) -> (f64, f64) {
 }
 
 #[tauri::command]
-fn report_ready() -> Result<(), String> {
+fn report_ready(handle: tauri::AppHandle) -> Result<(), String> {
+    export_diag::on_frontend_ready(&handle, std::path::Path::new(SAMPLE_DIR));
     Ok(())
 }
 
-/// Timeline state snapshot for the frontend.
 #[tauri::command]
 fn timeline_state(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
     let guard = state.timeline.lock().map_err(|e| e.to_string())?;
@@ -143,7 +89,6 @@ fn timeline_state(state: tauri::State<'_, AppState>) -> Result<serde_json::Value
         .map(|session| serde_json::to_value(session.state()).expect("state serializes"))
 }
 
-/// Applies one timeline edit command and returns the fresh state.
 fn timeline_edit(
     state: &AppState,
     apply: impl FnOnce(
@@ -186,7 +131,6 @@ fn timeline_set_speed(
     timeline_edit(&state, |session| session.set_speed(&segment_id, speed))
 }
 
-/// Drag-drop handler: px→magnet→index derivation in Rust (single truth).
 #[tauri::command]
 fn timeline_move_at_px(
     state: tauri::State<'_, AppState>,
@@ -200,7 +144,6 @@ fn timeline_move_at_px(
     })
 }
 
-/// Subtitle cue text edit (CAS via expected_text).
 #[tauri::command]
 fn timeline_set_subtitle_text(
     state: tauri::State<'_, AppState>,
@@ -213,7 +156,84 @@ fn timeline_set_subtitle_text(
     })
 }
 
-/// Playback head position in µs (timeline playhead); -1 when not playing.
+#[tauri::command]
+fn timeline_add_manual_zoom(
+    state: tauri::State<'_, AppState>,
+    rect: [f32; 4],
+) -> Result<serde_json::Value, String> {
+    let playhead = state
+        .playback
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .map_or(-1_i64, |s| s.position_us());
+    timeline_edit(&state, |session| {
+        let dur = lumen_ir::timeline_duration(session.session_ir()).0.max(1);
+        let center = if playhead >= 0 { playhead } else { 3_000_000 };
+        let start = (center - 1_000_000).clamp(0, (dur - 2_000_000).max(0));
+        let end = (start + 2_000_000).min(dur);
+        session.add_manual_zoom(start, end, rect)
+    })
+}
+
+#[tauri::command]
+fn timeline_set_camera_layout(
+    state: tauri::State<'_, AppState>,
+    layout: String,
+) -> Result<serde_json::Value, String> {
+    timeline_edit(&state, |session| session.set_camera_layout(&layout))
+}
+
+#[tauri::command]
+async fn export_current_project(
+    state: tauri::State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let ir = state
+        .timeline
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .ok_or_else(|| "timeline session unavailable".to_string())?
+        .ir_snapshot();
+    let sample_dir = std::path::PathBuf::from(SAMPLE_DIR);
+    let out_dir = export_diag::diag_out_dir(&sample_dir);
+    let _ = std::fs::create_dir_all(&out_dir);
+    let out = out_dir.join("lumen-ui-export.mp4");
+    tauri::async_runtime::spawn_blocking(move || {
+        let t0 = std::time::Instant::now();
+        let r = export_project::export_project(&sample_dir, &ir, &out, 24_000_000)
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "out_path": r.path.display().to_string(),
+            "frames": r.frames,
+            "wall_secs": t0.elapsed().as_secs_f64(),
+            "ssim_frame0": r.ssim_frame0,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn export_current_srt(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let ir = state
+        .timeline
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .ok_or_else(|| "timeline session unavailable".to_string())?
+        .ir_snapshot();
+    let srt = lumen_ir::export_srt(&ir);
+    let out_dir = export_diag::diag_out_dir(std::path::Path::new(SAMPLE_DIR));
+    let _ = std::fs::create_dir_all(&out_dir);
+    let out = out_dir.join("lumen-ui-export.srt");
+    std::fs::write(&out, &srt).map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "out_path": out.display().to_string(),
+        "bytes": srt.len(),
+    }))
+}
+
 #[tauri::command]
 fn playback_position_us(state: tauri::State<'_, AppState>) -> Result<i64, String> {
     Ok(state
@@ -234,28 +254,31 @@ fn timeline_redo(state: tauri::State<'_, AppState>) -> Result<serde_json::Value,
     timeline_edit(&state, |session| session.redo())
 }
 
-/// M1-3 prototype A/B results (throwaway page `?proto=ab`): persist to
-/// `.scratch/diag/proto-ab.json` and self-exit when launched unattended.
-#[tauri::command]
-fn report_proto_ab(report: serde_json::Value, handle: tauri::AppHandle) -> Result<(), String> {
+fn write_diag_and_maybe_exit(
+    filename: &str,
+    env_flag: &str,
+    report: serde_json::Value,
+    handle: tauri::AppHandle,
+) {
     let out_dir = std::path::Path::new(".scratch/diag");
     let _ = std::fs::create_dir_all(out_dir);
-    let path = out_dir.join("proto-ab.json");
+    let path = out_dir.join(filename);
     let written = std::fs::write(
         &path,
         serde_json::to_string_pretty(&report).unwrap_or_default(),
     );
-    eprintln!(
-        "[lumen-diag] proto-ab report={:?} ({written:?})",
-        path.display()
-    );
-    if std::env::var("LUMEN_PROTO_AB").ok().as_deref() == Some("1") {
+    eprintln!("[lumen-diag] {filename}={:?} ({written:?})", path.display());
+    if std::env::var(env_flag).ok().as_deref() == Some("1") {
         handle.exit(0);
     }
+}
+
+#[tauri::command]
+fn report_proto_ab(report: serde_json::Value, handle: tauri::AppHandle) -> Result<(), String> {
+    write_diag_and_maybe_exit("proto-ab.json", "LUMEN_PROTO_AB", report, handle);
     Ok(())
 }
 
-/// Prototype route selector for the webview bootstrap (`M1-3 slice 2 A/B`).
 #[tauri::command]
 fn proto_mode() -> Result<String, String> {
     if std::env::var("LUMEN_PROTO_AB").ok().as_deref() == Some("1") {
@@ -267,53 +290,37 @@ fn proto_mode() -> Result<String, String> {
     Ok("".into())
 }
 
-/// Drag-latency bench results (M1-3 exit gate): persist to
-/// `.scratch/diag/drag-report.json` and self-exit when launched unattended.
 #[tauri::command]
 fn report_drag_latency(report: serde_json::Value, handle: tauri::AppHandle) -> Result<(), String> {
-    let out_dir = std::path::Path::new(".scratch/diag");
-    let _ = std::fs::create_dir_all(out_dir);
-    let path = out_dir.join("drag-report.json");
-    let written = std::fs::write(
-        &path,
-        serde_json::to_string_pretty(&report).unwrap_or_default(),
-    );
-    eprintln!(
-        "[lumen-diag] drag report={:?} ({written:?})",
-        path.display()
-    );
-    if std::env::var("LUMEN_DIAG_DRAG").ok().as_deref() == Some("1") {
-        handle.exit(0);
-    }
+    write_diag_and_maybe_exit("drag-report.json", "LUMEN_DIAG_DRAG", report, handle);
     Ok(())
 }
 
-/// AppState handed to Tauri commands.
 #[cfg(windows)]
 struct AppState {
-    child_hwnd: std::sync::Mutex<Option<isize>>,
-    parent_hwnd: std::sync::Mutex<isize>,
-    timeline: Mutex<Option<timeline_session::TimelineSession>>,
+    child_hwnd: Mutex<Option<isize>>,
+    parent_hwnd: Mutex<isize>,
+    timeline: Arc<Mutex<Option<timeline_session::TimelineSession>>>,
     playback: Arc<Mutex<Option<playback::PlaybackSession>>>,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    export_diag::mark_process_start();
     #[cfg(windows)]
     {
         let sample_dir = std::path::PathBuf::from(SAMPLE_DIR);
         export_diag::run_export_gate_or_continue(&sample_dir);
-        // Timeline session: opened from the sample package; a failure keeps
-        // the shell alive with the editing commands reporting unavailable.
-        let timeline = timeline_session::TimelineSession::open_package(&sample_dir);
-        if let Err(e) = &timeline {
+        let timeline_opened = timeline_session::TimelineSession::open_package(&sample_dir);
+        if let Err(e) = &timeline_opened {
             eprintln!("[lumen] timeline session unavailable: {e}");
         }
+        let timeline = Arc::new(Mutex::new(timeline_opened.ok()));
         let playback = Arc::new(Mutex::new(None::<playback::PlaybackSession>));
         let app_state = AppState {
-            child_hwnd: std::sync::Mutex::new(None),
-            parent_hwnd: std::sync::Mutex::new(0),
-            timeline: Mutex::new(timeline.ok()),
+            child_hwnd: Mutex::new(None),
+            parent_hwnd: Mutex::new(0),
+            timeline: Arc::clone(&timeline),
             playback: Arc::clone(&playback),
         };
         tauri::Builder::default()
@@ -331,6 +338,10 @@ pub fn run() {
                 timeline_move_at_px,
                 timeline_set_speed,
                 timeline_set_subtitle_text,
+                timeline_add_manual_zoom,
+                timeline_set_camera_layout,
+                export_current_project,
+                export_current_srt,
                 timeline_undo,
                 timeline_redo,
                 playback_position_us
@@ -352,19 +363,22 @@ pub fn run() {
                     .expect("child hwnd lock") = Some(child_raw);
                 if std::env::var("LUMEN_DIAG").ok().as_deref() == Some("1") {
                     let _ = DIAG.set(DiagState {
-                        intervals: std::sync::Mutex::new(Vec::new()),
-                        placements: std::sync::Mutex::new(Vec::new()),
+                        intervals: Mutex::new(Vec::new()),
+                        placements: Mutex::new(Vec::new()),
                         size_idx: std::sync::atomic::AtomicUsize::new(usize::MAX),
-                        last_present: std::sync::Mutex::new(None),
+                        last_present: Mutex::new(None),
                     });
                     let handle = app.handle().clone();
                     std::thread::spawn(move || diag::run_protocol(handle, main_raw, child_raw));
                 }
                 diag::init_playback_diag();
                 let muted = std::env::var("LUMEN_DIAG_PLAYBACK").ok().as_deref() == Some("1")
-                    || std::env::var("LUMEN_DIAG").ok().as_deref() == Some("1");
+                    || std::env::var("LUMEN_DIAG").ok().as_deref() == Some("1")
+                    || std::env::var("LUMEN_DIAG_COLDSTART").ok().as_deref() == Some("1");
                 let handle = app.handle().clone();
-                std::thread::spawn(move || playback::render_loop(host, handle, muted, playback));
+                std::thread::spawn(move || {
+                    playback::render_loop(host, handle, muted, playback, timeline)
+                });
                 Ok(())
             })
             .run(tauri::generate_context!())

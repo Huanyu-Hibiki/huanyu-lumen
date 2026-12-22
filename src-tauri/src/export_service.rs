@@ -334,7 +334,7 @@ pub fn export_segment(
     })
 }
 
-fn decoded_frame0_luma(path: &Path, width: u32, height: u32) -> Option<Vec<u8>> {
+pub(crate) fn decoded_frame0_luma(path: &Path, width: u32, height: u32) -> Option<Vec<u8>> {
     let mut decoder = open_decoder(path).ok()?;
     let frame = decoder.read_sequential().ok()??;
     if frame.width != width || frame.height != height {

@@ -121,6 +121,46 @@ body,
   color: #8b98b8;
 }
 
+.topbar-controls {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.topbar-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #8b98b8;
+}
+
+.topbar select,
+.topbar button {
+  padding: 3px 10px;
+  font-size: 12px;
+  color: #e6edf7;
+  background: #1d2a4a;
+  border: 1px solid #3b4a6b;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.topbar button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.topbar-status {
+  font-size: 12px;
+  color: #93c5fd;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* The stage centres the 16:9 slot; the slot itself is a transparent hole
    with a hairline border so the native video region is visible to the eye. */
 .stage {
@@ -139,6 +179,14 @@ body,
   background: transparent;
   outline: 1px solid rgba(230, 237, 247, 0.16);
   border-radius: 4px;
+  cursor: crosshair;
+}
+
+.marquee-box {
+  position: absolute;
+  border: 1px solid #60a5fa;
+  background: rgba(96, 165, 250, 0.14);
+  pointer-events: none;
 }
 
 .hintbar {

@@ -69,6 +69,10 @@ impl TimelineSession {
         self.session.ir()
     }
 
+    pub fn ir_snapshot(&self) -> lumen_ir::ProjectIr {
+        self.session.ir().clone()
+    }
+
     /// Projects a material source instant onto the timeline (test seam).
     pub fn project_source_to_timeline(&self, material_id: &str, source_us: i64) -> Option<i64> {
         lumen_ir::project_source_to_timeline(
@@ -271,6 +275,62 @@ impl TimelineSession {
             cursor += w;
         }
         self.move_segment(segment_id, index)
+    }
+
+    /// Inserts a `user_manual`-locked zoom cue from a normalized marquee rect.
+    pub fn add_manual_zoom(
+        &mut self,
+        source_start_us: i64,
+        source_end_us: i64,
+        rect: [f32; 4],
+    ) -> Result<TimelineState, TimelineSessionError> {
+        let ir = self.session_ir();
+        let mat_id = ir
+            .materials
+            .iter()
+            .find(|(_, m)| m.kind == lumen_ir::MaterialKind::ScreenVideo)
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| "m_screen".into());
+        let mut n = 1_usize;
+        let id = loop {
+            let candidate = format!("z_manual_{n}");
+            if ir.segment(&candidate).is_none() {
+                break candidate;
+            }
+            n += 1;
+        };
+        let segment = lumen_ir::manual_zoom_from_rect(
+            id,
+            mat_id,
+            [TimeUs(source_start_us), TimeUs(source_end_us)],
+            lumen_ir::NormRect {
+                x: rect[0],
+                y: rect[1],
+                w: rect[2],
+                h: rect[3],
+            },
+        );
+        self.commit(Command::UpsertZoom { segment })?;
+        Ok(self.state())
+    }
+
+    /// Switches the layout of the first camera segment (`pip_auto_avoid`,
+    /// `pip_fixed`, `fullscreen`, or `hidden`).
+    pub fn set_camera_layout(
+        &mut self,
+        layout: &str,
+    ) -> Result<TimelineState, TimelineSessionError> {
+        let segment_id = self
+            .session_ir()
+            .track(lumen_ir::TrackKind::Camera)
+            .and_then(|t| t.segments.first())
+            .map(|s| s.id.clone())
+            .ok_or_else(|| TimelineSessionError::Rejected("no camera track segment".into()))?;
+        self.commit(Command::SetCameraLayout {
+            segment_id,
+            layout: layout.into(),
+        })?;
+        Ok(self.state())
     }
 
     /// Edits a subtitle cue's text (CAS-guarded, immediate-safe in the IR).

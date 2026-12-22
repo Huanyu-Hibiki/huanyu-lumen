@@ -17,6 +17,9 @@ pub enum ApplyPolicy {
     Proposal,
 }
 
+/// Supported v0.1 webcam layouts (decision P6).
+pub const VALID_CAMERA_LAYOUTS: [&str; 4] = ["pip_auto_avoid", "pip_fixed", "fullscreen", "hidden"];
+
 /// One atomic edit. Time fields are [`TimeUs`]; derived tracks never need rewriting
 /// because they are source-anchored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44,6 +47,8 @@ pub enum Command {
     /// Sets the constant playback speed of a media segment. The timeline
     /// length re-projects as `(end - start) / speed` (projection.rs).
     SetSpeed { segment_id: String, speed: f64 },
+    /// Switches the layout mode of a camera segment (one of [`VALID_CAMERA_LAYOUTS`]).
+    SetCameraLayout { segment_id: String, layout: String },
 }
 
 impl Command {
@@ -56,6 +61,7 @@ impl Command {
             Command::SetStepTitle { .. } => "set_step_title",
             Command::MoveSegment { .. } => "move_segment",
             Command::SetSpeed { .. } => "set_speed",
+            Command::SetCameraLayout { .. } => "set_camera_layout",
         }
     }
 
@@ -146,6 +152,9 @@ pub(crate) fn apply(ir: &mut ProjectIr, cmd: &Command) -> Result<(), IrError> {
             to_index,
         } => move_segment(ir, segment_id, *to_index),
         Command::SetSpeed { segment_id, speed } => set_speed(ir, segment_id, *speed),
+        Command::SetCameraLayout { segment_id, layout } => {
+            set_camera_layout(ir, segment_id, layout)
+        }
         Command::DeleteSegment { segment_id } => {
             let mut removed = false;
             for track in &mut ir.tracks {
@@ -212,6 +221,28 @@ fn set_speed(ir: &mut ProjectIr, segment_id: &str, speed: f64) -> Result<(), IrE
         }
     }
     Ok(())
+}
+
+fn set_camera_layout(ir: &mut ProjectIr, segment_id: &str, layout: &str) -> Result<(), IrError> {
+    if !VALID_CAMERA_LAYOUTS.contains(&layout) {
+        return Err(IrError::InvalidCameraLayout {
+            segment_id: segment_id.into(),
+            layout: layout.into(),
+        });
+    }
+    let seg = segment_or_unknown(ir, segment_id)?;
+    match &mut seg.payload {
+        Payload::Camera {
+            layout: existing, ..
+        } => {
+            *existing = layout.into();
+            Ok(())
+        }
+        _ => Err(IrError::WrongSegmentKind {
+            segment_id: segment_id.into(),
+            expected: "camera",
+        }),
+    }
 }
 
 fn segment_or_unknown<'a>(ir: &'a mut ProjectIr, id: &str) -> Result<&'a mut Segment, IrError> {
