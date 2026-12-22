@@ -561,8 +561,10 @@ dependencies = [
  "bytemuck",
  "lumen-ir",
  "pollster",
+ "raw-window-handle",
  "thiserror 2.0.21",
  "wgpu",
+ "windows 0.62.2",
 ]
 
 [[package]]

@@ -10,10 +10,14 @@ mod color;
 mod composer;
 mod geometry;
 mod host_offscreen;
+#[cfg(windows)]
+mod host_windows;
 mod uniforms;
 
 pub use composer::FrameComposer;
 pub use host_offscreen::OffscreenHeadlessHost;
+#[cfg(windows)]
+pub use host_windows::WinPreviewSurfaceHost;
 
 use lumen_ir::{Canvas, CursorStyle, PipCorner, PipLayout, TimeUs};
 
@@ -29,6 +33,8 @@ pub enum RenderError {
     InvalidBackground(String),
     #[error("invalid video frame: {0}")]
     InvalidVideo(String),
+    #[error("window operation failed: {0}")]
+    Window(String),
     #[error("not supported by this host: {0}")]
     Unsupported(String),
 }

@@ -2,18 +2,38 @@ use crate::{FrameComposer, FrameInput, RenderError, SurfaceHost};
 
 /// Offscreen headless target for golden-image regression tests and the
 /// export pipeline (§4 seam table row 2). No window, no OS dependency.
+/// Target format is caller-selectable: goldens use `Rgba8UnormSrgb`; the
+/// `Bgra8UnormSrgb` twin exists to pin byte parity with the live Windows
+/// surface (预览 ≡ 导出). Readback always returns RGBA8.
 pub struct OffscreenHeadlessHost {
     width: u32,
     height: u32,
+    format: wgpu::TextureFormat,
     frame_rgba: Option<Vec<u8>>,
 }
 
 impl OffscreenHeadlessHost {
     pub fn new(width: u32, height: u32) -> Self {
-        Self {
-            width,
-            height,
-            frame_rgba: None,
+        Self::with_target_format(width, height, wgpu::TextureFormat::Rgba8UnormSrgb)
+            .expect("Rgba8UnormSrgb is always supported")
+    }
+
+    /// Offscreen target in a specific sRGB format.
+    pub fn with_target_format(
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) -> Result<Self, RenderError> {
+        match format {
+            wgpu::TextureFormat::Rgba8UnormSrgb | wgpu::TextureFormat::Bgra8UnormSrgb => Ok(Self {
+                width,
+                height,
+                format,
+                frame_rgba: None,
+            }),
+            other => Err(RenderError::Unsupported(format!(
+                "offscreen target format {other:?} not supported (sRGB RGBA/BGRA only)"
+            ))),
         }
     }
 }
@@ -44,12 +64,12 @@ impl SurfaceHost for OffscreenHeadlessHost {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format: self.format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        composer.compose_frame(&view, width, height, input)?;
+        composer.compose_frame(&view, width, height, input, self.format)?;
 
         let unpadded_bpr = width * 4;
         let padded_bpr = unpadded_bpr.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
@@ -107,6 +127,11 @@ impl SurfaceHost for OffscreenHeadlessHost {
         }
         drop(mapped);
         staging.unmap();
+        if self.format == wgpu::TextureFormat::Bgra8UnormSrgb {
+            for px in rgba.chunks_exact_mut(4) {
+                px.swap(0, 2); // BGRA → RGBA so readback is always RGBA8
+            }
+        }
         self.frame_rgba = Some(rgba);
         Ok(())
     }

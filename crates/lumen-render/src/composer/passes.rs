@@ -2,25 +2,143 @@
 //! NV12 texture cache. Child module of `composer` so the GPU context fields
 //! stay private to the composer family.
 
-use super::FrameComposer;
+use super::{FormatResources, FrameComposer};
 use crate::color::parse_stop_linear;
 use crate::geometry::card_rect_uv;
 use crate::uniforms::{BgUniforms, CardUniforms};
 use crate::{Nv12Frame, RenderError, ZoomState};
 use lumen_ir::Canvas;
+use std::collections::HashMap;
 
-/// GPU mirror of one NV12 frame size; recreated only when dimensions change.
+/// GPU mirror of one NV12 frame size; textures recreated only when dimensions
+/// change. Bind groups are per target format (wgpu layouts are per pipeline).
 pub(super) struct VideoPlanes {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) y_tex: wgpu::Texture,
     pub(super) uv_tex: wgpu::Texture,
-    pub(super) bind: wgpu::BindGroup,
+    binds: HashMap<wgpu::TextureFormat, wgpu::BindGroup>,
+}
+
+/// NV12 payload sanity: non-zero even dims, planes large enough for strides.
+pub(super) fn validate_nv12(video: &Nv12Frame) -> Result<(), RenderError> {
+    if video.width == 0 || video.height == 0 || video.height % 2 != 0 {
+        return Err(RenderError::InvalidVideo(
+            "NV12 luma dimensions must be non-zero and even".into(),
+        ));
+    }
+    if video.y.len() < (video.y_stride * video.height) as usize {
+        return Err(RenderError::InvalidVideo(
+            "luma plane smaller than stride × height".into(),
+        ));
+    }
+    if video.uv.len() < (video.uv_stride * (video.height / 2)) as usize {
+        return Err(RenderError::InvalidVideo(
+            "chroma plane smaller than stride × height/2".into(),
+        ));
+    }
+    Ok(())
 }
 
 impl FrameComposer {
+    pub(super) fn ensure_video_textures(
+        &mut self,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) {
+        let size_matches = self
+            .video_planes
+            .as_ref()
+            .is_some_and(|p| p.width == width && p.height == height);
+        if !size_matches {
+            let y_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("lumen-render.video.y"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let uv_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("lumen-render.video.uv"),
+                size: wgpu::Extent3d {
+                    width: width / 2,
+                    height: height / 2,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rg8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            self.video_planes = Some(VideoPlanes {
+                width,
+                height,
+                y_tex,
+                uv_tex,
+                binds: HashMap::new(),
+            });
+        }
+        // Per-format card bind group (layouts are per pipeline in wgpu).
+        let needs_bind = self
+            .video_planes
+            .as_ref()
+            .is_some_and(|p| !p.binds.contains_key(&format));
+        if needs_bind {
+            let bind = {
+                let card_pipeline = &self
+                    .pass_resources
+                    .get(&format)
+                    .expect("pass resources ensured before video textures")
+                    .card_pipeline;
+                let gpu = self.video_planes.as_ref().expect("ensured above");
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("lumen-render.video.bind"),
+                    layout: &card_pipeline.get_bind_group_layout(0),
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.card_uniform.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(
+                                &gpu.y_tex
+                                    .create_view(&wgpu::TextureViewDescriptor::default()),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(
+                                &gpu.uv_tex
+                                    .create_view(&wgpu::TextureViewDescriptor::default()),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::Sampler(&self.card_sampler),
+                        },
+                    ],
+                })
+            };
+            if let Some(gpu) = self.video_planes.as_mut() {
+                gpu.binds.insert(format, bind);
+            }
+        }
+    }
+
     pub(super) fn encode_background(
         &self,
+        res: &FormatResources,
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
         width: u32,
@@ -60,8 +178,8 @@ impl FrameComposer {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        rpass.set_pipeline(&self.background_pipeline);
-        rpass.set_bind_group(0, &self.background_bind, &[]);
+        rpass.set_pipeline(&res.background_pipeline);
+        rpass.set_bind_group(0, &res.background_bind, &[]);
         rpass.draw(0..3, 0..1);
         drop(rpass);
         Ok(())
@@ -70,21 +188,25 @@ impl FrameComposer {
     /// §6.2 pass 2: rounded main-screen card with spring-camera NV12 sampling.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode_main_screen(
-        &mut self,
+        &self,
+        res: &FormatResources,
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
         width: u32,
         height: u32,
         canvas: &Canvas,
         zoom: ZoomState,
+        format: wgpu::TextureFormat,
         video: &Nv12Frame,
     ) -> Result<(), RenderError> {
-        validate_nv12(video)?;
-        self.ensure_video_textures(video.width, video.height);
         let gpu = self
             .video_planes
             .as_ref()
-            .expect("video textures ensured above");
+            .expect("video textures ensured before encode");
+        let bind = gpu
+            .binds
+            .get(&format)
+            .expect("video bind group ensured for this format");
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &gpu.y_tex,
@@ -152,100 +274,10 @@ impl FrameComposer {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        rpass.set_pipeline(&self.card_pipeline);
-        rpass.set_bind_group(0, &gpu.bind, &[]);
+        rpass.set_pipeline(&res.card_pipeline);
+        rpass.set_bind_group(0, bind, &[]);
         rpass.draw(0..3, 0..1);
         drop(rpass);
         Ok(())
     }
-
-    fn ensure_video_textures(&mut self, width: u32, height: u32) {
-        if self
-            .video_planes
-            .as_ref()
-            .is_some_and(|p| p.width == width && p.height == height)
-        {
-            return;
-        }
-        let y_tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("lumen-render.video.y"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let uv_tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("lumen-render.video.uv"),
-            size: wgpu::Extent3d {
-                width: width / 2,
-                height: height / 2,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rg8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("lumen-render.video.bind"),
-            layout: &self.card_pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.card_uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(
-                        &y_tex.create_view(&wgpu::TextureViewDescriptor::default()),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(
-                        &uv_tex.create_view(&wgpu::TextureViewDescriptor::default()),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self.card_sampler),
-                },
-            ],
-        });
-        self.video_planes = Some(VideoPlanes {
-            width,
-            height,
-            y_tex,
-            uv_tex,
-            bind,
-        });
-    }
-}
-
-fn validate_nv12(video: &Nv12Frame) -> Result<(), RenderError> {
-    if video.width == 0 || video.height == 0 || video.height % 2 != 0 {
-        return Err(RenderError::InvalidVideo(
-            "NV12 luma dimensions must be non-zero and even".into(),
-        ));
-    }
-    if video.y.len() < (video.y_stride * video.height) as usize {
-        return Err(RenderError::InvalidVideo(
-            "luma plane smaller than stride × height".into(),
-        ));
-    }
-    if video.uv.len() < (video.uv_stride * (video.height / 2)) as usize {
-        return Err(RenderError::InvalidVideo(
-            "chroma plane smaller than stride × height/2".into(),
-        ));
-    }
-    Ok(())
 }

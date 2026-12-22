@@ -1,7 +1,7 @@
 //! §6.2 pass 3–4 encoding (composited cursor + webcam PiP). Child module of
 //! `composer` so the GPU context fields stay private to the composer family.
 
-use super::FrameComposer;
+use super::{FormatResources, FrameComposer};
 use crate::color::srgb_to_linear;
 use crate::geometry::card_rect_uv;
 use crate::uniforms::{OverlayUniforms, WEBCAM_PLACEHOLDER_SRGB};
@@ -16,6 +16,7 @@ impl FrameComposer {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode_cursor(
         &self,
+        res: &FormatResources,
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
         width: u32,
@@ -50,8 +51,8 @@ impl FrameComposer {
             encoder,
             view,
             "lumen-render.cursor.pass",
-            &self.cursor_pipeline,
-            &self.cursor_bind,
+            &res.cursor_pipeline,
+            &res.cursor_bind,
         );
         Ok(())
     }
@@ -62,6 +63,7 @@ impl FrameComposer {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode_webcam(
         &self,
+        res: &FormatResources,
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
         width: u32,
@@ -112,8 +114,8 @@ impl FrameComposer {
             encoder,
             view,
             "lumen-render.webcam.pass",
-            &self.webcam_pipeline,
-            &self.webcam_bind,
+            &res.webcam_pipeline,
+            &res.webcam_bind,
         );
         Ok(())
     }

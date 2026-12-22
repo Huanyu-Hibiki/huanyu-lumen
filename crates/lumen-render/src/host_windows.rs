@@ -1,0 +1,263 @@
+//! Product `SurfaceHost` adapter for the Windows live preview (E5' locked
+//! channel (a1)): a native child HWND pinned to `HWND_BOTTOM`, presenting the
+//! shared [`FrameComposer`] graph; the WebView2 above it is transparent so
+//! React overlays draw on top of the video. E5' measured V1 (Tauri as-is, no
+//! window-style patching) at 59.95 fps with 0 px misalignment, so this host
+//! deliberately does **not** touch the main window's styles; the V3
+//! blur-behind undo stays a documented fallback for driver differences.
+
+use crate::{FrameComposer, FrameInput, RenderError, SurfaceHost};
+use raw_window_handle::{
+    HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle, Win32WindowHandle,
+    WindowsDisplayHandle,
+};
+use windows::Win32::Foundation::{
+    ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, GWLP_HINSTANCE, GetClientRect, GetWindowLongPtrW, HWND_BOTTOM,
+    RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WINDOW_EX_STYLE,
+    WM_ERASEBKGND, WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_VISIBLE,
+};
+use windows::core::w;
+
+/// Carries the HWND as an integer: windows-rs HWND is !Send, and wgpu requires
+/// the window handle type to be sendable across the render thread boundary.
+struct HwndTarget {
+    hwnd: isize,
+}
+
+impl HasWindowHandle for HwndTarget {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        let hwnd = std::num::NonZeroIsize::new(self.hwnd)
+            .ok_or(raw_window_handle::HandleError::Unavailable)?;
+        let mut raw = Win32WindowHandle::new(hwnd);
+        raw.hinstance = unsafe {
+            std::num::NonZeroIsize::new(GetWindowLongPtrW(
+                HWND(self.hwnd as *mut _),
+                GWLP_HINSTANCE,
+            ))
+        };
+        Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(RawWindowHandle::Win32(raw)) })
+    }
+}
+
+impl HasDisplayHandle for HwndTarget {
+    fn display_handle(
+        &self,
+    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        Ok(unsafe {
+            raw_window_handle::DisplayHandle::borrow_raw(RawDisplayHandle::Windows(
+                WindowsDisplayHandle::new(),
+            ))
+        })
+    }
+}
+
+unsafe extern "system" fn child_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        // Keep the child's own background paint out of the way of the GPU.
+        WM_ERASEBKGND => LRESULT(0),
+        WM_PAINT => LRESULT(0), // the swapchain owns every pixel
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Creates the child HWND that hosts the wgpu surface, as a sibling below the
+/// WebView2. Registered once per process (`ERROR_CLASS_ALREADY_EXISTS` is fine).
+fn create_child(parent: HWND, width: i32, height: i32) -> Result<HWND, RenderError> {
+    unsafe {
+        let instance = GetModuleHandleW(None).map_err(|e| RenderError::Window(e.to_string()))?;
+        let hinstance = HINSTANCE(instance.0);
+        let class = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(child_wnd_proc),
+            hInstance: hinstance,
+            hCursor: Default::default(),
+            lpszClassName: w!("LumenPreviewSurface"),
+            ..Default::default()
+        };
+        if RegisterClassExW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+            return Err(RenderError::Window(
+                windows::core::Error::from_thread().to_string(),
+            ));
+        }
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("LumenPreviewSurface"),
+            None,
+            WS_CHILD | WS_VISIBLE,
+            0,
+            0,
+            width,
+            height,
+            Some(parent),
+            None,
+            Some(hinstance),
+            None,
+        )
+        .map_err(|e| RenderError::Window(e.to_string()))?;
+        // Bottom of the sibling z-order: under the WebView2 child windows.
+        SetWindowPos(
+            hwnd,
+            Some(HWND_BOTTOM),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+        .map_err(|e| RenderError::Window(e.to_string()))?;
+        Ok(hwnd)
+    }
+}
+
+/// Live preview host presenting onto a child HWND under the transparent
+/// WebView2. The adapter is chosen for the surface, so the caller builds the
+/// [`FrameComposer`] through [`WinPreviewSurfaceHost::build_composer`] to
+/// guarantee one shared device.
+pub struct WinPreviewSurfaceHost {
+    hwnd: isize,
+    adapter: wgpu::Adapter,
+    surface: wgpu::Surface<'static>,
+    format: wgpu::TextureFormat,
+    configured: (u32, u32),
+}
+
+impl WinPreviewSurfaceHost {
+    /// Creates the child preview window under `parent_hwnd` and prepares the
+    /// wgpu surface. Slot positioning (CSS px 脳 DPI 鈫?physical px) is the
+    /// caller's job via [`SurfaceHost::resize`].
+    pub fn new(parent_hwnd: isize) -> Result<Self, RenderError> {
+        let child = create_child(HWND(parent_hwnd as *mut _), 320, 180)?;
+        let instance = wgpu::Instance::default();
+        let surface = instance
+            .create_surface(Box::new(HwndTarget {
+                hwnd: child.0 as isize,
+            }))
+            .map_err(|e| RenderError::Gpu(e.to_string()))?;
+        let adapter = pollster::block_on(wgpu::Instance::request_adapter(
+            &instance,
+            &wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+            },
+        ))
+        .ok_or(RenderError::NoGpuAdapter)?;
+        let caps = surface.get_capabilities(&adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| {
+                matches!(
+                    f,
+                    wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb
+                )
+            })
+            .unwrap_or(caps.formats[0]);
+        Ok(Self {
+            hwnd: child.0 as isize,
+            adapter,
+            surface,
+            format,
+            configured: (0, 0),
+        })
+    }
+
+    /// Builds the `FrameComposer` on the adapter that can present this host's
+    /// surface, so the compositor and the swapchain share one device.
+    pub fn build_composer(&self) -> Result<FrameComposer, RenderError> {
+        FrameComposer::new_on_adapter(&self.adapter)
+    }
+
+    /// `GetClientRect` of the child window in physical pixels.
+    fn client_size(&self) -> (u32, u32) {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(HWND(self.hwnd as *mut _), &mut rc);
+        }
+        (
+            (rc.right - rc.left).max(0) as u32,
+            (rc.bottom - rc.top).max(0) as u32,
+        )
+    }
+}
+
+impl SurfaceHost for WinPreviewSurfaceHost {
+    fn size(&self) -> (u32, u32) {
+        self.client_size()
+    }
+
+    fn resize(&mut self, width: u32, height: u32) {
+        // Move + size within the parent, keeping the bottom sibling z-order.
+        unsafe {
+            let _ = SetWindowPos(
+                HWND(self.hwnd as *mut _),
+                Some(HWND_BOTTOM),
+                0,
+                0,
+                width.max(1) as i32,
+                height.max(1) as i32,
+                SWP_NOACTIVATE,
+            );
+        }
+        self.configured = (0, 0); // surface reconfigures on the next frame
+    }
+
+    fn render_frame(
+        &mut self,
+        composer: &mut FrameComposer,
+        input: &FrameInput,
+    ) -> Result<(), RenderError> {
+        let (w, h) = self.client_size();
+        if w < 8 || h < 8 {
+            return Ok(()); // slot not laid out yet; nothing to present
+        }
+        if self.configured != (w, h) {
+            self.surface.configure(
+                composer.device(),
+                &wgpu::SurfaceConfiguration {
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    format: self.format,
+                    width: w,
+                    height: h,
+                    present_mode: wgpu::PresentMode::AutoVsync,
+                    alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                    view_formats: Vec::new(),
+                    desired_maximum_frame_latency: 2,
+                },
+            );
+            self.configured = (w, h);
+        }
+        let frame = match self.surface.get_current_texture() {
+            Ok(frame) => frame,
+            Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
+                self.configured = (0, 0); // reconfigure on the next frame
+                return Ok(());
+            }
+            Err(e) => return Err(RenderError::Gpu(e.to_string())),
+        };
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        composer.compose_frame(&view, w, h, input, self.format)?;
+        frame.present();
+        Ok(())
+    }
+
+    fn readback_rgba(&mut self) -> Result<Vec<u8>, RenderError> {
+        Err(RenderError::Unsupported(
+            "live preview hosts do not expose readback; verify pixels offscreen".into(),
+        ))
+    }
+}
