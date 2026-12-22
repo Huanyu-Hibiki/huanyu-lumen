@@ -6,6 +6,7 @@
 //! [`diag`].
 
 pub mod diag;
+pub mod export_diag;
 pub mod export_service;
 pub mod playback;
 pub mod preview_layout;
@@ -301,6 +302,7 @@ pub fn run() {
     #[cfg(windows)]
     {
         let sample_dir = std::path::PathBuf::from(SAMPLE_DIR);
+        export_diag::run_export_gate_or_continue(&sample_dir);
         // Timeline session: opened from the sample package; a failure keeps
         // the shell alive with the editing commands reporting unavailable.
         let timeline = timeline_session::TimelineSession::open_package(&sample_dir);
