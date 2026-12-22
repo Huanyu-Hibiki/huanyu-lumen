@@ -6,6 +6,7 @@ import { t, trackLabel, type Lang } from "./i18n";
 interface SegmentView {
   id: string;
   kind: string;
+  label?: string;
   timeline_x_us: number;
   timeline_w_us: number;
   speed: number;
@@ -155,7 +156,12 @@ export function Timeline({
         ctx.strokeRect(x, y + 14, w, TRACK_H - 20);
         ctx.fillStyle = "#e6edf7";
         ctx.font = "10px sans-serif";
-        ctx.fillText(seg.id, Math.max(4, x + 4), y + 28);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x + 2, y + 14, Math.max(0, w - 4), TRACK_H - 20);
+        ctx.clip();
+        ctx.fillText(seg.label || seg.id, Math.max(4, x + 4), y + 28);
+        ctx.restore();
       }
       ctx.fillStyle = "#93a3c7";
       ctx.font = "10px sans-serif";

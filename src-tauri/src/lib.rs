@@ -11,8 +11,10 @@ pub mod export_project;
 pub mod export_service;
 pub mod playback;
 pub mod preview_layout;
+pub mod text_cmds;
 pub mod timeline;
 pub mod timeline_session;
+mod timeline_text;
 mod timeline_view;
 
 use std::sync::{Arc, Mutex};
@@ -111,7 +113,12 @@ pub fn run() {
                 asr_cmds::asr_start_transcribe,
                 asr_cmds::asr_cancel_transcribe,
                 asr_cmds::asr_poll_status,
-                asr_cmds::asr_calibrate_subtitles
+                asr_cmds::asr_calibrate_subtitles,
+                text_cmds::timeline_set_step_title,
+                text_cmds::timeline_add_step_at_playhead,
+                text_cmds::timeline_set_step_range,
+                text_cmds::timeline_ripple_delete_range,
+                text_cmds::timeline_delete_transcript_words
             ])
             .setup(move |app| {
                 use tauri::Manager;

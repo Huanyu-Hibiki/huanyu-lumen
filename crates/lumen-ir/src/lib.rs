@@ -11,6 +11,9 @@
 pub mod calibrate;
 mod calibrate_match;
 pub mod command;
+mod command_media;
+pub mod command_ripple;
+mod command_steps;
 mod command_subtitles;
 mod command_validate;
 pub mod context;
@@ -33,6 +36,7 @@ pub use calibrate::{
     SemanticVocabEntry, calibrate_subtitles, join_subtitle_words, parse_semantic_vocabulary,
 };
 pub use command::{ApplyPolicy, Command, Transaction, VALID_CAMERA_LAYOUTS};
+pub use command_ripple::{DEFAULT_MIN_PAUSE_US, TranscriptPause, detect_transcript_pauses};
 pub use context::{ContextItem, ContextQuery, ProjectContext};
 pub use error::IrError;
 pub use eval::{

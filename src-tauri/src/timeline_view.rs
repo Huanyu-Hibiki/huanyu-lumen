@@ -7,6 +7,7 @@ use serde::Serialize;
 pub struct SegmentView {
     pub id: String,
     pub kind: String,
+    pub label: String,
     pub timeline_x_us: i64,
     pub timeline_w_us: i64,
     pub speed: f64,
@@ -23,6 +24,7 @@ pub struct TrackView {
 pub struct TimelineState {
     pub ir: serde_json::Value,
     pub tracks: Vec<TrackView>,
+    pub pauses: Vec<lumen_ir::TranscriptPause>,
     pub duration_us: i64,
     pub undo_depth: usize,
     pub can_redo: bool,
@@ -76,15 +78,19 @@ pub(crate) fn build_state(session: &EditorSession) -> TimelineState {
                             (x0, w0, 1.0_f64)
                         }
                     };
-                    let kind = match &seg.payload {
-                        lumen_ir::Payload::Zoom { .. } => "zoom",
-                        lumen_ir::Payload::Subtitle { .. } => "subtitle",
-                        lumen_ir::Payload::Step { .. } => "step",
-                        _ => "media",
+                    let (kind, label) = match &seg.payload {
+                        lumen_ir::Payload::Zoom { scale, .. } => ("zoom", format!("{scale:.1}x")),
+                        lumen_ir::Payload::Subtitle { text, .. } => {
+                            let preview: String = text.chars().take(18).collect();
+                            ("subtitle", preview)
+                        }
+                        lumen_ir::Payload::Step { title, .. } => ("step", title.clone()),
+                        _ => ("media", seg.id.clone()),
                     };
                     SegmentView {
                         id: seg.id.clone(),
                         kind: kind.into(),
+                        label,
                         timeline_x_us: x,
                         timeline_w_us: w,
                         speed,
@@ -104,6 +110,7 @@ pub(crate) fn build_state(session: &EditorSession) -> TimelineState {
     TimelineState {
         ir: ir_json,
         tracks,
+        pauses: lumen_ir::detect_transcript_pauses(ir, lumen_ir::DEFAULT_MIN_PAUSE_US),
         duration_us: timeline_duration(ir).0,
         undo_depth: session.undo_depth(),
         can_redo: session.can_redo(),

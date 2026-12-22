@@ -1,7 +1,11 @@
 use serde::{Deserialize, Serialize};
 
+pub(crate) use crate::command_media::is_valid_speed;
+use crate::command_media::{
+    move_segment, segment_or_unknown, set_camera_layout, set_speed, split_main_at,
+};
 use crate::error::IrError;
-use crate::model::{ProjectIr, Segment, SegmentAnchor, TrackKind};
+use crate::model::{ProjectIr, Segment, TrackKind};
 use crate::payload::Payload;
 use crate::time::TimeUs;
 
@@ -73,6 +77,20 @@ pub enum Command {
         word_index: usize,
         accept: bool,
     },
+    /// Cuts `timeline_range` from every media track in lockstep and prunes covered subtitle words.
+    RippleDeleteRange { timeline_range: [TimeUs; 2] },
+    /// Deletes contiguous words from a subtitle cue and ripples every media track across that span.
+    DeleteTranscriptWords {
+        cue_id: String,
+        word_indices: Vec<usize>,
+    },
+    /// Inserts or replaces a `step` segment on `TrackKind::Step`.
+    UpsertStep { segment: Segment },
+    /// Updates a `step` segment's Source Time span.
+    SetStepRange {
+        step_id: String,
+        source: [TimeUs; 2],
+    },
 }
 
 impl Command {
@@ -91,6 +109,10 @@ impl Command {
             Command::SplitSubtitle { .. } => "split_subtitle",
             Command::MergeSubtitles { .. } => "merge_subtitles",
             Command::ResolveSubtitleCorrection { .. } => "resolve_subtitle_correction",
+            Command::RippleDeleteRange { .. } => "ripple_delete_range",
+            Command::DeleteTranscriptWords { .. } => "delete_transcript_words",
+            Command::UpsertStep { .. } => "upsert_step",
+            Command::SetStepRange { .. } => "set_step_range",
         }
     }
 
@@ -223,6 +245,17 @@ pub(crate) fn apply(ir: &mut ProjectIr, cmd: &Command) -> Result<(), IrError> {
         Command::SetCameraLayout { segment_id, layout } => {
             set_camera_layout(ir, segment_id, layout)
         }
+        Command::RippleDeleteRange { timeline_range } => {
+            crate::command_ripple::ripple_delete_range(ir, *timeline_range)
+        }
+        Command::DeleteTranscriptWords {
+            cue_id,
+            word_indices,
+        } => crate::command_ripple::delete_transcript_words(ir, cue_id, word_indices),
+        Command::UpsertStep { segment } => crate::command_ripple::upsert_step(ir, segment),
+        Command::SetStepRange { step_id, source } => {
+            crate::command_ripple::set_step_range(ir, step_id, *source)
+        }
         Command::DeleteSegment { segment_id } => {
             let mut removed = false;
             for track in &mut ir.tracks {
@@ -239,154 +272,4 @@ pub(crate) fn apply(ir: &mut ProjectIr, cmd: &Command) -> Result<(), IrError> {
             }
         }
     }
-}
-
-/// Timeline drag (plan M1-3): reorders a segment within its own track.
-/// The tight-layout model stores no absolute positions, so "move" IS the
-/// segment order (projection.rs re-projects everything downstream).
-fn move_segment(ir: &mut ProjectIr, segment_id: &str, to_index: usize) -> Result<(), IrError> {
-    for track in &mut ir.tracks {
-        let Some(pos) = track.segments.iter().position(|s| s.id == segment_id) else {
-            continue;
-        };
-        // After removal the valid insertion range is 0..=len - 1; beyond that is
-        // a caller bug and must fail, not clamp or panic.
-        if to_index >= track.segments.len() {
-            return Err(IrError::InvalidMoveIndex {
-                segment_id: segment_id.into(),
-                to_index,
-            });
-        }
-        let seg = track.segments.remove(pos);
-        track.segments.insert(to_index, seg);
-        return Ok(());
-    }
-    Err(IrError::UnknownSegment {
-        segment_id: segment_id.into(),
-    })
-}
-
-pub(crate) fn is_valid_speed(speed: f64) -> bool {
-    speed.is_finite() && (0.1..=16.0).contains(&speed)
-}
-
-/// Constant speed (plan M1-3): re-projects the segment timeline length as
-/// `(end - start) / speed`. Media segments only — derived tracks are
-/// source-anchored and follow automatically.
-fn set_speed(ir: &mut ProjectIr, segment_id: &str, speed: f64) -> Result<(), IrError> {
-    if !is_valid_speed(speed) {
-        return Err(IrError::InvalidSpeed {
-            segment_id: segment_id.into(),
-            speed,
-        });
-    }
-    let seg = segment_or_unknown(ir, segment_id)?;
-    match &mut seg.anchor {
-        SegmentAnchor::Media {
-            speed: existing, ..
-        } => *existing = speed,
-        SegmentAnchor::Derived { .. } => {
-            return Err(IrError::WrongSegmentKind {
-                segment_id: segment_id.into(),
-                expected: "media",
-            });
-        }
-    }
-    Ok(())
-}
-
-fn set_camera_layout(ir: &mut ProjectIr, segment_id: &str, layout: &str) -> Result<(), IrError> {
-    if !VALID_CAMERA_LAYOUTS.contains(&layout) {
-        return Err(IrError::InvalidCameraLayout {
-            segment_id: segment_id.into(),
-            layout: layout.into(),
-        });
-    }
-    let seg = segment_or_unknown(ir, segment_id)?;
-    match &mut seg.payload {
-        Payload::Camera {
-            layout: existing, ..
-        } => {
-            *existing = layout.into();
-            Ok(())
-        }
-        _ => Err(IrError::WrongSegmentKind {
-            segment_id: segment_id.into(),
-            expected: "camera",
-        }),
-    }
-}
-
-fn segment_or_unknown<'a>(ir: &'a mut ProjectIr, id: &str) -> Result<&'a mut Segment, IrError> {
-    ir.segment_mut(id).ok_or_else(|| IrError::UnknownSegment {
-        segment_id: id.into(),
-    })
-}
-
-/// Splits the `main_video` segment strictly containing `timeline_us`. The left half
-/// keeps the segment ID; the right half gets a deterministic `{id}_r` so the same
-/// transaction yields the same fingerprint on every machine.
-fn split_main_at(ir: &mut ProjectIr, timeline_us: TimeUs) -> Result<(), IrError> {
-    use crate::model::SegmentAnchor;
-    let invalid = || IrError::InvalidSplitPoint { timeline_us };
-    let track = ir.track(TrackKind::MainVideo).ok_or_else(invalid)?;
-
-    // Phase 1 (read-only): locate the segment strictly containing `timeline_us`.
-    let mut cursor_us = 0_i64;
-    let mut hit = None;
-    for (idx, seg) in track.segments.iter().enumerate() {
-        let SegmentAnchor::Media { source, speed, .. } = &seg.anchor else {
-            continue;
-        };
-        let dur = crate::projection::segment_timeline_length(*source, *speed);
-        if timeline_us.0 > cursor_us && timeline_us.0 < cursor_us + dur {
-            let offset_src = ((timeline_us.0 - cursor_us) as f64 * speed).round() as i64;
-            let split_src = TimeUs(source[0].0 + offset_src);
-            if split_src.0 > source[0].0 && split_src.0 < source[1].0 {
-                hit = Some((idx, split_src));
-            }
-            break;
-        }
-        cursor_us += dur;
-    }
-    let (idx, split_src) = hit.ok_or_else(invalid)?;
-
-    // Phase 2: derive a project-unique, deterministic ID for the right half.
-    let orig = track.segments[idx].clone();
-    let SegmentAnchor::Media {
-        material_id,
-        source,
-        speed,
-    } = orig.anchor
-    else {
-        return Err(invalid());
-    };
-    let mut right_id = format!("{}_r", orig.id);
-    while ir.segment(&right_id).is_some() {
-        right_id.push_str("_r");
-    }
-
-    // Phase 3 (write): replace with left, insert right.
-    let left = Segment {
-        id: orig.id.clone(),
-        anchor: SegmentAnchor::Media {
-            material_id: material_id.clone(),
-            source: [source[0], split_src],
-            speed,
-        },
-        payload: orig.payload.clone(),
-    };
-    let right = Segment {
-        id: right_id,
-        anchor: SegmentAnchor::Media {
-            material_id,
-            source: [split_src, source[1]],
-            speed,
-        },
-        payload: orig.payload.clone(),
-    };
-    let track = ir.track_mut(TrackKind::MainVideo).ok_or_else(invalid)?;
-    track.segments[idx] = left;
-    track.segments.insert(idx + 1, right);
-    Ok(())
 }

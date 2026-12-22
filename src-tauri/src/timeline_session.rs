@@ -23,7 +23,7 @@ pub enum TimelineSessionError {
 }
 
 pub struct TimelineSession {
-    session: EditorSession,
+    pub(crate) session: EditorSession,
 }
 
 impl TimelineSession {
@@ -57,7 +57,7 @@ impl TimelineSession {
         crate::timeline_view::build_state(&self.session)
     }
 
-    fn commit(&mut self, command: Command) -> Result<(), TimelineSessionError> {
+    pub(crate) fn commit(&mut self, command: Command) -> Result<(), TimelineSessionError> {
         self.session
             .commit(Transaction {
                 policy: ApplyPolicy::Proposal,
@@ -231,20 +231,6 @@ impl TimelineSession {
         Ok(self.state())
     }
 
-    pub fn set_subtitle_text(
-        &mut self,
-        cue_id: &str,
-        expected_text: Option<&str>,
-        new_text: &str,
-    ) -> Result<TimelineState, TimelineSessionError> {
-        self.commit(Command::SetSubtitleText {
-            cue_id: cue_id.into(),
-            expected_text: expected_text.map(str::to_owned),
-            new_text: new_text.into(),
-        })?;
-        Ok(self.state())
-    }
-
     /// Current `context_fingerprint` seeded by package open or transcript persistence.
     pub fn context_fingerprint(&self) -> Option<lumen_ir::Fingerprint> {
         self.session.context_fingerprint().cloned()
@@ -267,89 +253,6 @@ impl TimelineSession {
             self.session.set_context_fingerprint(Some(fp));
         }
         Ok(self.state())
-    }
-
-    pub fn set_subtitle_range(
-        &mut self,
-        cue_id: &str,
-        start_us: i64,
-        end_us: i64,
-    ) -> Result<TimelineState, TimelineSessionError> {
-        self.commit(Command::SetSubtitleRange {
-            cue_id: cue_id.into(),
-            source: [TimeUs(start_us), TimeUs(end_us)],
-        })?;
-        Ok(self.state())
-    }
-
-    pub fn split_subtitle(
-        &mut self,
-        cue_id: &str,
-        split_source_us: i64,
-    ) -> Result<TimelineState, TimelineSessionError> {
-        self.commit(Command::SplitSubtitle {
-            cue_id: cue_id.into(),
-            split_source_us: TimeUs(split_source_us),
-        })?;
-        Ok(self.state())
-    }
-
-    pub fn merge_subtitles(
-        &mut self,
-        first_cue_id: &str,
-        second_cue_id: &str,
-    ) -> Result<TimelineState, TimelineSessionError> {
-        self.commit(Command::MergeSubtitles {
-            first_cue_id: first_cue_id.into(),
-            second_cue_id: second_cue_id.into(),
-        })?;
-        Ok(self.state())
-    }
-
-    pub fn resolve_subtitle_correction(
-        &mut self,
-        cue_id: &str,
-        word_index: usize,
-        accept: bool,
-    ) -> Result<TimelineState, TimelineSessionError> {
-        self.session
-            .commit(Transaction {
-                policy: ApplyPolicy::Immediate,
-                expected_project: None,
-                expected_context: None,
-                summary: "resolve_subtitle_correction".into(),
-                commands: vec![Command::ResolveSubtitleCorrection {
-                    cue_id: cue_id.into(),
-                    word_index,
-                    accept,
-                }],
-            })
-            .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
-        Ok(self.state())
-    }
-
-    /// Runs deterministic L1 screen-vocabulary calibration over the current subtitle track.
-    pub fn calibrate_subtitles(
-        &mut self,
-        semantic_jsonl: &[u8],
-    ) -> Result<(Vec<lumen_ir::CalibrationChange>, TimelineState), TimelineSessionError> {
-        let ir = self.session.ir();
-        let current = ir
-            .track(lumen_ir::TrackKind::Subtitle)
-            .map(|t| t.segments.clone())
-            .unwrap_or_default();
-        let vocab = lumen_ir::parse_semantic_vocabulary(semantic_jsonl);
-        let report = lumen_ir::calibrate_subtitles(&current, &vocab);
-        if !report.changes.is_empty() {
-            let engine = ir.transcript.engine.clone();
-            let model = ir.transcript.model.clone();
-            self.commit(Command::ReplaceSubtitles {
-                engine,
-                model,
-                segments: report.segments,
-            })?;
-        }
-        Ok((report.changes, self.state()))
     }
 
     pub fn undo(&mut self) -> Result<TimelineState, TimelineSessionError> {

@@ -55,6 +55,16 @@ pub enum IrError {
         segment_id: String,
         reason: &'static str,
     },
+    #[error("invalid cut range [{}, {}]: {reason}", range[0], range[1])]
+    InvalidCutRange {
+        range: [TimeUs; 2],
+        reason: &'static str,
+    },
+    #[error("invalid step segment `{segment_id}`: {reason}")]
+    InvalidStep {
+        segment_id: String,
+        reason: &'static str,
+    },
     #[error("nothing to undo")]
     NothingToUndo,
     #[error("nothing to redo")]
