@@ -120,6 +120,38 @@ fn report_ready() -> Result<(), String> {
     Ok(())
 }
 
+/// Prototype route selector for the webview bootstrap (`M1-3 slice 2 A/B`).
+#[tauri::command]
+fn proto_mode() -> Result<String, String> {
+    let mode = if std::env::var("LUMEN_PROTO_AB").ok().as_deref() == Some("1") {
+        "ab"
+    } else {
+        ""
+    };
+    Ok(mode.into())
+}
+
+/// M1-3 prototype A/B results (throwaway page `?proto=ab`): persist to
+/// `.scratch/diag/proto-ab.json` and self-exit when launched unattended.
+#[tauri::command]
+fn report_proto_ab(report: serde_json::Value, handle: tauri::AppHandle) -> Result<(), String> {
+    let out_dir = std::path::Path::new(".scratch/diag");
+    let _ = std::fs::create_dir_all(out_dir);
+    let path = out_dir.join("proto-ab.json");
+    let written = std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&report).unwrap_or_default(),
+    );
+    eprintln!(
+        "[lumen-diag] proto-ab report={:?} ({written:?})",
+        path.display()
+    );
+    if std::env::var("LUMEN_PROTO_AB").ok().as_deref() == Some("1") {
+        handle.exit(0);
+    }
+    Ok(())
+}
+
 /// AppState handed to Tauri commands.
 #[cfg(windows)]
 struct AppState {
@@ -140,7 +172,9 @@ pub fn run() {
             .invoke_handler(tauri::generate_handler![
                 sync_preview_slot,
                 preview_slot_size,
-                report_ready
+                report_ready,
+                report_proto_ab,
+                proto_mode
             ])
             .setup(|app| {
                 use tauri::Manager;
