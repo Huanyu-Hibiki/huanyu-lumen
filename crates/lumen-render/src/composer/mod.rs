@@ -54,11 +54,15 @@ impl FrameComposer {
     /// Builds the compositor on an arbitrary adapter (used by live surface
     /// hosts, which pick the adapter that can present their surface).
     pub(crate) fn new_on_adapter(adapter: &wgpu::Adapter) -> Result<Self, RenderError> {
+        // Slice ⑤ measured gate: the screen-max preview slot reaches 2204×1240,
+        // above `Limits::downlevel_defaults()`'s 2048 texture dimension — the
+        // swapchain configure then fails validation. Product platforms
+        // (D3D12 / Metal) support 8192+, so request the default limits.
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
                 label: Some("lumen-render.device"),
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_defaults(),
+                required_limits: wgpu::Limits::default(),
                 memory_hints: wgpu::MemoryHints::Performance,
             },
             None,
