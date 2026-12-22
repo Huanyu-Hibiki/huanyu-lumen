@@ -2118,6 +2118,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lumen-capture"
+version = "0.1.0"
+dependencies = [
+ "lumen-ir",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "lumen-cli"
 version = "0.1.0"
 dependencies = [

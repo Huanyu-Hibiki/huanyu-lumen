@@ -46,8 +46,9 @@ pub use eval::{
 };
 pub use fingerprint::{ContextInputs, Fingerprint, context_fingerprint, sha256};
 pub use framing::{
-    ClickSample, FrameState, NormRect, PIP_CORNERS, PipCorner, PipLayout, ProbeResult,
-    WEBCAM_DWELL_HYSTERESIS_US, ZoomLayer, ZoomPlan, compute_semantic_zoom, solve_webcam_corner,
+    ClickSample, FrameState, NormRect, PIP_CORNERS, PipCorner, PipLayout, ProbeResult, SCALE_MAX,
+    SCALE_MIN, SMALL_CONTROL_WIDTH, WEBCAM_DWELL_HYSTERESIS_US, ZoomLayer, ZoomPlan,
+    compute_semantic_zoom, solve_webcam_corner,
 };
 pub use model::{
     AnchorKind, Background, BackgroundKind, Canvas, CursorStyle, Marker, Material, MaterialKind,
