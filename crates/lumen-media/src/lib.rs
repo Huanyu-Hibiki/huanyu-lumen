@@ -14,6 +14,7 @@ pub mod engine;
 pub mod engine_worker;
 #[cfg(windows)]
 pub mod mf;
+pub mod remux;
 pub mod ssim;
 pub mod wav;
 
@@ -25,5 +26,8 @@ pub use engine::{
 };
 #[cfg(windows)]
 pub use mf::{WinMfEncoder, mp4_duration_seconds, mp4_top_level_boxes};
+#[cfg(windows)]
+pub use remux::MfStreamCopyRemuxer;
+pub use remux::{LgplFfmpegRemuxer, Mp4Remuxer, RemuxError, RemuxReport, verify_lgpl_buildconf};
 pub use ssim::{SsimError, ssim};
 pub use wav::{PcmMono, WavError, parse_pcm_mono};

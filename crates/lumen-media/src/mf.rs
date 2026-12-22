@@ -339,13 +339,26 @@ fn parse_boxes(bytes: &[u8], start: usize, end: usize) -> Vec<([u8; 4], usize, u
     let mut out = Vec::new();
     let mut offset = start;
     while offset + 8 <= end {
-        let size = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap_or([0; 4]));
+        let raw = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap_or([0; 4]));
         let kind: [u8; 4] = bytes[offset + 4..offset + 8].try_into().unwrap_or([0; 4]);
-        if size < 8 || offset + size as usize > end {
+        let size = match raw {
+            0 => end - offset,
+            1 if offset + 16 <= end => {
+                let ext =
+                    u64::from_be_bytes(bytes[offset + 8..offset + 16].try_into().unwrap_or([0; 8]));
+                match usize::try_from(ext) {
+                    Ok(n) if n >= 16 => n,
+                    _ => break,
+                }
+            }
+            s if s >= 8 => s as usize,
+            _ => break,
+        };
+        if offset.saturating_add(size) > end {
             break;
         }
-        out.push((kind, offset, size));
-        offset += size as usize;
+        out.push((kind, offset, u32::try_from(size).unwrap_or(u32::MAX)));
+        offset += size;
     }
     out
 }
