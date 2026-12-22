@@ -50,6 +50,11 @@ pub enum IrError {
         segment_id: String,
         reason: &'static str,
     },
+    #[error("invalid subtitle segment `{segment_id}`: {reason}")]
+    InvalidSubtitle {
+        segment_id: String,
+        reason: &'static str,
+    },
     #[error("nothing to undo")]
     NothingToUndo,
     #[error("nothing to redo")]

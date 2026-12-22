@@ -12,6 +12,7 @@ pub mod error;
 pub mod models;
 pub mod schema;
 pub mod whisper_cli;
+pub mod whisper_json;
 pub mod worker;
 
 pub use audio::{
@@ -28,7 +29,7 @@ pub use schema::{
     TranscriptDocument, TranscriptSegment, transcript_to_subtitle_segments, validate_transcript,
 };
 pub use whisper_cli::{
-    WhisperCliConfig, WhisperMetalEngine, WhisperVulkanEngine, discover_whisper_cli,
-    parse_whisper_cli_json,
+    WhisperCliConfig, WhisperMetalEngine, WhisperVulkanEngine, detect_best_engine,
+    discover_whisper_cli, parse_whisper_cli_json,
 };
 pub use worker::{AsrJobStatus, AsrStage, P2AsrWorker};

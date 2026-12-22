@@ -49,6 +49,12 @@ pub enum Command {
     SetSpeed { segment_id: String, speed: f64 },
     /// Switches the layout mode of a camera segment (one of [`VALID_CAMERA_LAYOUTS`]).
     SetCameraLayout { segment_id: String, layout: String },
+    /// Replaces the entire subtitle track and updates `ir.transcript.{engine, model}`.
+    ReplaceSubtitles {
+        engine: String,
+        model: String,
+        segments: Vec<Segment>,
+    },
 }
 
 impl Command {
@@ -62,6 +68,7 @@ impl Command {
             Command::MoveSegment { .. } => "move_segment",
             Command::SetSpeed { .. } => "set_speed",
             Command::SetCameraLayout { .. } => "set_camera_layout",
+            Command::ReplaceSubtitles { .. } => "replace_subtitles",
         }
     }
 
@@ -134,7 +141,7 @@ pub(crate) fn apply(ir: &mut ProjectIr, cmd: &Command) -> Result<(), IrError> {
             Ok(())
         }
         Command::UpsertZoom { segment } => {
-            validate_zoom(segment)?;
+            crate::command_validate::validate_zoom(segment)?;
             let track = ir
                 .track_mut(TrackKind::Zoom)
                 .ok_or_else(|| IrError::UnknownSegment {
@@ -144,6 +151,25 @@ pub(crate) fn apply(ir: &mut ProjectIr, cmd: &Command) -> Result<(), IrError> {
                 Some(existing) => *existing = segment.clone(),
                 None => track.segments.push(segment.clone()),
             }
+            Ok(())
+        }
+        Command::ReplaceSubtitles {
+            engine,
+            model,
+            segments,
+        } => {
+            crate::command_validate::validate_subtitles(ir, segments)?;
+            if let Some(track) = ir.track_mut(TrackKind::Subtitle) {
+                track.segments = segments.clone();
+            } else {
+                ir.tracks.push(crate::model::Track {
+                    id: "t_sub".into(),
+                    kind: TrackKind::Subtitle,
+                    segments: segments.clone(),
+                });
+            }
+            ir.transcript.engine = engine.clone();
+            ir.transcript.model = model.clone();
             Ok(())
         }
         Command::SplitMainAt { timeline_us } => split_main_at(ir, *timeline_us),
@@ -253,28 +279,6 @@ fn segment_or_unknown<'a>(ir: &'a mut ProjectIr, id: &str) -> Result<&'a mut Seg
     ir.segment_mut(id).ok_or_else(|| IrError::UnknownSegment {
         segment_id: id.into(),
     })
-}
-
-/// Structural checks for a zoom cue before it may enter the zoom track.
-fn validate_zoom(seg: &Segment) -> Result<(), IrError> {
-    use crate::model::SegmentAnchor;
-    let invalid = |reason: &'static str| IrError::InvalidZoom {
-        segment_id: seg.id.clone(),
-        reason,
-    };
-    let Payload::Zoom { scale, .. } = &seg.payload else {
-        return Err(invalid("payload must be a zoom"));
-    };
-    let SegmentAnchor::Derived { anchor } = &seg.anchor else {
-        return Err(invalid("zoom cues must carry a source anchor"));
-    };
-    if anchor.source[1].0 <= anchor.source[0].0 {
-        return Err(invalid("source range must be non-empty"));
-    }
-    if !scale.is_finite() || *scale <= 1.0 {
-        return Err(invalid("scale must be greater than 1.0"));
-    }
-    Ok(())
 }
 
 /// Splits the `main_video` segment strictly containing `timeline_us`. The left half

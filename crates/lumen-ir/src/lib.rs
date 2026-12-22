@@ -9,6 +9,7 @@
 //! This crate must stay free of OS, GPU and async-runtime dependencies.
 
 pub mod command;
+mod command_validate;
 pub mod context;
 pub mod error;
 pub mod eval;

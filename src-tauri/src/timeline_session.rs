@@ -348,6 +348,30 @@ impl TimelineSession {
         Ok(self.state())
     }
 
+    /// Current `context_fingerprint` seeded by package open or transcript persistence.
+    pub fn context_fingerprint(&self) -> Option<lumen_ir::Fingerprint> {
+        self.session.context_fingerprint().cloned()
+    }
+
+    /// Replaces the subtitle track as a single undo step and refreshes `context_fingerprint`.
+    pub fn apply_transcript(
+        &mut self,
+        engine: String,
+        model: String,
+        segments: Vec<lumen_ir::Segment>,
+        new_context_fp: Option<lumen_ir::Fingerprint>,
+    ) -> Result<TimelineState, TimelineSessionError> {
+        self.commit(Command::ReplaceSubtitles {
+            engine,
+            model,
+            segments,
+        })?;
+        if let Some(fp) = new_context_fp {
+            self.session.set_context_fingerprint(Some(fp));
+        }
+        Ok(self.state())
+    }
+
     pub fn undo(&mut self) -> Result<TimelineState, TimelineSessionError> {
         self.session
             .undo()

@@ -45,7 +45,7 @@ pub const BUILTIN_MODELS: &[ModelSpec] = &[
 ];
 
 /// Installation state reported for a catalog model.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ModelStatus {
     pub id: String,
     pub filename: String,
@@ -74,7 +74,7 @@ impl CancelToken {
 }
 
 /// Progress snapshot emitted while downloading a model file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct DownloadProgress {
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,

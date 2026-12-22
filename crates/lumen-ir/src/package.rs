@@ -9,7 +9,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::fingerprint::{Fingerprint, sha256};
+use crate::fingerprint::{ContextInputs, Fingerprint, context_fingerprint, sha256};
 use crate::model::{Material, ProjectIr, SCHEMA_VERSION, SegmentAnchor};
 use crate::store::{ProjectStore, StoreError, StoredProject};
 use crate::time::TimeUs;
@@ -158,6 +158,52 @@ impl ProjectPackage {
         verify_coverage(ir, &project, &manifest)?;
         verify_hashes(store, &manifest)?;
         Ok(ProjectPackage { manifest, project })
+    }
+
+    /// Atomically persists transcript bytes, updates `manifest.json` SHA-256,
+    /// and returns the refreshed `context_fingerprint`.
+    pub fn persist_transcript(
+        store: &mut dyn ProjectStore,
+        rel_path: &str,
+        transcript_bytes: &[u8],
+    ) -> Result<Fingerprint, PackageError> {
+        check_path(rel_path)?;
+        let mut manifest: Manifest = serde_json::from_slice(&store.read("manifest.json")?)
+            .map_err(|source| {
+                PackageError::Store(StoreError::Parse {
+                    path: "manifest.json".into(),
+                    source,
+                })
+            })?;
+        if manifest.schema_version != SCHEMA_VERSION {
+            return Err(PackageError::UnsupportedSchema {
+                found: manifest.schema_version,
+                supported: SCHEMA_VERSION,
+            });
+        }
+        let ir: ProjectIr =
+            serde_json::from_slice(&store.read("project.json")?).map_err(|source| {
+                PackageError::Store(StoreError::Parse {
+                    path: "project.json".into(),
+                    source,
+                })
+            })?;
+        let input_jsonl = store.read(&ir.telemetry.input)?;
+        let semantic_jsonl = store.read(&ir.telemetry.semantic)?;
+
+        store.write_atomic(rel_path, transcript_bytes)?;
+        manifest
+            .files
+            .insert(rel_path.to_owned(), sha256(transcript_bytes));
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest)
+            .map_err(|source| PackageError::Store(StoreError::Serialize { source }))?;
+        store.write_atomic("manifest.json", &manifest_bytes)?;
+
+        Ok(context_fingerprint(&ContextInputs {
+            input_jsonl: &input_jsonl,
+            semantic_jsonl: &semantic_jsonl,
+            transcript_json: Some(transcript_bytes),
+        }))
     }
 }
 

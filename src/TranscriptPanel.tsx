@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
+import { AsrPanel } from "./AsrPanel";
 import { t, type Lang } from "./i18n";
 
 interface SubtitleCue {
@@ -74,6 +75,7 @@ export function TranscriptPanel({
 
   return (
     <div className="panel">
+      <AsrPanel lang={lang} onChanged={onChanged} />
       <div className="panel-title">{t(lang, "panelTitle")}</div>
       {cues.length === 0 && <div className="panel-empty">{t(lang, "noSubtitles")}</div>}
       {cues.map((cue) => (

@@ -9,7 +9,8 @@ use crate::models::CancelToken;
 use crate::schema::{TranscriptDocument, validate_transcript};
 
 /// Processing stage reported by [`P2AsrWorker`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AsrStage {
     LoadingAudio,
     Resampling,
@@ -18,7 +19,8 @@ pub enum AsrStage {
 }
 
 /// Observable status of the latest background ASR job.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub enum AsrJobStatus {
     Idle,
     Running {

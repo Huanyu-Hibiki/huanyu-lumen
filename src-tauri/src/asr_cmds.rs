@@ -1,0 +1,97 @@
+//! Tauri IPC wrappers around [`crate::asr_service::AsrService`].
+
+#[cfg(windows)]
+use std::path::Path;
+
+#[cfg(windows)]
+use lumen_asr::LanguageHint;
+
+#[cfg(windows)]
+use crate::{AppState, SAMPLE_DIR};
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) fn asr_overview(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
+    serde_json::to_value(state.asr.overview()).map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) fn asr_import_model(
+    state: tauri::State<'_, AppState>,
+    model_id: String,
+    source_path: String,
+) -> Result<serde_json::Value, String> {
+    let status = state
+        .asr
+        .import_model_offline(&model_id, Path::new(&source_path))?;
+    serde_json::to_value(status).map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) fn asr_download_model(
+    state: tauri::State<'_, AppState>,
+    model_id: String,
+) -> Result<(), String> {
+    state.asr.start_model_download(&model_id)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) fn asr_cancel_download(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.asr.cancel_model_download();
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) fn asr_remove_model(
+    state: tauri::State<'_, AppState>,
+    model_id: String,
+) -> Result<(), String> {
+    state.asr.remove_model(&model_id)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) fn asr_start_transcribe(
+    state: tauri::State<'_, AppState>,
+    model_id: String,
+    language: Option<String>,
+) -> Result<u64, String> {
+    let ir = state
+        .timeline
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .ok_or_else(|| "timeline session unavailable".to_string())?
+        .ir_snapshot();
+    let lang = match language.as_deref().map(str::trim) {
+        None | Some("") | Some("auto") => LanguageHint::Auto,
+        Some(code) => LanguageHint::Code(code.to_owned()),
+    };
+    state
+        .asr
+        .start_transcription(Path::new(SAMPLE_DIR), &ir, &model_id, lang)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) fn asr_cancel_transcribe(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.asr.cancel_transcription();
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) fn asr_poll_status(
+    state: tauri::State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let mut guard = state.timeline.lock().map_err(|e| e.to_string())?;
+    let timeline = guard
+        .as_mut()
+        .ok_or_else(|| "timeline session unavailable".to_string())?;
+    let res = state.asr.poll_and_apply(Path::new(SAMPLE_DIR), timeline)?;
+    serde_json::to_value(res).map_err(|e| e.to_string())
+}
