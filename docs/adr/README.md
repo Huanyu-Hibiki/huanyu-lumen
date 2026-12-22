@@ -6,7 +6,7 @@
 | 编号 | 文件 | 一句话 | 状态 |
 | --- | --- | --- | --- |
 | ADR-0001 | [0001-tauri-rust-core.md](0001-tauri-rust-core.md) | Tauri 2 + 纯 Rust Core Workspace，放弃 Electron 与 Swift Sidecar | 已接受 |
-| ADR-0002 | [0002-wgpu-unified-render-e5-preview-channel.md](0002-wgpu-unified-render-e5-preview-channel.md) | 统一 `wgpu` 渲染；预览通道由 M0 Spike E5' 实证锁定 | 已接受 ·【待 E5' 回填】 |
+| ADR-0002 | [0002-wgpu-unified-render-e5-preview-channel.md](0002-wgpu-unified-render-e5-preview-channel.md) | 统一 `wgpu` 渲染；预览通道由 M0 Spike E5' 实证锁定 | 已接受 · E5' 已回填（a1 锁定） |
 | ADR-0003 | [0003-ir-v2-tracks-steps-microsecond-source-anchor.md](0003-ir-v2-tracks-steps-microsecond-source-anchor.md) | IR v2 通用轨道 + `steps` + 全 `i64` 微秒源时间锚定 + `EditorSession` 四入口 | 已接受 |
 | ADR-0004 | [0004-local-whisper-zero-llm-byok.md](0004-local-whisper-zero-llm-byok.md) | 本地 Whisper Vulkan/Metal + 应用内零 LLM BYOK | 已接受 |
 | ADR-0005 | [0005-agpl-cla-permissive-deps-lgpl-ffmpeg.md](0005-agpl-cla-permissive-deps-lgpl-ffmpeg.md) | 产品 `AGPL-3.0-only` + CLA；依赖宽松白名单 + LGPL 动态 FFmpeg | 已接受 |
