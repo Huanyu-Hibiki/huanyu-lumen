@@ -16,12 +16,66 @@
 
 use lumen_media::decoder::open_decoder;
 use lumen_media::engine::{PlaybackEngine, SeekOutcome};
+use std::sync::Arc;
+use std::sync::atomic::AtomicI64;
 
 fn sample_screen() -> &'static str {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../.scratch/samples/lumen-sample.lumenproj/media/screen-000.mp4"
     )
+}
+
+/// P0 prefetch pipeline (slice 4): `start_playback` puts the worker into
+/// self-driving decode-ahead mode against the audio clock — decode keeps a
+/// small buffer ahead of the clock so the render thread NEVER waits for a
+/// decode (the M1-2 exit regression: serial decode+present ≈ 24 ms > 16.7 ms
+/// real time). The render thread picks the latest frame at-or-before the
+/// clock from the shared queue.
+#[test]
+fn playback_mode_decodes_ahead_of_the_clock() {
+    let dec = open_decoder(sample_screen().as_ref()).expect("open sample");
+    let mut engine = PlaybackEngine::new(dec);
+
+    // Fake audio clock the test controls (real runs pass the AudioClock's
+    // position handle).
+    let clock = Arc::new(AtomicI64::new(2_000_000)); // clock at 2 s
+    let _queue = engine
+        .start_playback(clock.clone())
+        .expect("start playback");
+
+    // Wait for the worker to decode ahead of the 2 s clock position.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut reached = false;
+    while std::time::Instant::now() < deadline {
+        if let Some(frame) = engine.frame_at_or_before(2_000_000) {
+            if frame.pts_us >= 1_000_000 {
+                reached = true;
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(reached, "decode-ahead never reached the 2 s clock (±1 GOP)");
+
+    // Advancing the clock drives the decode position forward (the worker
+    // re-seeks when the gap exceeds one GOP).
+    clock.store(8_000_000, std::sync::atomic::Ordering::Relaxed);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut caught_up = false;
+    while std::time::Instant::now() < deadline {
+        if let Some(frame) = engine.frame_at_or_before(8_000_000) {
+            if frame.pts_us >= 7_000_000 {
+                caught_up = true;
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        caught_up,
+        "decode-ahead never caught up to the 8 s clock (±1 GOP)"
+    );
 }
 
 /// Deterministic LCG so the gate is reproducible run to run.

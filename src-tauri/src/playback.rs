@@ -20,6 +20,24 @@ pub(crate) struct PlaybackSession {
 }
 
 impl PlaybackSession {
+    /// P0 prefetch pipeline (M1-3 slice 4): puts the engine worker into
+    /// decode-ahead mode against the audio clock.
+    pub fn start_playback(&mut self) -> Result<(), String> {
+        let handle = self.clock.position_handle();
+        self.engine
+            .start_playback(handle)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Latest decoded frame at-or-before `audio_us` (never waits for decode;
+    /// `None` while the prefetch buffer is still filling).
+    pub fn frame_at_or_before(&mut self, audio_us: i64) -> Option<lumen_media::DecodedFrame> {
+        self.engine.frame_at_or_before(audio_us)
+    }
+}
+
+impl PlaybackSession {
     /// Opens the sample video + audio as a playback session: the AudioClock
     /// is the master (real sound when unmuted), video presents against it.
     pub fn open(
@@ -46,15 +64,6 @@ impl PlaybackSession {
             duration_us,
             pos_handle,
         })
-    }
-
-    /// Audio-clock presentation (plan §3 M1-2): presents the frame matching
-    /// the clock, saturating at EOF.
-    pub fn present_at(
-        &mut self,
-        t_us: i64,
-    ) -> Result<lumen_media::DecodedFrame, lumen_media::EngineError> {
-        self.engine.present_at(t_us.min(self.duration_us))
     }
 
     pub fn position_us(&self) -> i64 {
@@ -126,24 +135,27 @@ pub(crate) fn render_loop(
 
     let mut last_video: Option<lumen_media::DecodedFrame> = None;
     let mut last_present_at: Option<std::time::Instant> = None;
+
+    // P0 prefetch pipeline (M1-3 slice 4): the engine worker self-drives
+    // decode-ahead against the audio clock; the render thread presents the
+    // latest ready frame at-or-before the clock and NEVER waits for decode.
+    if let Some(session) = playback.lock().expect("playback lock").as_mut() {
+        if let Err(e) = session.start_playback() {
+            eprintln!("[lumen] prefetch pipeline failed to start: {e}");
+        }
+    }
+
     loop {
-        // Audio-clock presentation: advance the decode position to the clock
-        // and stop rendering once the 30 s sample has fully played out (the
-        // window freezes on the last frame; reopening replays).
+        // Audio-clock presentation (prefetch): pick the latest ready frame
+        // at-or-before the clock; stop rendering once the 30 s sample has
+        // fully played out (the window freezes; reopening replays).
         let video = {
             let mut guard = playback.lock().expect("playback lock");
             match guard.as_mut() {
                 None => None,
                 Some(session) => {
                     let t = session.position_us().min(session.duration_us);
-                    match session.present_at(t) {
-                        Ok(frame) => Some(frame),
-                        Err(e) => {
-                            eprintln!("[lumen] present: {e}");
-                            std::thread::sleep(std::time::Duration::from_millis(200));
-                            last_video.clone()
-                        }
-                    }
+                    session.frame_at_or_before(t)
                 }
             }
         };
