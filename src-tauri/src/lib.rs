@@ -256,12 +256,34 @@ fn report_proto_ab(report: serde_json::Value, handle: tauri::AppHandle) -> Resul
 /// Prototype route selector for the webview bootstrap (`M1-3 slice 2 A/B`).
 #[tauri::command]
 fn proto_mode() -> Result<String, String> {
-    let mode = if std::env::var("LUMEN_PROTO_AB").ok().as_deref() == Some("1") {
-        "ab"
-    } else {
-        ""
-    };
-    Ok(mode.into())
+    if std::env::var("LUMEN_PROTO_AB").ok().as_deref() == Some("1") {
+        return Ok("ab".into());
+    }
+    if std::env::var("LUMEN_DIAG_DRAG").ok().as_deref() == Some("1") {
+        return Ok("drag".into());
+    }
+    Ok("".into())
+}
+
+/// Drag-latency bench results (M1-3 exit gate): persist to
+/// `.scratch/diag/drag-report.json` and self-exit when launched unattended.
+#[tauri::command]
+fn report_drag_latency(report: serde_json::Value, handle: tauri::AppHandle) -> Result<(), String> {
+    let out_dir = std::path::Path::new(".scratch/diag");
+    let _ = std::fs::create_dir_all(out_dir);
+    let path = out_dir.join("drag-report.json");
+    let written = std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&report).unwrap_or_default(),
+    );
+    eprintln!(
+        "[lumen-diag] drag report={:?} ({written:?})",
+        path.display()
+    );
+    if std::env::var("LUMEN_DIAG_DRAG").ok().as_deref() == Some("1") {
+        handle.exit(0);
+    }
+    Ok(())
 }
 
 /// AppState handed to Tauri commands.
@@ -298,6 +320,7 @@ pub fn run() {
                 preview_slot_size,
                 report_ready,
                 report_proto_ab,
+                report_drag_latency,
                 proto_mode,
                 timeline_state,
                 timeline_split,
