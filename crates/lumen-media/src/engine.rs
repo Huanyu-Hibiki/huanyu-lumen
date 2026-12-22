@@ -23,6 +23,8 @@ use crate::decoder::{DecodedFrame, DecoderError, FrameDecoder, open_decoder};
 
 #[derive(Debug, Error)]
 pub enum EngineError {
+    #[error("engine not implemented yet: {0}")]
+    NotImplemented(&'static str),
     #[error(transparent)]
     Decode(#[from] DecoderError),
     #[error("decoder worker disconnected (engine dropped?)")]
@@ -74,6 +76,12 @@ enum Command {
         t_us: i64,
         slot: FrameSlot,
     },
+    /// Audio-clock presentation: sequential walk near the decode position,
+    /// GOP seek when far or backwards. Replies with the frame to present.
+    Present {
+        t_us: i64,
+        reply: Sender<DecodedFrame>,
+    },
 }
 
 /// Shared slot for one in-flight exact frame (worker writes once).
@@ -102,22 +110,38 @@ fn spawn_worker(
     let (tx, cmd_rx) = mpsc::channel::<Command>();
     let (done_tx, done_rx) = mpsc::channel::<(u64, i64, DecodedFrame)>();
     std::thread::spawn(move || {
+        // Sequential decode position + retained data of the last decoded
+        // frame (invariant after every reply: cursor_pts == last_frame pts).
+        // The retention lets the audio-clock presentation return the last
+        // frame at-or-before the clock (never a frame ahead of it).
+        let mut cursor_pts: Option<i64> = None;
+        let mut last_frame: Option<DecodedFrame> = None;
         while let Ok(command) = cmd_rx.recv() {
-            let Command::Seek {
-                generation,
-                t_us,
-                slot,
-            } = command;
-            match decoder.seek_and_read(t_us) {
-                Ok(frame) => {
-                    let _ = done_tx.send((generation, t_us, frame.clone()));
-                    if let Ok(mut guard) = slot.lock() {
-                        *guard = Some(Ok(frame));
+            match command {
+                Command::Seek {
+                    generation,
+                    t_us,
+                    slot,
+                } => match decoder.seek_and_read(t_us) {
+                    Ok(frame) => {
+                        cursor_pts = Some(frame.pts_us);
+                        last_frame = Some(frame.clone());
+                        let _ = done_tx.send((generation, t_us, frame.clone()));
+                        if let Ok(mut guard) = slot.lock() {
+                            *guard = Some(Ok(frame));
+                        }
                     }
-                }
-                Err(e) => {
-                    if let Ok(mut guard) = slot.lock() {
-                        *guard = Some(Err(e));
+                    Err(e) => {
+                        if let Ok(mut guard) = slot.lock() {
+                            *guard = Some(Err(e));
+                        }
+                    }
+                },
+                Command::Present { t_us, reply } => {
+                    if let Ok(frame) =
+                        present_on_decoder(&mut decoder, &mut cursor_pts, &mut last_frame, t_us)
+                    {
+                        let _ = reply.send(frame);
                     }
                 }
             }
@@ -125,6 +149,70 @@ fn spawn_worker(
         // cmd_tx dropped: engine is gone; worker exits, decoder drops.
     });
     (tx, done_rx)
+}
+
+/// Sequential-walk presentation policy (audio-clock entry): decode forward
+/// when the clock is within one GOP of the decode position, otherwise
+/// re-seek (backwards jumps and far-forward jumps). Bounded walk so a
+/// stream ending mid-walk falls back to a seek.
+fn present_on_decoder(
+    decoder: &mut Box<dyn FrameDecoder>,
+    cursor_pts: &mut Option<i64>,
+    last_frame: &mut Option<DecodedFrame>,
+    t_us: i64,
+) -> Result<DecodedFrame, DecoderError> {
+    const GOP_US: i64 = 1_000_000;
+    const MAX_WALK_FRAMES: usize = 120;
+    match *cursor_pts {
+        None => {
+            let frame = decoder.seek_and_read(t_us)?;
+            *cursor_pts = Some(frame.pts_us);
+            *last_frame = Some(frame.clone());
+            Ok(frame)
+        }
+        Some(cur) if t_us < cur || t_us - cur >= GOP_US => {
+            let frame = decoder.seek_and_read(t_us)?;
+            *cursor_pts = Some(frame.pts_us);
+            *last_frame = Some(frame.clone());
+            Ok(frame)
+        }
+        Some(_) => {
+            let mut delivered = last_frame.take();
+            for _ in 0..MAX_WALK_FRAMES {
+                match decoder.read_sequential()? {
+                    Some(frame) => {
+                        if frame.pts_us > t_us {
+                            // Overshot the clock: present the retained
+                            // (at-or-before clock) frame; the decode
+                            // position stays at the overshoot frame.
+                            let out = delivered.take().ok_or_else(|| {
+                                DecoderError::Unsupported(
+                                    "no at-or-before-clock frame in walk".into(),
+                                )
+                            })?;
+                            *cursor_pts = Some(frame.pts_us);
+                            *last_frame = Some(frame);
+                            return Ok(out);
+                        }
+                        delivered = Some(frame);
+                        if let Some(d) = &delivered {
+                            *cursor_pts = Some(d.pts_us);
+                        }
+                    }
+                    None => break, // EOS: fall through to a seek fallback
+                }
+            }
+            // Walk budget exhausted with frames still at-or-before the
+            // clock: present the latest one and re-sync the position.
+            let out = delivered.take().ok_or_else(|| {
+                DecoderError::Unsupported("walk exhausted without <=clock frame".into())
+            })?;
+            let resync = decoder.seek_and_read(out.pts_us)?;
+            *cursor_pts = Some(resync.pts_us);
+            *last_frame = Some(resync);
+            Ok(out)
+        }
+    }
 }
 
 impl PlaybackEngine {
@@ -233,6 +321,24 @@ impl PlaybackEngine {
             self.order.remove(pos);
             self.order.push(t_us);
         }
+    }
+
+    /// Audio-clock presentation entry (plan §3 M1-2): the shell's render
+    /// loop calls this once per vsync with the audio clock position.
+    /// Returns the frame to present now (owned; the 3 MB copy is within
+    /// budget for one frame per vsync).
+    pub fn present_at(&mut self, t_us: i64) -> Result<DecodedFrame, EngineError> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        self.cmd_tx
+            .send(Command::Present {
+                t_us,
+                reply: reply_tx,
+            })
+            .map_err(|_| EngineError::WorkerGone)?;
+        let frame = reply_rx.recv().map_err(|_| EngineError::WorkerGone)?;
+        // Cache by presentation timestamp so later scrubbing reuses it.
+        self.insert(frame.pts_us, frame.clone());
+        Ok(frame)
     }
 }
 

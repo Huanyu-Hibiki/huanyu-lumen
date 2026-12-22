@@ -165,15 +165,86 @@ fn render_loop(mut host: lumen_render::WinPreviewSurfaceHost) {
         }
     };
     let canvas = placeholder_canvas();
+
+    // M1-2 slice 3: play the standard sample package (video + audio) through
+    // the AudioClock when present; otherwise stay on the gradient placeholder.
+    // Missing files degrade gracefully to the placeholder.
+    let samples_dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.scratch/samples/lumen-sample.lumenproj"
+    );
+    let video_path = std::path::PathBuf::from(format!("{samples_dir}/media/screen-000.mp4"));
+    let audio_path = std::path::PathBuf::from(format!("{samples_dir}/media/mic.wav"));
+    let mut playback: Option<(
+        lumen_media::PlaybackEngine,
+        lumen_media::AudioClock,
+        i64, // duration_us
+    )> = if video_path.exists() && audio_path.exists() {
+        match try_open_playback(&video_path, &audio_path) {
+            Ok(opened) => Some(opened),
+            Err(e) => {
+                eprintln!("[lumen] playback unavailable, placeholder stays: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let mut last_video: Option<lumen_media::DecodedFrame> = None;
     loop {
-        let input = FrameInput {
-            canvas: &canvas,
-            video: None, // M1-2 wires the decoder here
-            zoom: ZoomState::default(),
-            cursor: None,
-            webcam: None,
+        // Audio-clock presentation: advance the decode position to the clock
+        // and stop rendering once the 30 s sample has fully played out (the
+        // window freezes on the last frame; reopening replays).
+        let video = match playback.as_mut() {
+            None => None,
+            Some((engine, clock, duration_us)) => {
+                let t = clock.position_us().min(*duration_us);
+                match engine.present_at(t) {
+                    Ok(frame) => Some(frame),
+                    Err(e) => {
+                        eprintln!("[lumen] present: {e}");
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                        last_video.clone()
+                    }
+                }
+            }
         };
-        if let Err(e) = host.render_frame(&mut composer, &input) {
+        if let Some(frame) = &video {
+            last_video = Some(frame.clone());
+        }
+
+        // Build this vsync's frame input (borrow the decoded planes).
+        let present_frame = video.as_ref().or(last_video.as_ref());
+        let rendered = if let Some(frame) = present_frame {
+            let nv12 = lumen_render::Nv12Frame {
+                width: frame.width,
+                height: frame.height,
+                y: &frame.y,
+                y_stride: frame.y_stride,
+                uv: &frame.uv,
+                uv_stride: frame.uv_stride,
+            };
+            let input = FrameInput {
+                canvas: &canvas,
+                video: Some(nv12),
+                zoom: ZoomState::default(),
+                cursor: None,
+                webcam: None,
+            };
+            host.render_frame(&mut composer, &input)
+        } else {
+            let input = FrameInput {
+                canvas: &canvas,
+                video: None,
+                zoom: ZoomState::default(),
+                cursor: None,
+                webcam: None,
+            };
+            host.render_frame(&mut composer, &input)
+        };
+
+        if let Err(e) = rendered {
             eprintln!("[lumen] render: {e}");
             std::thread::sleep(std::time::Duration::from_millis(100));
         } else if let Some(d) = DIAG.get() {
@@ -195,6 +266,30 @@ fn render_loop(mut host: lumen_render::WinPreviewSurfaceHost) {
         // AutoVsync paces `present`; this yield only bounds the error path.
         std::thread::sleep(std::time::Duration::from_millis(4));
     }
+}
+
+/// Opens the sample video + audio as a playback session: the AudioClock is
+/// the master (real sound), video presents against it.
+fn try_open_playback(
+    video_path: &std::path::Path,
+    audio_path: &std::path::Path,
+) -> Result<(lumen_media::PlaybackEngine, lumen_media::AudioClock, i64), String> {
+    use std::sync::Arc;
+    use std::sync::Mutex as StdMutex;
+
+    let dec = lumen_media::open_decoder(video_path).map_err(|e| e.to_string())?;
+    let duration_us = dec.info().duration_us;
+    let engine = lumen_media::PlaybackEngine::new(dec);
+
+    let wav_bytes = std::fs::read(audio_path).map_err(|e| e.to_string())?;
+    let pcm = lumen_media::parse_pcm_mono(&wav_bytes).map_err(|e| e.to_string())?;
+    let clock = lumen_media::AudioClock::start(
+        Arc::new(StdMutex::new(pcm.samples)),
+        pcm.sample_rate,
+        false,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok((engine, clock, duration_us))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

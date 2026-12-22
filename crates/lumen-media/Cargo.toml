@@ -9,6 +9,7 @@ publish.workspace = true
 description = "Media engine for huanyu-lumen: hardware H.264 encoding via OS frameworks (Media Foundation on Windows), colour conversion, and later decoding/playback."
 
 [dependencies]
+cpal = "0.18.2"
 thiserror = { workspace = true }
 
 [dev-dependencies]
