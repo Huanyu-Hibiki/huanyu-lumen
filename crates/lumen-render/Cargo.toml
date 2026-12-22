@@ -1,0 +1,16 @@
+[package]
+name = "lumen-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Unified wgpu WGSL FrameComposer + SurfaceHost seam for huanyu-lumen: one shader graph for native preview surfaces and offscreen export."
+
+[dependencies]
+bytemuck = { workspace = true }
+lumen-ir = { workspace = true }
+pollster = { workspace = true }
+thiserror = { workspace = true }
+wgpu = { workspace = true }

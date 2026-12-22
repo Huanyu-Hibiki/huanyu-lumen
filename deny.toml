@@ -6,6 +6,14 @@
 
 [graph]
 all-features = false
+# 审计范围 = 真实产品目标（§4 布局；wgpu 24 的 wasm/android 目标依赖本机永不缓存，
+# 离线门禁因此按平台过滤）。macOS aarch64 图待网络恢复或 M3 在 Mac 上纳入：
+# targets = [
+#     { triple = "aarch64-apple-darwin" },
+# ]
+targets = [
+    { triple = "x86_64-pc-windows-msvc" },
+]
 
 [output]
 feature-depth = 1
