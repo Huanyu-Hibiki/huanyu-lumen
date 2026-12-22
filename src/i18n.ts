@@ -76,6 +76,9 @@ const STRINGS = {
     revertFixBtn: "还原",
     splitCueBtn: "拆分",
     mergeNextBtn: "合并下句",
+    reviewBadge: "Agent 提案待审阅",
+    reviewApplyBtn: "应用",
+    reviewRejectBtn: "拒绝",
   },
   en: {
     appTitle: "huanyu-lumen · Semantic Screen Studio",
@@ -152,6 +155,9 @@ const STRINGS = {
     revertFixBtn: "Revert",
     splitCueBtn: "Split",
     mergeNextBtn: "Merge next",
+    reviewBadge: "Agent proposal pending review",
+    reviewApplyBtn: "Apply",
+    reviewRejectBtn: "Reject",
   },
 } as const;
 

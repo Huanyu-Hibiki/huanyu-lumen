@@ -23,6 +23,13 @@ pub enum StoreError {
     Serialize {
         source: serde_json::Error,
     },
+    /// A versioned auxiliary file (e.g. the pending proposal) was written by a
+    /// newer schema than this build understands.
+    UnsupportedVersion {
+        path: String,
+        found: u32,
+        expected: u32,
+    },
 }
 
 impl fmt::Display for StoreError {
@@ -33,6 +40,16 @@ impl fmt::Display for StoreError {
             StoreError::Parse { path, source } => write!(f, "{path}: invalid JSON: {source}"),
             StoreError::Serialize { source } => {
                 write!(f, "project IR cannot be serialized: {source}")
+            }
+            StoreError::UnsupportedVersion {
+                path,
+                found,
+                expected,
+            } => {
+                write!(
+                    f,
+                    "{path}: schema version {found} is not supported (expected {expected})"
+                )
             }
         }
     }
@@ -92,6 +109,50 @@ pub trait ProjectStore {
     fn read(&self, rel_path: &str) -> Result<Vec<u8>, StoreError>;
     /// Writes `bytes` so that readers see either the previous content or the new one.
     fn write_atomic(&mut self, rel_path: &str, bytes: &[u8]) -> Result<(), StoreError>;
+    /// Deletes a file. A missing file is a successful no-op so every cleanup
+    /// path is idempotent.
+    fn delete(&mut self, rel_path: &str) -> Result<(), StoreError>;
+
+    /// Reads the pending proposal staged inside the package (M2-4: the handoff
+    /// between a headless `lumen` CLI submit and the App review bar). Absent
+    /// file means "nothing pending".
+    fn read_pending_proposal(
+        &self,
+    ) -> Result<Option<crate::proposal::PendingProposal>, StoreError> {
+        let bytes = match self.read(crate::proposal::PENDING_PROPOSAL_PATH) {
+            Ok(bytes) => bytes,
+            Err(StoreError::NotFound { .. }) => return Ok(None),
+            Err(other) => return Err(other),
+        };
+        let proposal: crate::proposal::PendingProposal =
+            serde_json::from_slice(&bytes).map_err(|source| StoreError::Parse {
+                path: crate::proposal::PENDING_PROPOSAL_PATH.into(),
+                source,
+            })?;
+        if proposal.schema_version != crate::proposal::PENDING_PROPOSAL_SCHEMA_VERSION {
+            return Err(StoreError::UnsupportedVersion {
+                path: crate::proposal::PENDING_PROPOSAL_PATH.into(),
+                found: proposal.schema_version,
+                expected: crate::proposal::PENDING_PROPOSAL_SCHEMA_VERSION,
+            });
+        }
+        Ok(Some(proposal))
+    }
+
+    /// Stages the pending proposal as one atomic replace.
+    fn write_pending_proposal(
+        &mut self,
+        proposal: &crate::proposal::PendingProposal,
+    ) -> Result<(), StoreError> {
+        let bytes = serde_json::to_vec_pretty(proposal)
+            .map_err(|source| StoreError::Serialize { source })?;
+        self.write_atomic(crate::proposal::PENDING_PROPOSAL_PATH, &bytes)
+    }
+
+    /// Clears the pending proposal after the App accepted or rejected it.
+    fn delete_pending_proposal(&mut self) -> Result<(), StoreError> {
+        self.delete(crate::proposal::PENDING_PROPOSAL_PATH)
+    }
 
     /// Reads `project.json`, then the telemetry and transcript files it names.
     /// The transcript is optional (absent until the first ASR run); telemetry is not.
@@ -160,6 +221,11 @@ impl ProjectStore for MemProjectStore {
         self.files.insert(rel_path.into(), bytes.to_vec());
         Ok(())
     }
+
+    fn delete(&mut self, rel_path: &str) -> Result<(), StoreError> {
+        self.files.remove(rel_path);
+        Ok(())
+    }
 }
 
 /// On-disk adapter over a `.lumenproj` directory.
@@ -217,5 +283,16 @@ impl ProjectStore for DirProjectStore {
             });
         }
         Ok(())
+    }
+
+    fn delete(&mut self, rel_path: &str) -> Result<(), StoreError> {
+        match std::fs::remove_file(self.root.join(rel_path)) {
+            Ok(()) => Ok(()),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(StoreError::Io {
+                path: rel_path.into(),
+                source,
+            }),
+        }
     }
 }

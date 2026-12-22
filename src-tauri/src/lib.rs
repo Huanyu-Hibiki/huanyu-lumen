@@ -11,6 +11,7 @@ pub mod export_project;
 pub mod export_service;
 pub mod playback;
 pub mod preview_layout;
+pub mod review_cmds;
 pub mod text_cmds;
 pub mod timeline;
 pub mod timeline_session;
@@ -118,7 +119,10 @@ pub fn run() {
                 text_cmds::timeline_add_step_at_playhead,
                 text_cmds::timeline_set_step_range,
                 text_cmds::timeline_ripple_delete_range,
-                text_cmds::timeline_delete_transcript_words
+                text_cmds::timeline_delete_transcript_words,
+                review_cmds::timeline_pending_proposal,
+                review_cmds::timeline_accept_proposal,
+                review_cmds::timeline_reject_proposal
             ])
             .setup(move |app| {
                 use tauri::Manager;

@@ -25,6 +25,7 @@ pub mod model;
 pub mod package;
 pub mod payload;
 pub mod projection;
+pub mod proposal;
 pub mod session;
 pub mod srt;
 pub mod steps;
@@ -56,6 +57,7 @@ pub use model::{
 pub use package::{Generator, Manifest, PackageError, ProjectPackage};
 pub use payload::{Payload, WordSpan, ZoomOrigin};
 pub use projection::{project_source_to_timeline, project_timeline_to_source, timeline_duration};
+pub use proposal::{PENDING_PROPOSAL_PATH, PENDING_PROPOSAL_SCHEMA_VERSION, PendingProposal};
 pub use session::{CommitReceipt, CommitStatus, EditorSession, ValidationReport};
 pub use srt::export_srt;
 pub use steps::{

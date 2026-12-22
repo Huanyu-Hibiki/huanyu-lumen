@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { PreviewSlot } from "./PreviewSlot";
+import { ReviewBar } from "./ReviewBar";
 import { Timeline } from "./Timeline";
 import { TranscriptPanel } from "./TranscriptPanel";
 import { detectLang, t, type Lang } from "./i18n";
@@ -113,6 +114,7 @@ export function App() {
           {exportStatus && <span className="topbar-status">{exportStatus}</span>}
         </div>
       </header>
+      <ReviewBar lang={lang} onChanged={() => setRev((r) => r + 1)} />
       <PreviewSlot onZoomAdded={() => setRev((r) => r + 1)} />
       <Timeline lang={lang} refreshKey={rev} onChanged={() => setRev((r) => r + 1)} />
       <TranscriptPanel

@@ -2,12 +2,13 @@
 //! the shell's timeline UI. Tauri commands call into it; the gesture→
 //! command translation and the magnet math stay in [`crate::timeline`].
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use lumen_ir::{
-    ApplyPolicy, Command, DirProjectStore, EditorSession, ProjectPackage, TimeUs, Transaction,
-    project_source_to_timeline,
+    ApplyPolicy, Command, CommitReceipt, DirProjectStore, EditorSession, ProjectPackage,
+    ProjectStore, TimeUs, Transaction, project_source_to_timeline,
 };
+use serde::Serialize;
 use thiserror::Error;
 
 pub use crate::timeline_view::{SegmentView, TimelineState, TrackView};
@@ -22,8 +23,21 @@ pub enum TimelineSessionError {
     Rejected(String),
 }
 
+/// Review-bar summary of the proposal staged by a headless `lumen plan submit`
+/// (M2-4). The package's `proposal/pending.json` file is the source of truth.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PendingSummary {
+    pub proposal_id: String,
+    pub summary: String,
+    pub command_count: usize,
+    pub staged_at_unix_ms: i64,
+}
+
 pub struct TimelineSession {
     pub(crate) session: EditorSession,
+    /// The `.lumenproj` root this session was opened from; proposal staging and
+    /// persistence round-trip through it.
+    root: PathBuf,
 }
 
 impl TimelineSession {
@@ -49,7 +63,111 @@ impl TimelineSession {
         let ctx_fp = pkg.project.context_fingerprint();
         let mut session = EditorSession::new(pkg.project.ir);
         session.set_context_fingerprint(Some(ctx_fp));
-        Ok(Self { session })
+        Ok(Self {
+            session,
+            root: root.to_path_buf(),
+        })
+    }
+
+    /// The `.lumenproj` root this session edits.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Stages the package's pending proposal (M2-4 review-bar handoff) into
+    /// this session. Idempotent and self-healing: a proposal whose staging file
+    /// disappeared is dropped from the session so no ghost proposal can land.
+    /// Returns whether it staged now.
+    pub fn stage_pending_from_store(&mut self) -> Result<bool, TimelineSessionError> {
+        let store = DirProjectStore::open(&self.root);
+        let stored = store
+            .read_pending_proposal()
+            .map_err(|e| TimelineSessionError::Package(e.to_string()))?;
+        match stored {
+            None => {
+                if self.session.pending_proposal().is_some() {
+                    self.session
+                        .reject_proposal()
+                        .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
+                }
+                Ok(false)
+            }
+            Some(proposal) => {
+                if self.session.pending_proposal().is_some() {
+                    return Ok(false);
+                }
+                if proposal.transaction.policy != ApplyPolicy::Proposal {
+                    return Err(TimelineSessionError::Package(format!(
+                        "staged proposal {} is not a Proposal transaction",
+                        proposal.proposal_id
+                    )));
+                }
+                self.session
+                    .commit(proposal.transaction)
+                    .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
+                Ok(true)
+            }
+        }
+    }
+    /// Review-bar summary of the currently staged proposal, or `None`. The
+    /// staging file, not the in-memory session, is authoritative.
+    pub fn pending_summary(&self) -> Result<Option<PendingSummary>, TimelineSessionError> {
+        let store = DirProjectStore::open(&self.root);
+        let stored = store
+            .read_pending_proposal()
+            .map_err(|e| TimelineSessionError::Package(e.to_string()))?;
+        Ok(stored.map(|p| PendingSummary {
+            proposal_id: p.proposal_id,
+            summary: p.transaction.summary,
+            command_count: p.transaction.commands.len(),
+            staged_at_unix_ms: p.staged_at_unix_ms,
+        }))
+    }
+
+    /// Accepts the pending proposal as exactly one undo step, persists the IR
+    /// to the package and clears the staging file. The staging file is only
+    /// cleared after the IR is durably saved, so a crash in between re-stages
+    /// the same proposal instead of losing the acceptance.
+    pub fn accept_pending(
+        &mut self,
+    ) -> Result<(CommitReceipt, TimelineState), TimelineSessionError> {
+        self.stage_pending_from_store()?;
+        let receipt = self
+            .session
+            .accept_proposal()
+            .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
+        let ir = self.session.ir().clone();
+        let mut store = DirProjectStore::open(&self.root);
+        store
+            .save(&ir)
+            .map_err(|e| TimelineSessionError::Package(e.to_string()))?;
+        store
+            .delete_pending_proposal()
+            .map_err(|e| TimelineSessionError::Package(e.to_string()))?;
+        Ok((receipt, self.state()))
+    }
+
+    /// Rejects the pending proposal: drops the staged transaction and removes
+    /// the staging file. The IR is untouched.
+    pub fn reject_pending(&mut self) -> Result<TimelineState, TimelineSessionError> {
+        let mut store = DirProjectStore::open(&self.root);
+        let file_pending = store
+            .read_pending_proposal()
+            .map_err(|e| TimelineSessionError::Package(e.to_string()))?;
+        if file_pending.is_some() {
+            self.stage_pending_from_store()?;
+            self.session
+                .reject_proposal()
+                .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
+            store
+                .delete_pending_proposal()
+                .map_err(|e| TimelineSessionError::Package(e.to_string()))?;
+        } else if self.session.pending_proposal().is_some() {
+            self.session
+                .reject_proposal()
+                .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
+        }
+        Ok(self.state())
     }
 
     /// Current state snapshot for the frontend.
