@@ -9,15 +9,19 @@ pub mod classify;
 pub mod clock;
 pub mod mouse;
 pub mod probe;
+pub mod screen;
 pub mod semantic;
 pub mod telemetry;
+pub mod wgc;
 
 pub use classify::{RectPx, control_type_english, is_named, sane_bounds};
 pub use clock::{QpcClock, QpcOrigin};
 pub use mouse::{MouseTracker, MouseTrackerHandle, primary_monitor_map};
 pub use probe::{ElementInfo, PROBE_THROTTLE, UiaProbe};
+pub use screen::{RecorderConfig, RecorderStats, ensure_parent, record_screen};
 pub use semantic::{SemanticHit, SemanticOutcome, SemanticProbe, missing_semantic_line};
 pub use telemetry::{ScreenMap, TelemetryEvent, TelemetryWriter, telemetry_line};
+pub use wgc::{WgcFrame, WinWgcCapture};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
@@ -25,4 +29,15 @@ pub enum CaptureError {
     Os(String),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    #[error("media: {0}")]
+    Media(#[from] lumen_media::EncoderError),
+    #[error("windows: {0}")]
+    Windows(#[from] windows::core::Error),
+    /// The WGC session started but the compositor delivered no frames within
+    /// the recording window. Observed only in agent-spawned shells so far
+    /// (2026-12-22, see docs/handoff/handoff-20261222-m31-slice3.md); the
+    /// delivery investigation is a bug-fix item, and callers should treat it
+    /// as an environment condition for testing.
+    #[error("no frames captured: {0}")]
+    NoFrames(String),
 }

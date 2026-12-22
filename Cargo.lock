@@ -2122,6 +2122,7 @@ name = "lumen-capture"
 version = "0.1.0"
 dependencies = [
  "lumen-ir",
+ "lumen-media",
  "serde",
  "serde_json",
  "tempfile",
