@@ -24,6 +24,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 lumen-asr = { workspace = true }
 lumen-ir = { workspace = true }
+lumen-export = { workspace = true }
 lumen-media = { workspace = true }
 lumen-render = { workspace = true }
 serde = { workspace = true }

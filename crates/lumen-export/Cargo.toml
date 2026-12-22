@@ -1,0 +1,16 @@
+[package]
+name = "lumen-export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "IR-driven headless render and export for huanyu-lumen: single-frame RGBA composition and the 3-thread GPU NV12 hardware encode pipeline, shared by the App shell and the `lumen` CLI (预览 ≡ 导出)."
+
+[dependencies]
+lumen-ir = { workspace = true }
+lumen-media = { workspace = true }
+lumen-render = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }

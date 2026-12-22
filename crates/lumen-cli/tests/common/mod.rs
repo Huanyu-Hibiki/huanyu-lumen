@@ -1,6 +1,10 @@
 //! Shared fixture for the black-box CLI tests: builds a minimal but fully
 //! verified `.lumenproj` (tiny fake media bytes — `open_and_verify` only
-//! hashes, never decodes) so each test owns an isolated, cheap package.
+//! hashes, never decodes) so each test binary owns an isolated, cheap package.
+//! Each test binary compiles this module separately, so not every helper is
+//! referenced from every binary.
+
+#![allow(dead_code)]
 
 use std::collections::BTreeMap;
 use std::path::Path;

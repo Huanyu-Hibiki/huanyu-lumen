@@ -6,6 +6,8 @@
 //! `{"ok":true,"data":…}` or `{"ok":false,"error":{"code","message",…}}`.
 //! The `code` field is the stable machine contract; `message` is prose.
 
+mod render;
+
 use std::path::{Path, PathBuf};
 
 use lumen_ir::{
@@ -13,7 +15,6 @@ use lumen_ir::{
     ProjectStore, StoreError, Transaction,
 };
 use serde_json::{Value, json};
-
 /// Structured CLI failure: `code` is the stable machine contract, `message` is
 /// human-readable, extra fields carry the latest state for stale guards (I4).
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -33,6 +34,8 @@ const USAGE: &str = "usage: lumen <command>\n\
      lumen context <proj> [--out <file>]\n\
      lumen plan validate <proj> <plan.json>\n\
      lumen plan submit <proj> <plan.json>\n\
+     lumen frame <proj> --output-ms <ms> --out <png>\n\
+     lumen export <proj> --out <file.mp4> [--bitrate-bps <bps>]\n\
      \n\
      Undo is an App-session capability: accepted proposals land as one undo\n\
      step in the App that accepted them (decision T7); the CLI never edits\n\
@@ -139,6 +142,8 @@ pub fn run(args: &[String]) -> CliResult {
             "status" => cmd_status(),
             "context" => cmd_context(rest),
             "plan" => cmd_plan(rest),
+            "frame" => render::cmd_frame(rest),
+            "export" => render::cmd_export(rest),
             _ => Err(err("USAGE", USAGE)),
         },
     }
@@ -152,8 +157,8 @@ fn cmd_status() -> CliResult {
             "plan_validate": true,
             "plan_submit": true,
             "undo": false,
-            "frame": false,
-            "export": false,
+            "frame": true,
+            "export": true,
             "subtitles": false,
         },
     }))
