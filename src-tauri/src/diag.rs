@@ -10,6 +10,8 @@
 //! *live* window path: swapchain throughput on the real WebView2 parent and
 //! the CSS→physical placement chain end to end.
 
+use std::sync::Mutex;
+
 /// Per-axis delta between expected and actual child rect, physical px.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AlignDelta {
@@ -82,6 +84,70 @@ const SWEEP: [(&str, (i32, i32)); 4] = [
 const BLOCK_MS: u64 = 1500;
 const BOOT_WAIT_MS: u64 = 2500;
 const FPS_GATE: f64 = 55.0;
+
+/// Playback exit-gate diagnostics (M1-2: 30 s continuous playback, A/V
+/// clock error < 16 ms, fps >= 55). Enabled with `LUMEN_DIAG_PLAYBACK=1`;
+/// the clock runs muted for unattended runs (the WASAPI clock still
+/// advances in real time).
+pub struct PlaybackDiag {
+    pub started: std::time::Instant,
+    pub duration: std::time::Duration,
+    /// (audio position us, presented frame pts us, present-to-present ms).
+    pub samples: Mutex<Vec<(i64, i64, f64)>>,
+    pub reported: std::sync::atomic::AtomicBool,
+}
+
+static PLAYBACK_DIAG: std::sync::OnceLock<PlaybackDiag> = std::sync::OnceLock::new();
+
+/// Initialises the playback diagnostics from the environment; `None` when
+/// `LUMEN_DIAG_PLAYBACK != 1`.
+pub fn init_playback_diag() -> Option<&'static PlaybackDiag> {
+    if std::env::var("LUMEN_DIAG_PLAYBACK").ok().as_deref() != Some("1") {
+        return None;
+    }
+    let secs: u64 = std::env::var("LUMEN_DIAG_PLAYBACK_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(30);
+    PLAYBACK_DIAG
+        .set(PlaybackDiag {
+            started: std::time::Instant::now(),
+            duration: std::time::Duration::from_secs(secs),
+            samples: Mutex::new(Vec::new()),
+            reported: std::sync::atomic::AtomicBool::new(false),
+        })
+        .ok();
+    PLAYBACK_DIAG.get()
+}
+
+pub fn playback_diag() -> Option<&'static PlaybackDiag> {
+    PLAYBACK_DIAG.get()
+}
+
+/// A/V error statistics: `|frame pts - audio position|` per presented frame.
+/// Gate: p95 within the 16 ms A/V tolerance (plan M1-2); the max and the
+/// over-tolerance count are reported for review.
+pub fn av_error_block(errors_us: &[i64]) -> serde_json::Value {
+    let mut sorted = errors_us.iter().map(|e| e.abs()).collect::<Vec<i64>>();
+    sorted.sort();
+    let n = sorted.len();
+    let pct = |p: f64| -> i64 {
+        if n == 0 {
+            0
+        } else {
+            sorted[(((n - 1) as f64 * p).round() as usize).min(n - 1)]
+        }
+    };
+    let over_16 = sorted.iter().filter(|e| **e > 16_000).count();
+    serde_json::json!({
+        "samples": n,
+        "abs_p50_us": pct(0.50),
+        "abs_p95_us": pct(0.95),
+        "abs_max_us": sorted.last().copied().unwrap_or(0),
+        "over_16ms_count": over_16,
+        "gate_p95_pass_16ms": n > 0 && pct(0.95) < 16_000,
+    })
+}
 
 /// Runs the unattended protocol and exits the app when done.
 #[cfg(windows)]
@@ -226,5 +292,28 @@ mod golden {
         assert_eq!(block["surface_px"][0], 1856);
         let slow = fps_block(&[35.0; 10], 1.0, (100, 100));
         assert_eq!(slow["over_33ms"], 10);
+    }
+
+    /// Hand-computed A/V error table: absolute values, nearest-rank p50/p95,
+    /// over-tolerance count against the 16 ms A/V gate.
+    #[test]
+    fn av_error_block_counts_and_gates() {
+        let errors = [2_000_i64, -4_000, 8_000, 15_000, 17_000, 30_000];
+        let block = av_error_block(&errors);
+        assert_eq!(block["samples"], 6);
+        // sorted |.|: 2,4,8,15,17,30 → p50 rank round(2.5)=3 → 15 000;
+        // p95 rank round(4.75)=5 → 30 000.
+        assert_eq!(block["abs_p50_us"], 15_000);
+        assert_eq!(block["abs_p95_us"], 30_000);
+        assert_eq!(block["abs_max_us"], 30_000);
+        assert_eq!(block["over_16ms_count"], 2);
+        assert_eq!(block["gate_p95_pass_16ms"], false);
+
+        let clean = av_error_block(&[3_000_i64; 20]);
+        assert_eq!(clean["gate_p95_pass_16ms"], true);
+
+        let empty = av_error_block(&[]);
+        assert_eq!(empty["samples"], 0);
+        assert_eq!(empty["gate_p95_pass_16ms"], false);
     }
 }
