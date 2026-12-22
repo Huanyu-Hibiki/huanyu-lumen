@@ -163,3 +163,122 @@ fn cache_counts_hits_and_misses_and_reuses_exact_frames() {
     let stats = engine.stats();
     assert_eq!((stats.hits, stats.misses), (1, 2), "LRU accounting");
 }
+
+struct MockDecoder {
+    info: lumen_media::DecoderInfo,
+    pts: i64,
+    seeks: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    fail_seek: bool,
+}
+
+impl lumen_media::FrameDecoder for MockDecoder {
+    fn info(&self) -> &lumen_media::DecoderInfo {
+        &self.info
+    }
+
+    fn seek_and_read(
+        &mut self,
+        t_us: i64,
+    ) -> Result<lumen_media::DecodedFrame, lumen_media::DecoderError> {
+        self.seeks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.fail_seek {
+            return Err(lumen_media::DecoderError::Unsupported(
+                "mock seek failure".into(),
+            ));
+        }
+        self.pts = t_us;
+        Ok(lumen_media::DecodedFrame {
+            width: 4,
+            height: 4,
+            y: vec![0; 16],
+            y_stride: 4,
+            uv: vec![128; 8],
+            uv_stride: 4,
+            pts_us: t_us,
+        })
+    }
+
+    fn read_sequential(
+        &mut self,
+    ) -> Result<Option<lumen_media::DecodedFrame>, lumen_media::DecoderError> {
+        self.pts += 16_666;
+        Ok(Some(lumen_media::DecodedFrame {
+            width: 4,
+            height: 4,
+            y: vec![0; 16],
+            y_stride: 4,
+            uv: vec![128; 8],
+            uv_stride: 4,
+            pts_us: self.pts,
+        }))
+    }
+}
+
+#[test]
+fn lru_deduplicates_repeated_pts_and_failing_handle_errors_cleanly() {
+    let seeks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut engine = PlaybackEngine::new(Box::new(MockDecoder {
+        info: lumen_media::DecoderInfo {
+            width: 4,
+            height: 4,
+            duration_us: 30_000_000,
+        },
+        pts: 0,
+        seeks: seeks.clone(),
+        fail_seek: false,
+    }));
+    // Repeated identical pts (> CACHE_FRAMES times) must never evict key 0.
+    for _ in 0..12 {
+        let f = engine.present_at(0).expect("present 0");
+        assert_eq!(f.pts_us, 0);
+    }
+    let hit = engine.seek_and_render(0).expect("key 0 still cached");
+    assert!(matches!(hit, SeekOutcome::Exact(_)));
+    assert_eq!(engine.stats().hits, 1);
+
+    // Failing decoder surfaces Err through FrameHandle instead of hanging.
+    let mut bad_engine = PlaybackEngine::new(Box::new(MockDecoder {
+        info: lumen_media::DecoderInfo {
+            width: 4,
+            height: 4,
+            duration_us: 10_000_000,
+        },
+        pts: 0,
+        seeks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        fail_seek: true,
+    }));
+    assert!(bad_engine.seek_and_render(0).is_err());
+}
+
+#[test]
+fn playback_mode_reseeks_on_large_forward_and_short_backward_jumps() {
+    let seeks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut engine = PlaybackEngine::new(Box::new(MockDecoder {
+        info: lumen_media::DecoderInfo {
+            width: 4,
+            height: 4,
+            duration_us: 60_000_000,
+        },
+        pts: 0,
+        seeks: seeks.clone(),
+        fail_seek: false,
+    }));
+    let clock = Arc::new(AtomicI64::new(1_000_000));
+    let _q = engine.start_playback(clock.clone()).expect("start");
+    let wait_for = |want_min: i64| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while seeks.load(std::sync::atomic::Ordering::Relaxed) < want_min as usize {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for seek {want_min}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    wait_for(1); // initial seek to 1s
+    clock.store(10_000_000, std::sync::atomic::Ordering::Relaxed);
+    wait_for(2); // large forward jump (>1 GOP) must re-seek
+    clock.store(9_800_000, std::sync::atomic::Ordering::Relaxed);
+    wait_for(3); // short 200ms backward jump must re-seek
+}

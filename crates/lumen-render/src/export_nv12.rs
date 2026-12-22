@@ -210,7 +210,6 @@ impl<M> OffscreenNv12Pipeline<M> {
             None
         };
         let slot = self.next_slot;
-        self.next_slot = (self.next_slot + 1) % RING_DEPTH;
 
         let mut encoder =
             composer
@@ -247,6 +246,7 @@ impl<M> OffscreenNv12Pipeline<M> {
             self.nv12_bytes as u64,
         );
         let submission = composer.queue().submit(Some(encoder.finish()));
+        self.next_slot = (slot + 1) % RING_DEPTH;
 
         let (tx, rx) = channel();
         self.staging[slot]

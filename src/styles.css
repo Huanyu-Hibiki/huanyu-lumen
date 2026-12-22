@@ -203,6 +203,8 @@ body,
 }
 
 .timeline {
+  display: flex;
+  flex-direction: column;
   position: relative;
   overflow: hidden;
   background: #0d1220;
@@ -212,12 +214,14 @@ body,
 .timeline-toolbar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 4px 12px;
   background: #101827;
+  flex-shrink: 0;
 }
 
-.timeline-toolbar button {
+.timeline-toolbar button,
+.timeline-toolbar select {
   padding: 2px 10px;
   font-size: 12px;
   color: #e6edf7;
@@ -227,11 +231,21 @@ body,
   cursor: pointer;
 }
 
-.timeline-toolbar button:disabled {
+.timeline-toolbar button:disabled,
+.timeline-toolbar select:disabled {
   opacity: 0.4;
   cursor: default;
 }
 
-.timeline canvas {
+.timeline-scroll {
+  flex: 1;
+  overflow: auto;
+  position: relative;
+}
+
+.timeline-canvas {
   display: block;
+  position: sticky;
+  top: 0;
+  left: 0;
 }

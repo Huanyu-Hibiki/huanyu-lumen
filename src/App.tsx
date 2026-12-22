@@ -17,6 +17,19 @@ interface ExportSrtResp {
   bytes: number;
 }
 
+interface IrTrackJson {
+  kind: string;
+  segments: { payload?: { type?: string; layout?: string } }[];
+}
+
+interface StateSnapshot {
+  ir?: { tracks?: IrTrackJson[] };
+}
+
+function basename(path: string): string {
+  return path.split(/[\\/]/).pop() ?? path;
+}
+
 export function App() {
   const [lang] = useState<Lang>(detectLang());
   const [rev, setRev] = useState(0);
@@ -31,6 +44,17 @@ export function App() {
     return () => cancelAnimationFrame(id);
   }, []);
 
+  // Keep camera layout selector derived from the live IR (survives Undo/Redo).
+  useEffect(() => {
+    invoke<StateSnapshot>("timeline_state")
+      .then((s) => {
+        const cam = s?.ir?.tracks?.find((tr) => tr.kind === "camera");
+        const layout = cam?.segments?.[0]?.payload?.layout;
+        if (layout) setCameraLayout(layout);
+      })
+      .catch(() => {});
+  }, [rev]);
+
   const onLayoutChange = async (layout: string) => {
     setCameraLayout(layout);
     await invoke("timeline_set_camera_layout", { layout }).catch(() => {});
@@ -42,9 +66,7 @@ export function App() {
     setExportStatus(t(lang, "exportingStatus"));
     try {
       const r = await invoke<ExportMp4Resp>("export_current_project");
-      setExportStatus(
-        `${t(lang, "exportDoneStatus")}: ${r.frames}f / ${r.wall_secs.toFixed(2)}s / SSIM ${r.ssim_frame0.toFixed(4)}`,
-      );
+      setExportStatus(`${t(lang, "exportDoneStatus")}: ${basename(r.out_path)}`);
     } catch (e) {
       setExportStatus(`${t(lang, "exportFailedStatus")}: ${String(e)}`);
     } finally {
@@ -57,7 +79,7 @@ export function App() {
     setExportStatus(t(lang, "exportingStatus"));
     try {
       const r = await invoke<ExportSrtResp>("export_current_srt");
-      setExportStatus(`${t(lang, "exportDoneStatus")}: SRT ${r.bytes} B`);
+      setExportStatus(`${t(lang, "exportDoneStatus")}: ${basename(r.out_path)}`);
     } catch (e) {
       setExportStatus(`${t(lang, "exportFailedStatus")}: ${String(e)}`);
     } finally {
@@ -69,7 +91,6 @@ export function App() {
     <div className="shell">
       <header className="topbar">
         <span className="title">{t(lang, "appTitle")}</span>
-        <span className="status">{t(lang, "channelStatus")}</span>
         <div className="topbar-controls">
           <label className="topbar-label">
             <span>{t(lang, "cameraLayoutLabel")}</span>
@@ -93,8 +114,12 @@ export function App() {
         </div>
       </header>
       <PreviewSlot onZoomAdded={() => setRev((r) => r + 1)} />
-      <Timeline lang={lang} refreshKey={rev} />
-      <TranscriptPanel lang={lang} onChanged={() => setRev((r) => r + 1)} />
+      <Timeline lang={lang} refreshKey={rev} onChanged={() => setRev((r) => r + 1)} />
+      <TranscriptPanel
+        lang={lang}
+        refreshKey={rev}
+        onChanged={() => setRev((r) => r + 1)}
+      />
       <footer className="hintbar">
         <span className="hint">{t(lang, "canvasMarqueeHint")}</span>
       </footer>

@@ -100,22 +100,38 @@ fn move_segment_reorders_and_reprojects() {
 #[test]
 fn move_segment_rejects_out_of_range_index() {
     let mut session = session_with_two_main_segments();
-    let result = session.commit(Transaction {
+    // Exact boundary `to_index == len` (2) and far-out (7) must both fail without panicking.
+    for bad_idx in [2_usize, 7_usize] {
+        let result = session.commit(Transaction {
+            policy: ApplyPolicy::Proposal,
+            expected_project: None,
+            expected_context: None,
+            summary: "move out of range".into(),
+            commands: vec![Command::MoveSegment {
+                segment_id: "s1_r".into(),
+                to_index: bad_idx,
+            }],
+        });
+        assert!(
+            matches!(result, Err(lumen_ir::IrError::InvalidMoveIndex { to_index, .. }) if to_index == bad_idx),
+            "to_index {bad_idx} must fail with InvalidMoveIndex"
+        );
+    }
+    // Single-segment camera track: `to_index == 1` must fail cleanly, never panic!
+    let single_err = session.commit(Transaction {
         policy: ApplyPolicy::Proposal,
         expected_project: None,
         expected_context: None,
-        summary: "move out of range".into(),
+        summary: "move single camera out of range".into(),
         commands: vec![Command::MoveSegment {
-            segment_id: "s1_r".into(),
-            to_index: 7,
+            segment_id: "c1".into(),
+            to_index: 1,
         }],
     });
-    // Staging applies the commands onto a scratch clone, so the range check
-    // surfaces at commit time.
-    assert!(
-        result.is_err(),
-        "to_index beyond the track length must fail"
-    );
+    assert!(matches!(
+        single_err,
+        Err(lumen_ir::IrError::InvalidMoveIndex { to_index: 1, .. })
+    ));
 }
 
 #[test]
@@ -135,7 +151,7 @@ fn set_speed_reprojects_timeline_length() {
 #[test]
 fn set_speed_rejects_non_positive_and_non_finite() {
     let mut session = session_with_two_main_segments();
-    for bad in [0.0_f64, -1.0, f64::NAN, f64::INFINITY] {
+    for bad in [0.0_f64, -1.0, 1e-12, 100.0, f64::NAN, f64::INFINITY] {
         let result = session.commit(Transaction {
             policy: ApplyPolicy::Proposal,
             expected_project: None,

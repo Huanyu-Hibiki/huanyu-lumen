@@ -43,8 +43,10 @@ export function PreviewSlot({ onZoomAdded }: { onZoomAdded?: () => void }) {
           stageWidth: stage.clientWidth,
           stageHeight: stage.clientHeight,
         });
-        slot.style.width = `${Math.max(1, Math.floor(w))}px`;
-        slot.style.height = `${Math.max(1, Math.floor(h))}px`;
+        const nextW = `${Math.max(1, Math.floor(w))}px`;
+        const nextH = `${Math.max(1, Math.floor(h))}px`;
+        if (slot.style.width !== nextW) slot.style.width = nextW;
+        if (slot.style.height !== nextH) slot.style.height = nextH;
       } catch {
         slot.style.width = "640px";
         slot.style.height = "360px";
@@ -56,7 +58,6 @@ export function PreviewSlot({ onZoomAdded }: { onZoomAdded?: () => void }) {
       void fit();
     });
     ro.observe(stage);
-    ro.observe(slot);
     window.addEventListener("resize", sync);
     void fit();
     return () => {

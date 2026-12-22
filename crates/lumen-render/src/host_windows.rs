@@ -14,11 +14,12 @@ use raw_window_handle::{
 use windows::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
+use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GWLP_HINSTANCE, GetClientRect, GetWindowLongPtrW, HWND_BOTTOM,
-    RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WINDOW_EX_STYLE,
-    WM_ERASEBKGND, WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_HINSTANCE, GetClientRect,
+    GetWindowLongPtrW, HWND_BOTTOM, RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetWindowPos, WINDOW_EX_STYLE, WM_ERASEBKGND, WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_VISIBLE,
 };
 use windows::core::w;
 
@@ -64,9 +65,15 @@ unsafe extern "system" fn child_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        // Keep the child's own background paint out of the way of the GPU.
-        WM_ERASEBKGND => LRESULT(0),
-        WM_PAINT => LRESULT(0), // the swapchain owns every pixel
+        // Tell Windows we handled background erasure (nonzero) to avoid flicker.
+        WM_ERASEBKGND => LRESULT(1),
+        // Validate the update rect so Windows does not spin re-dispatching WM_PAINT.
+        WM_PAINT => {
+            unsafe {
+                let _ = ValidateRect(Some(hwnd), None);
+            }
+            LRESULT(0)
+        }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }
@@ -171,23 +178,32 @@ impl WinPreviewSurfaceHost {
     /// caller's job via [`SurfaceHost::resize`].
     pub fn new(parent_hwnd: isize) -> Result<Self, RenderError> {
         let child = create_child(HWND(parent_hwnd as *mut _), 320, 180)?;
+        let cleanup_child = |h: HWND| unsafe {
+            let _ = DestroyWindow(h);
+        };
         let instance = wgpu::Instance::default();
-        let surface = instance
-            .create_surface(Box::new(HwndTarget {
-                hwnd: child.0 as isize,
-            }))
-            .map_err(|e| RenderError::Gpu(e.to_string()))?;
-        let adapter = pollster::block_on(wgpu::Instance::request_adapter(
+        let surface = match instance.create_surface(Box::new(HwndTarget {
+            hwnd: child.0 as isize,
+        })) {
+            Ok(s) => s,
+            Err(e) => {
+                cleanup_child(child);
+                return Err(RenderError::Gpu(e.to_string()));
+            }
+        };
+        let Some(adapter) = pollster::block_on(wgpu::Instance::request_adapter(
             &instance,
             &wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
             },
-        ))
-        .ok_or(RenderError::NoGpuAdapter)?;
+        )) else {
+            cleanup_child(child);
+            return Err(RenderError::NoGpuAdapter);
+        };
         let caps = surface.get_capabilities(&adapter);
-        let format = caps
+        let format = match caps
             .formats
             .iter()
             .copied()
@@ -197,7 +213,16 @@ impl WinPreviewSurfaceHost {
                     wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb
                 )
             })
-            .unwrap_or(caps.formats[0]);
+            .or_else(|| caps.formats.first().copied())
+        {
+            Some(f) => f,
+            None => {
+                cleanup_child(child);
+                return Err(RenderError::Gpu(
+                    "surface reported no supported formats".into(),
+                ));
+            }
+        };
         Ok(Self {
             hwnd: child.0 as isize,
             adapter,
@@ -238,7 +263,6 @@ impl SurfaceHost for WinPreviewSurfaceHost {
     }
 
     fn resize(&mut self, width: u32, height: u32) {
-        // Move + size within the parent, keeping the bottom sibling z-order.
         unsafe {
             let _ = SetWindowPos(
                 HWND(self.hwnd as *mut _),
@@ -247,7 +271,7 @@ impl SurfaceHost for WinPreviewSurfaceHost {
                 0,
                 width.max(1) as i32,
                 height.max(1) as i32,
-                SWP_NOACTIVATE,
+                SWP_NOMOVE | SWP_NOACTIVATE,
             );
         }
         self.configured = (0, 0); // surface reconfigures on the next frame
@@ -298,5 +322,13 @@ impl SurfaceHost for WinPreviewSurfaceHost {
         Err(RenderError::Unsupported(
             "live preview hosts do not expose readback; verify pixels offscreen".into(),
         ))
+    }
+}
+
+impl Drop for WinPreviewSurfaceHost {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(HWND(self.hwnd as *mut _));
+        }
     }
 }

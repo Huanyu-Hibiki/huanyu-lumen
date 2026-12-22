@@ -117,7 +117,7 @@ fn expect(actual: [u8; 4], want: [u8; 3], what: &str) {
     assert_eq!(actual[3], 255, "{what}: alpha must be opaque");
 }
 
-const GRAY: [u8; 3] = [129, 128, 129];
+const GRAY: [u8; 3] = [130, 130, 130];
 const RIPPLE_HALF: [u8; 3] = [205, 205, 205];
 const WHITE: [u8; 3] = [255, 255, 255];
 const BLACK: [u8; 3] = [0, 0, 0];

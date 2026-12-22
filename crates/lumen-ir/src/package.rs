@@ -248,10 +248,10 @@ fn verify_paths_and_bounds(ir: &ProjectIr, manifest: &Manifest) -> Result<(), Pa
                 source,
                 speed,
             } => {
-                if !speed.is_finite() || *speed <= 0.0 {
+                if !crate::command::is_valid_speed(*speed) {
                     return Err(PackageError::TimestampOutOfBounds {
                         segment_id: segment.id.clone(),
-                        reason: "speed must be a positive finite number",
+                        reason: "speed must be a finite number in 0.1..=16.0",
                     });
                 }
                 (material_id, *source)
@@ -266,6 +266,21 @@ fn verify_paths_and_bounds(ir: &ProjectIr, manifest: &Manifest) -> Result<(), Pa
                     segment_id: segment.id.clone(),
                 })?;
         check_range(material, source, &segment.id)?;
+        if let crate::payload::Payload::Subtitle { words, .. } = &segment.payload {
+            for word in words {
+                check_range(material, word.source, &segment.id)?;
+            }
+        }
+    }
+    for marker in &ir.markers {
+        let material = ir
+            .materials
+            .get(&marker.anchor.material_id)
+            .ok_or_else(|| PackageError::UnknownMaterial {
+                material_id: marker.anchor.material_id.clone(),
+                segment_id: marker.id.clone(),
+            })?;
+        check_range(material, marker.anchor.source, &marker.id)?;
     }
     Ok(())
 }

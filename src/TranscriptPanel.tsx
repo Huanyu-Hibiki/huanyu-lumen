@@ -7,33 +7,45 @@ interface SubtitleCue {
   text: string;
 }
 
-interface SubtitleTrackJson {
+interface IrTrackJson {
   kind: string;
   segments: { id: string; payload?: { type?: string; text?: string } }[];
 }
 
-interface IrJson {
-  tracks: SubtitleTrackJson[];
+interface TimelineStateSnapshot {
+  ir?: {
+    tracks?: IrTrackJson[];
+  };
 }
 
 /**
- * Transcript panel (M1-3 slice 5): the subtitle cues of the open project
- * with inline text editing (IR `SetSubtitleText`). Self-fetches the IR
- * snapshot; `onChanged` lets the parent refresh other views after an edit.
- * DOM layer per the A/B ruling — text belongs in DOM.
+ * Transcript panel: reads subtitle cues from `state.ir.tracks` (the full
+ * Project IR payload), enforces CAS via `expectedText`, and refreshes on
+ * both local save and parent `refreshKey` changes (e.g. Undo/Redo).
  */
-export function TranscriptPanel({ lang, onChanged }: { lang: Lang; onChanged: () => void }) {
+export function TranscriptPanel({
+  lang,
+  refreshKey = 0,
+  onChanged,
+}: {
+  lang: Lang;
+  refreshKey?: number;
+  onChanged: () => void;
+}) {
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [cues, setCues] = useState<SubtitleCue[]>([]);
 
   const refresh = useCallback(async () => {
-    const s = await invoke<IrJson>("timeline_state").catch(() => null);
-    const tracks = s?.tracks;
+    const s = await invoke<TimelineStateSnapshot>("timeline_state").catch(() => null);
+    const tracks = s?.ir?.tracks;
     if (!Array.isArray(tracks)) return;
-    const sub = tracks.find((track: SubtitleTrackJson) => track.kind === "subtitle");
-    if (!sub) return;
+    const sub = tracks.find((track) => track.kind === "subtitle");
+    if (!sub) {
+      setCues([]);
+      return;
+    }
     setCues(
       sub.segments
         .map((seg) => ({ id: seg.id, text: seg.payload?.text ?? "" }))
@@ -43,20 +55,21 @@ export function TranscriptPanel({ lang, onChanged }: { lang: Lang; onChanged: ()
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, refreshKey]);
 
   const save = useCallback(
-    async (cueId: string, newText: string) => {
+    async (cueId: string, expectedText: string, newText: string) => {
       setSaving(true);
       await invoke("timeline_set_subtitle_text", {
         cueId,
-        expectedText: null,
+        expectedText,
         newText,
       }).catch(() => {});
+      await refresh();
       setSaving(false);
       onChanged();
     },
-    [onChanged],
+    [onChanged, refresh],
   );
 
   return (
@@ -71,7 +84,7 @@ export function TranscriptPanel({ lang, onChanged }: { lang: Lang; onChanged: ()
               <button
                 disabled={saving}
                 onClick={async () => {
-                  await save(cue.id, draft);
+                  await save(cue.id, cue.text, draft);
                   setEditing(null);
                 }}
               >

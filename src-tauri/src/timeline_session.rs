@@ -1,17 +1,11 @@
 //! Timeline session service (M1-3 slice 3): owns the `EditorSession` for
 //! the shell's timeline UI. Tauri commands call into it; the gesture→
 //! command translation and the magnet math stay in [`crate::timeline`].
-//!
-//! Contract (tested against the real sample package fixture): open →
-//! split → delete → speed → undo/redo, with the state snapshot the
-//! frontend renders from. The edit semantics themselves are pinned in
-//! `crates/lumen-ir/tests/commands_timeline.rs`; this layer only owns
-//! packaging (open), staging+accept, and the state projection.
 
 use std::path::Path;
 
 use lumen_ir::{
-    ApplyPolicy, Command, DirProjectStore, EditorSession, ProjectStore, TimeUs, Transaction,
+    ApplyPolicy, Command, DirProjectStore, EditorSession, ProjectPackage, TimeUs, Transaction,
     project_source_to_timeline, timeline_duration,
 };
 use serde::Serialize;
@@ -27,9 +21,6 @@ pub enum TimelineSessionError {
     Rejected(String),
 }
 
-/// One segment as the timeline renders it: projected timeline position and
-/// width in µs (single truth = the IR projection functions). Absent cues
-/// (anchor cut out of the timeline) carry `None` and are skipped by the view.
 #[derive(Debug, Serialize)]
 pub struct SegmentView {
     pub id: String,
@@ -46,10 +37,6 @@ pub struct TrackView {
     pub segments: Vec<SegmentView>,
 }
 
-/// Snapshot the frontend timeline renders from. `ir` is the serde view of
-/// the ProjectIr (tracks/segments/anchors verbatim); `tracks` is the
-/// projected view (Rust projection functions — the frontend copies no math);
-/// the summary fields are what the UI chrome needs.
 #[derive(Debug, Serialize)]
 pub struct TimelineState {
     pub ir: serde_json::Value,
@@ -63,7 +50,6 @@ pub struct TimelineSession {
     session: EditorSession,
 }
 
-/// Read-only access for view-layer helpers (project math single truth).
 impl TimelineSession {
     pub(crate) fn session_ir(&self) -> &lumen_ir::ProjectIr {
         self.session.ir()
@@ -75,26 +61,19 @@ impl TimelineSession {
 
     /// Projects a material source instant onto the timeline (test seam).
     pub fn project_source_to_timeline(&self, material_id: &str, source_us: i64) -> Option<i64> {
-        lumen_ir::project_source_to_timeline(
-            self.session.ir(),
-            material_id,
-            lumen_ir::TimeUs(source_us),
-        )
-        .map(|t| t.0)
+        project_source_to_timeline(self.session.ir(), material_id, TimeUs(source_us)).map(|t| t.0)
     }
-}
 
-impl TimelineSession {
-    /// Opens the `.lumenproj` directory at `root` (manifest + project.json
-    /// verified by the M0-3 package seam).
+    /// Opens and verifies the `.lumenproj` directory at `root` through the
+    /// M0-3 [`ProjectPackage::open_and_verify`] gate and seeds `context_fingerprint`.
     pub fn open_package(root: &Path) -> Result<Self, TimelineSessionError> {
         let store = DirProjectStore::open(root);
-        let stored = store
-            .load()
+        let pkg = ProjectPackage::open_and_verify(&store)
             .map_err(|e| TimelineSessionError::Package(e.to_string()))?;
-        Ok(Self {
-            session: EditorSession::new(stored.ir),
-        })
+        let ctx_fp = pkg.project.context_fingerprint();
+        let mut session = EditorSession::new(pkg.project.ir);
+        session.set_context_fingerprint(Some(ctx_fp));
+        Ok(Self { session })
     }
 
     /// Current state snapshot for the frontend.
@@ -104,34 +83,48 @@ impl TimelineSession {
         let tracks: Vec<TrackView> = ir
             .tracks
             .iter()
-            .map(|track| TrackView {
-                id: track.id.clone(),
-                kind: serde_json::to_value(track.kind)
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .unwrap_or_default(),
-                segments: track
+            .map(|track| {
+                let mut cursor_us = 0_i64;
+                let segments = track
                     .segments
                     .iter()
                     .map(|seg| {
-                        let (material_id, source, speed) = match &seg.anchor {
-                            lumen_ir::SegmentAnchor::Media {
-                                material_id,
-                                source,
-                                speed,
-                            } => (material_id.clone(), *source, *speed),
-                            lumen_ir::SegmentAnchor::Derived { anchor } => {
-                                (anchor.material_id.clone(), anchor.source, 1.0_f64)
+                        let (x, w, speed) = match &seg.anchor {
+                            // Media tracks are tightly laid out in order — never
+                            // re-derive via closed-interval source lookup (which
+                            // collides at shared cut boundaries after reorder).
+                            lumen_ir::SegmentAnchor::Media { source, speed, .. } => {
+                                let dur = if speed.is_finite() && *speed > 0.0 {
+                                    (((source[1].0.saturating_sub(source[0].0).max(0)) as f64)
+                                        / speed)
+                                        .round()
+                                        .clamp(0.0, i64::MAX as f64)
+                                        as i64
+                                } else {
+                                    0
+                                };
+                                let x0 = cursor_us;
+                                cursor_us = cursor_us.saturating_add(dur);
+                                (x0, dur, *speed)
                             }
-                        };
-                        // Projection single truth: the IR functions place
-                        // both media and derived segments on the timeline.
-                        let (x, w) = match (
-                            project_source_to_timeline(ir, &material_id, source[0]),
-                            project_source_to_timeline(ir, &material_id, source[1]),
-                        ) {
-                            (Some(x0), Some(x1)) => (x0.0, (x1.0 - x0.0).abs()),
-                            _ => (0, 0), // absent from the timeline
+                            lumen_ir::SegmentAnchor::Derived { anchor } => {
+                                let (x0, w0) = match (
+                                    project_source_to_timeline(
+                                        ir,
+                                        &anchor.material_id,
+                                        anchor.source[0],
+                                    ),
+                                    project_source_to_timeline(
+                                        ir,
+                                        &anchor.material_id,
+                                        anchor.source[1],
+                                    ),
+                                ) {
+                                    (Some(a), Some(b)) if b.0 > a.0 => (a.0, b.0 - a.0),
+                                    _ => (0, 0),
+                                };
+                                (x0, w0, 1.0_f64)
+                            }
                         };
                         let kind = match &seg.payload {
                             lumen_ir::Payload::Zoom { .. } => "zoom",
@@ -147,7 +140,15 @@ impl TimelineSession {
                             speed,
                         }
                     })
-                    .collect(),
+                    .collect();
+                TrackView {
+                    id: track.id.clone(),
+                    kind: serde_json::to_value(track.kind)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                        .unwrap_or_default(),
+                    segments,
+                }
             })
             .collect();
         TimelineState {
@@ -175,7 +176,6 @@ impl TimelineSession {
         Ok(())
     }
 
-    /// Splits the main-video segment containing `t_us`.
     pub fn split(&mut self, t_us: i64) -> Result<TimelineState, TimelineSessionError> {
         self.commit(Command::SplitMainAt {
             timeline_us: TimeUs(t_us),
@@ -183,7 +183,6 @@ impl TimelineSession {
         Ok(self.state())
     }
 
-    /// Deletes a segment (ripple per the IR semantics).
     pub fn delete(&mut self, segment_id: &str) -> Result<TimelineState, TimelineSessionError> {
         self.commit(Command::DeleteSegment {
             segment_id: segment_id.into(),
@@ -191,7 +190,6 @@ impl TimelineSession {
         Ok(self.state())
     }
 
-    /// Reorders a segment within its track (timeline drag).
     pub fn move_segment(
         &mut self,
         segment_id: &str,
@@ -204,7 +202,6 @@ impl TimelineSession {
         Ok(self.state())
     }
 
-    /// Sets a segment's constant speed.
     pub fn set_speed(
         &mut self,
         segment_id: &str,
@@ -217,10 +214,8 @@ impl TimelineSession {
         Ok(self.state())
     }
 
-    /// Timeline drag drop handler (M1-3 slice 5): derives the insertion
-    /// index from the drop pixel position with 8 px magnet snapping —
-    /// px→time→snap→index all in Rust (single truth; the frontend sends
-    /// only the drop pixel + viewport). Reorders within the main track.
+    /// Drag-reorder handler for `MainVideo` segments only: validates membership,
+    /// applies 8 px magnet snapping in Rust, and skips no-op moves.
     pub fn move_at_px(
         &mut self,
         segment_id: &str,
@@ -237,8 +232,16 @@ impl TimelineSession {
         let main = ir.track(lumen_ir::TrackKind::MainVideo).ok_or_else(|| {
             TimelineSessionError::Rejected(format!("unknown segment {segment_id}"))
         })?;
+        let current_pos = main
+            .segments
+            .iter()
+            .position(|s| s.id == segment_id)
+            .ok_or_else(|| {
+                TimelineSessionError::Rejected(format!(
+                    "only main_video segments can be reordered ({segment_id})"
+                ))
+            })?;
 
-        // Other segments' projected boundaries (start and end), for magnet.
         let mut boundaries: Vec<i64> = Vec::new();
         let mut cursor = 0_i64;
         for seg in &main.segments {
@@ -254,11 +257,9 @@ impl TimelineSession {
             cursor += w;
         }
 
-        // px → time → 8 px magnet (Rust single truth).
         let t_drop = view.time_at_px(drop_px);
         let snapped = view.snap_us(t_drop, &boundaries);
 
-        // Insertion index: other segments fully at-or-before the snapped time.
         let mut index = 0_usize;
         let mut cursor = 0_i64;
         for seg in &main.segments {
@@ -274,10 +275,12 @@ impl TimelineSession {
             }
             cursor += w;
         }
+        if index == current_pos {
+            return Ok(self.state());
+        }
         self.move_segment(segment_id, index)
     }
 
-    /// Inserts a `user_manual`-locked zoom cue from a normalized marquee rect.
     pub fn add_manual_zoom(
         &mut self,
         source_start_us: i64,
@@ -314,8 +317,6 @@ impl TimelineSession {
         Ok(self.state())
     }
 
-    /// Switches the layout of the first camera segment (`pip_auto_avoid`,
-    /// `pip_fixed`, `fullscreen`, or `hidden`).
     pub fn set_camera_layout(
         &mut self,
         layout: &str,
@@ -333,7 +334,6 @@ impl TimelineSession {
         Ok(self.state())
     }
 
-    /// Edits a subtitle cue's text (CAS-guarded, immediate-safe in the IR).
     pub fn set_subtitle_text(
         &mut self,
         cue_id: &str,

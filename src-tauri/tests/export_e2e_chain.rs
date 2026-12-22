@@ -124,3 +124,21 @@ fn full_operation_chain_preview_equals_export_ssim_ge_0_995() {
         "cues past 2 s must be omitted from SRT:\n{srt}"
     );
 }
+
+#[test]
+fn empty_main_track_export_errors_without_leaving_corrupt_mp4() {
+    let root = Path::new(sample_root());
+    let mut session = TimelineSession::open_package(root).expect("open sample");
+    session.delete("s1").expect("delete sole main segment");
+    let ir = session.ir_snapshot();
+    let out_mp4 = std::env::temp_dir().join("lumen-export-empty-track.mp4");
+    let _ = std::fs::remove_file(&out_mp4);
+    assert!(
+        export_project(root, &ir, &out_mp4, 24_000_000).is_err(),
+        "exporting empty main_video track must return Err"
+    );
+    assert!(
+        !out_mp4.exists(),
+        "failed empty export must not leave a corrupt MP4 on disk"
+    );
+}

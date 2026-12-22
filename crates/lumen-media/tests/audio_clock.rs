@@ -14,11 +14,11 @@
 #![cfg(windows)]
 
 use lumen_media::audio::AudioClock;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[test]
 fn audio_clock_advances_monotonically_at_realtime_rate() {
-    let samples = Arc::new(Mutex::new(vec![0.0_f32; 48_000 * 3])); // 3 s silence
+    let samples: Arc<[f32]> = Arc::from(vec![0.0_f32; 48_000 * 3]); // 3 s silence
     let clock = AudioClock::start(samples, 48_000, true).expect("default output device");
 
     std::thread::sleep(std::time::Duration::from_millis(200));

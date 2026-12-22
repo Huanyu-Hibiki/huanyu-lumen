@@ -73,14 +73,23 @@ impl FrameComposer {
         video: &Nv12Frame,
         webcam: &WebcamOverlay,
     ) -> Result<(), RenderError> {
-        // The camera-avoidance focus is the visible source region (IR truth;
-        // scale ≥ 1 keeps it inside [0,1]², guard roundoff for s→∞ safety).
+        // Unzoomed full-frame view is not a localized obstruction, so keep the
+        // preferred corner instead of colliding with the subtitle band every frame.
         let s = zoom.scale.max(1e-6);
-        let focus = NormRect {
-            x: zoom.center_x - 0.5 / s,
-            y: zoom.center_y - 0.5 / s,
-            w: 1.0 / s,
-            h: 1.0 / s,
+        let focus = if zoom.scale <= 1.0 + 1e-4 {
+            NormRect {
+                x: 0.0,
+                y: 0.0,
+                w: 0.0,
+                h: 0.0,
+            }
+        } else {
+            NormRect {
+                x: zoom.center_x - 0.5 / s,
+                y: zoom.center_y - 0.5 / s,
+                w: 1.0 / s,
+                h: 1.0 / s,
+            }
         };
         let corner = solve_webcam_corner(focus, &webcam.layout, webcam.preferred, webcam.dwell_us);
         let rect = webcam.layout.corner_rect(corner);

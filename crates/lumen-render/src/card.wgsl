@@ -54,12 +54,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     );
 
     // NV12: luma + interleaved chroma (hardware bilinear also upsamples UV).
-    let y = textureSampleLevel(y_tex, lin_smp, uv_src, 0.0).r;
+    let y_raw = textureSampleLevel(y_tex, lin_smp, uv_src, 0.0).r;
     let cbr = textureSampleLevel(uv_tex, lin_smp, uv_src, 0.0).rg;
-    let cb = cbr.x - 0.5;
-    let cr = cbr.y - 0.5;
 
-    // BT.709 full-range YCbCr -> R'G'B' (still gamma-encoded signal values).
+    // BT.709 limited-range YCbCr (Y 16..235, Cb/Cr 16..240) -> R'G'B',
+    // matching `lumen-media::color` and `nv12_pack.wgsl` (no double crush).
+    let y = (y_raw - 16.0 / 255.0) * (255.0 / 219.0);
+    let cb = (cbr.x - 128.0 / 255.0) * (255.0 / 224.0);
+    let cr = (cbr.y - 128.0 / 255.0) * (255.0 / 224.0);
     var rgb = vec3<f32>(
         y + 1.5748 * cr,
         y - 0.1873 * cb - 0.4681 * cr,

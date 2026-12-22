@@ -56,9 +56,21 @@
 
 - 结论：应用自身冷启动稳定 **~722–819 ms**（热缓存进程外部端到端 **~917–918 ms**，均低于 2s 门限一半）；Run 1 外部多出的 2042.7 ms 发生在 `PROCESS_START -> report_ready` 之外，如实披露并待 M4 签名安装包复测。
 
+## M1 双轴 `code-review` 闭环后复测（`e424335` 之后）
+
+- **导出门禁复测**（修复 BT.709 limited-range 解码、`MFShutdown` 销毁顺序、精确 PTS、管线去重与失败清理后）：
+  - `wall_secs`: **8.65 s**（`< 10.0 s` PASS） · `frames`: **1800** · `content_seconds`: **30**（精确整除修复原 `29` 截断） · `export_fps`: **207.99 fps**
+  - `ssim_frame0`: **0.9998**（`0.999778 ≥ 0.995` PASS） · `backend`: `"mf-hw-requested (async=true, d3d11=true)"`
+  - 分阶段活跃耗时：`setup=0.44s · decode=6.07s · gpu=2.37s · encode=5.95s · finalize=0.31s · ssim=0.27s`
+- **桌面冷启动 `< 2s` 复测**（移除 `proto_mode` 阻塞 IPC 并开启 `ProjectPackage::open_and_verify` 全量 SHA-256 校验后）：
+  - Run 1：`internal=835.8 ms` · `external=1024.6 ms` **PASS**
+  - Run 2：`internal=717.8 ms` · `external=906.3 ms` **PASS**
+  - Run 3：`internal=724.8 ms` · `external=899.9 ms` **PASS**
+- **已闭环双轴审查核心缺陷**：`MoveSegment` 越界 panic 与 `Timeline` 非主轨误拖拽、`TranscriptPanel` 读取 `s.ir.tracks` + 恢复 CAS、`TimelineSession::state` 媒体段紧排投影、`timeline_add_manual_zoom` 源时间投影、`card.wgsl` BT.709 limited-range 往返不压缩、`WinMfDecoder`/`WinMfEncoder` RAII `MfSession` 末字段释放顺序、`host_windows` `WM_PAINT` `ValidateRect` 与 `Drop`、`PlaybackEngine` `pending` 内存泄漏/channel 阻塞/LRU 去重/前后向跳转 re-seek、`AudioClock` 无锁回调+暂停/Seek、`open_package` 全量包校验、`color.rs` 非 ASCII hex 安全、`Timeline` 视口裁剪滚动 Canvas、`ProtoAB`/`DragBench` 移出产品包、`export_service`/`export_project` 管线去重、`GLOSSARY` 禁用词 `"clip"` 清理。
+
 ## 仍待后续切片项
 
-- **FFmpeg LGPL 动态库**（GIF 调色板导出 / 双音轨混音）尚未引入，依赖面扩展仍需所有者批准。
+- **FFmpeg LGPL 动态库**（GIF 调色板导出 / 双音轨混音）已由所有者批准顺延至 M2 之后或 M4。
 - **签名安装包冷启动复测**：M4 阶段对签名后的 NSIS/DMG 包重测外部冷启动时间。
-- **M1 双轴 `code-review`**：M1 全程已完成，准备进入独立双轴审查（已记录已知问题：`src/TranscriptPanel.tsx` 当前读取 `s.tracks` 而非 `s.ir.tracks`，导致内联字幕面板无法读取 `payload.text`，留待审查/修复切片处理）。
-- `decode_active_secs`（5.33 s）与 `encode_active_secs`（5.98 s）为当前余量约束，D3D11 Device Manager 零拷贝保留至 M4 阶段。
+- **后续架构增强（不阻塞 M2-1）**：`media/camera.mp4` 真实纹理 + `telemetry/input.jsonl` 合成光标接入实时播放/导出、`DirProjectStore::save` 自动持久化写盘、右侧面板属性精调页签与 P1 缩略图/波形 DAG、跨 `m_mic` 字幕随主轨剪辑联动策略统一、人工中文 IME/焦点 runbook。
+- `decode_active_secs`（6.07 s）与 `encode_active_secs`（5.95 s）为当前余量约束，D3D11 Device Manager 零拷贝保留至 M4 阶段。

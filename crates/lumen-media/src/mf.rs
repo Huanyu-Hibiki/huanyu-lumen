@@ -1,9 +1,8 @@
 //! Windows Media Foundation H.264 encoder (`HardwareCodec` seam, decision T1 / T5).
 //!
-//! Uses `IMFSinkWriter` with the MF H.264 encoder (hardware MFT when the GPU driver
-//! provides one, otherwise the Microsoft software H.264 MFT — both are OS-native and
-//! licence-clean). GOP is pinned to one second (`gop_frames = fps`) so recordings stay
-//! seekable to within a second (decision T11).
+//! Uses `IMFSinkWriter` with the MF H.264 encoder (hardware MFT when enabled and
+//! available, otherwise the Microsoft software H.264 MFT). GOP is pinned to one
+//! second (`gop_frames = fps`) so recordings stay seekable within a second (T11).
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
@@ -26,11 +25,8 @@ fn mf_err(context: &'static str) -> impl Fn(windows::core::Error) -> EncoderErro
     move |e| EncoderError::MediaFoundation(format!("{context}: {e}"))
 }
 
-/// Initialises COM (multi-threaded apartment) per thread. S_FALSE ("already
-/// initialised") is fine; RPC_E_CHANGED_MODE (thread initialised with a
-/// different apartment — Tauri's main thread runs STA) fails cleanly, and
-/// callers must therefore open Media Foundation resources on their own
-/// (MTA) threads, never on the Tauri main thread.
+/// Initialises COM (multi-threaded apartment) per thread. Tauri's main thread
+/// runs STA, so callers must open Media Foundation resources on MTA threads.
 pub(crate) fn ensure_com() -> Result<(), String> {
     thread_local! {
         static COM_INITED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -53,6 +49,25 @@ fn packed_pair(a: u32, b: u32) -> u64 {
     (u64::from(a) << 32) | u64::from(b)
 }
 
+/// RAII guard pairing `MFStartup` with `MFShutdown`. Must always be declared
+/// as the **last** struct field so COM objects drop strictly before shutdown.
+pub(crate) struct MfSession(());
+
+impl MfSession {
+    pub(crate) fn start() -> Result<Self, String> {
+        unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| format!("MFStartup: {e}"))? };
+        Ok(Self(()))
+    }
+}
+
+impl Drop for MfSession {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = MFShutdown();
+        }
+    }
+}
+
 /// H.264 encoder writing an MP4 file through Media Foundation.
 pub struct WinMfEncoder {
     writer: Option<IMFSinkWriter>,
@@ -62,33 +77,25 @@ pub struct WinMfEncoder {
     last_pts_us: Option<i64>,
     is_hardware: bool,
     backend_label: String,
-}
-
-/// RAII guard balancing `MFStartup` with `MFShutdown` on early error returns.
-struct MfSession(bool);
-impl MfSession {
-    fn start() -> Result<Self, EncoderError> {
-        unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(mf_err("MFStartup"))? };
-        Ok(Self(true))
-    }
-    fn disarm(&mut self) {
-        self.0 = false;
-    }
-}
-impl Drop for MfSession {
-    fn drop(&mut self) {
-        if self.0 {
-            unsafe {
-                let _ = MFShutdown();
-            }
-        }
-    }
+    /// Must remain the last field so `writer` drops strictly before `MFShutdown`.
+    _mf_session: MfSession,
 }
 
 impl WinMfEncoder {
     /// Creates the container at `path` and configures the H.264 stream,
     /// preferring hardware MFTs and falling back to the software MFT on error.
     pub fn create(path: &Path, config: EncoderConfig) -> Result<Self, EncoderError> {
+        if config.fps == 0
+            || config.width == 0
+            || config.height == 0
+            || config.width % 2 != 0
+            || config.height % 2 != 0
+        {
+            return Err(EncoderError::MediaFoundation(format!(
+                "invalid encoder config: {}x{}@{}fps (must be non-zero even dims and fps > 0)",
+                config.width, config.height, config.fps
+            )));
+        }
         match Self::create_inner(path, config, true) {
             Ok(enc) => Ok(enc),
             Err(hw_err) => {
@@ -116,7 +123,7 @@ impl WinMfEncoder {
         ensure_com().map_err(EncoderError::MediaFoundation)?;
         let path_wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         unsafe {
-            let mut session = MfSession::start()?;
+            let mf_session = MfSession::start().map_err(EncoderError::MediaFoundation)?;
             let attrs = if enable_hardware {
                 let mut a: Option<IMFAttributes> = None;
                 MFCreateAttributes(&mut a, 1).map_err(mf_err("MFCreateAttributes"))?;
@@ -193,7 +200,6 @@ impl WinMfEncoder {
             writer.BeginWriting().map_err(mf_err("BeginWriting"))?;
             let (is_hardware, backend_label) =
                 probe_encoder_backend(&writer, stream, enable_hardware);
-            session.disarm();
             Ok(WinMfEncoder {
                 writer: Some(writer),
                 stream,
@@ -202,6 +208,7 @@ impl WinMfEncoder {
                 last_pts_us: None,
                 is_hardware,
                 backend_label,
+                _mf_session: mf_session,
             })
         }
     }
@@ -260,8 +267,6 @@ fn probe_encoder_backend(
     )
 }
 
-/// Asks the encoder for a GOP of at most `gop_frames` (one second of frames).
-/// The VARIANT is filled by hand: windows-rs 0.62 ships no `From<u32>` for it.
 fn set_gop(writer: &IMFSinkWriter, stream: u32, gop_frames: u32) -> Result<(), EncoderError> {
     let mut raw: *mut core::ffi::c_void = std::ptr::null_mut();
     let mut inner = VARIANT_0_0 {
@@ -306,7 +311,6 @@ impl VideoEncoder for WinMfEncoder {
             sample
                 .SetSampleTime(pts_us * 10)
                 .map_err(mf_err("SetSampleTime"))?;
-            // Media Foundation counts time in 100ns units: one frame = 10_000_000 / fps.
             sample
                 .SetSampleDuration(10_000_000 / i64::from(self.config.fps))
                 .map_err(mf_err("SetSampleDuration"))?;
@@ -324,61 +328,39 @@ impl VideoEncoder for WinMfEncoder {
             .writer
             .take()
             .ok_or_else(|| EncoderError::MediaFoundation("encoder already finalized".into()))?;
-        unsafe {
-            writer.Finalize().map_err(mf_err("Finalize"))?;
-            MFShutdown().map_err(mf_err("MFShutdown"))?;
-        }
-        Ok(())
+        let res = unsafe { writer.Finalize().map_err(mf_err("Finalize")) };
+        // Drop COM writer strictly before `self` drops `_mf_session` (`MFShutdown`).
+        drop(writer);
+        res
     }
 }
 
-impl Drop for WinMfEncoder {
-    fn drop(&mut self) {
-        // Finalize was not called (for example, a frame failed): still release MF.
-        if self.writer.take().is_some() {
-            unsafe {
-                let _ = MFShutdown();
-            }
+fn parse_boxes(bytes: &[u8], start: usize, end: usize) -> Vec<([u8; 4], usize, u32)> {
+    let mut out = Vec::new();
+    let mut offset = start;
+    while offset + 8 <= end {
+        let size = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap_or([0; 4]));
+        let kind: [u8; 4] = bytes[offset + 4..offset + 8].try_into().unwrap_or([0; 4]);
+        if size < 8 || offset + size as usize > end {
+            break;
         }
+        out.push((kind, offset, size));
+        offset += size as usize;
     }
+    out
 }
 
 /// Parses the top-level ISO BMFF boxes of an MP4 file: `(type, offset, size)` in order.
 pub fn mp4_top_level_boxes(bytes: &[u8]) -> Vec<([u8; 4], usize, u32)> {
-    let mut boxes = Vec::new();
-    let mut offset = 0usize;
-    while offset + 8 <= bytes.len() {
-        let size = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap_or([0; 4]));
-        let kind: [u8; 4] = bytes[offset + 4..offset + 8].try_into().unwrap_or([0; 4]);
-        if size < 8 || offset + size as usize > bytes.len() {
-            break;
-        }
-        boxes.push((kind, offset, size));
-        offset += size as usize;
-    }
-    boxes
+    parse_boxes(bytes, 0, bytes.len())
 }
 
 /// Presentation duration declared by the `mvhd` box, in seconds (v0 and v1 boxes).
 pub fn mp4_duration_seconds(bytes: &[u8]) -> Option<f64> {
-    fn child_boxes(bytes: &[u8], start: usize, end: usize) -> Option<Vec<([u8; 4], usize, u32)>> {
-        let mut out = Vec::new();
-        let mut offset = start;
-        while offset + 8 <= end {
-            let size = u32::from_be_bytes(bytes[offset..offset + 4].try_into().ok()?);
-            let kind: [u8; 4] = bytes[offset + 4..offset + 8].try_into().ok()?;
-            if size < 8 || offset + size as usize > end {
-                break;
-            }
-            out.push((kind, offset, size));
-            offset += size as usize;
-        }
-        Some(out)
-    }
     let (_, moov, size) = mp4_top_level_boxes(bytes)
         .into_iter()
         .find(|(k, _, _)| k == b"moov")?;
-    let (_, mvhd, _) = child_boxes(bytes, moov + 8, moov + size as usize)?
+    let (_, mvhd, _) = parse_boxes(bytes, moov + 8, moov + size as usize)
         .into_iter()
         .find(|(k, _, _)| k == b"mvhd")?;
     let be = |range: std::ops::Range<usize>| -> Option<u64> {

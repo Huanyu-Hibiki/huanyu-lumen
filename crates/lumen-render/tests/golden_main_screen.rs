@@ -2,12 +2,8 @@
 //! `SurfaceHost` seam, slice 2.
 //!
 //! Independent truth source:
-//! 1. NV12 inputs are CPU-built constants; BT.709 full-range YCbCr→R'G'B'
-//!    matrix (1.5748 / 1.8556 / −0.1873 / −0.4681) applied by hand in an f64
-//!    reference (`uv run python`), sRGB→linear→sRGB continuous (no 8-bit
-//!    detour), NOT by calling any crate code. Card probes carry ±1 LSB
-//!    (shader f32). Note the reference keeps the same chroma offset chain as
-//!    the shader (`code/255 − 0.5`), e.g. "neutral" 128 = +0.00196.
+//! 1. NV12 inputs are CPU-built constants; BT.709 limited-range YCbCr→R'G'B'
+//!    (Y 16..235, Cb/Cr 16..240) applied by hand in an f64 reference.
 //! 2. Background probes reuse the pass-1 gradient truth (`golden_background.rs`).
 //! 3. Card geometry: padding 0.06 → card bbox px [115.2, 64.8]…[1804.8, 1015.2];
 //!    corner radius 16 px → corner-circle centre (131.2, 80.8). Probes at
@@ -120,9 +116,9 @@ fn main_screen_solid_colour_matches_bt709_golden() {
         assert_eq!(actual[3], 255, "{what}: alpha must be opaque");
     };
 
-    // Card interior: hand-computed BT.709 f64 table.
-    expect(px(960, 540), [204, 114, 40], "card centre");
-    expect(px(140, 90), [204, 114, 40], "card inside rounded arc");
+    // Card interior: hand-computed BT.709 limited-range f64 table.
+    expect(px(960, 540), [216, 115, 29], "card centre");
+    expect(px(140, 90), [216, 115, 29], "card inside rounded arc");
 
     // Outside the card the pass-1 background must survive compositing.
     expect(px(960, 20), [19, 27, 46], "background top strip");
@@ -174,7 +170,7 @@ fn zoom_scale_two_maps_card_to_source_quadrant() {
     .expect("compose zoom top-left quadrant");
     expect(
         &host.readback_rgba().expect("readback"),
-        [65, 64, 65],
+        [56, 56, 56],
         "zoom 0.25,0.25 → source left half",
     );
 
@@ -193,7 +189,7 @@ fn zoom_scale_two_maps_card_to_source_quadrant() {
     .expect("compose zoom bottom-right quadrant");
     expect(
         &host.readback_rgba().expect("readback"),
-        [193, 192, 193],
+        [205, 205, 205],
         "zoom 0.75,0.75 → source right half",
     );
 }

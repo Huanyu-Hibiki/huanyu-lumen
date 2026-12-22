@@ -98,6 +98,8 @@ pub struct WinMfDecoder {
     info: DecoderInfo,
     /// Luma row stride (NV12 chroma stride equals it).
     y_stride: u32,
+    /// Must remain the last field so `reader` drops strictly before `MFShutdown`.
+    _mf_session: crate::mf::MfSession,
 }
 
 #[cfg(windows)]
@@ -105,14 +107,14 @@ impl WinMfDecoder {
     pub fn open(path: &Path) -> Result<Self, DecoderError> {
         use std::os::windows::ffi::OsStrExt;
         use windows::Win32::Media::MediaFoundation::*;
+        use windows::Win32::System::Variant::VT_UI8;
         crate::mf::ensure_com().map_err(DecoderError::MediaFoundation)?;
+        let mf_session = crate::mf::MfSession::start().map_err(DecoderError::MediaFoundation)?;
         let path_wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         let err = |c: &'static str| {
             move |e: windows::core::Error| DecoderError::MediaFoundation(format!("{c}: {e}"))
         };
         let reader = unsafe {
-            MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(err("MFStartup"))?;
-
             // 硬解（plan M1-2: "NV12 硬解"）：启用硬件解码 MFT（GPU 解码、
             // 系统内存 NV12 输出）。实测 D3D manager 直连 GPU 表面路径在
             // 本机不确定（Lock 偶发 0xC0000005），此形态稳定且同样硬解。
@@ -165,14 +167,19 @@ impl WinMfDecoder {
                 .GetUINT32(&MF_MT_DEFAULT_STRIDE)
                 .map_err(err("default stride"))?
                 .max(width);
-            let duration = reader
+            let dur_var = reader
                 .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
-                .map_err(err("duration"))?
-                .Anonymous
-                .Anonymous
-                .Anonymous
-                .uhVal
-                .min(i64::MAX as u64) as i64;
+                .map_err(err("duration"))?;
+            let duration = if dur_var.Anonymous.Anonymous.vt == VT_UI8 {
+                dur_var
+                    .Anonymous
+                    .Anonymous
+                    .Anonymous
+                    .uhVal
+                    .min(i64::MAX as u64) as i64
+            } else {
+                0
+            };
             Ok(WinMfDecoder {
                 reader,
                 info: DecoderInfo {
@@ -181,6 +188,7 @@ impl WinMfDecoder {
                     duration_us: duration / 10,
                 },
                 y_stride,
+                _mf_session: mf_session,
             })
         }
     }
@@ -224,17 +232,21 @@ impl WinMfDecoder {
             contiguous
                 .Lock(&mut data, None, Some(&mut len))
                 .map_err(err("buffer lock"))?;
-            let bytes = std::slice::from_raw_parts(data, len as usize);
-
             let (width, height) = (self.info.width, self.info.height);
             let y_stride = self.y_stride;
             let y_len = (y_stride as usize) * (height as usize);
             let uv_stride = y_stride;
             let uv_len = (uv_stride as usize) * ((height as usize) / 2);
-            let y = bytes.get(..y_len).map_or_else(Vec::new, <[u8]>::to_vec);
-            let uv = bytes
-                .get(y_len..y_len + uv_len)
-                .map_or_else(Vec::new, <[u8]>::to_vec);
+            if data.is_null() || (len as usize) < y_len + uv_len {
+                let _ = contiguous.Unlock();
+                return Err(DecoderError::MediaFoundation(format!(
+                    "truncated NV12 sample buffer: len={len}, need={}",
+                    y_len + uv_len
+                )));
+            }
+            let bytes = std::slice::from_raw_parts(data, len as usize);
+            let y = bytes[..y_len].to_vec();
+            let uv = bytes[y_len..y_len + uv_len].to_vec();
             contiguous.Unlock().map_err(err("buffer unlock"))?;
 
             Ok(Some(DecodedFrame {
@@ -321,13 +333,3 @@ impl FrameDecoder for WinMfDecoder {
 /// thread is supported and is the documented SourceReader threading model.
 #[cfg(windows)]
 unsafe impl Send for WinMfDecoder {}
-
-#[cfg(windows)]
-impl Drop for WinMfDecoder {
-    fn drop(&mut self) {
-        // The reader COM reference releases with `self.reader`; balance MFStartup.
-        unsafe {
-            let _ = windows::Win32::Media::MediaFoundation::MFShutdown();
-        }
-    }
-}

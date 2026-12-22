@@ -9,7 +9,7 @@ pub(crate) fn parse_stop_linear(hex: &str) -> Result<[f32; 4], RenderError> {
     let digits = hex
         .strip_prefix('#')
         .ok_or_else(|| RenderError::InvalidBackground(format!("stop {hex:?} must be #rrggbb")))?;
-    if digits.len() != 6 {
+    if digits.len() != 6 || !digits.is_ascii() {
         return Err(RenderError::InvalidBackground(format!(
             "stop {hex:?} must be #rrggbb"
         )));
@@ -28,5 +28,19 @@ pub(crate) fn srgb_to_linear(c: f32) -> f32 {
         c / 12.92
     } else {
         ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_ascii_stop_returns_error_instead_of_panicking() {
+        assert!(matches!(
+            parse_stop_linear("#中文"),
+            Err(RenderError::InvalidBackground(_))
+        ));
+        assert!(parse_stop_linear("#131b2e").is_ok());
     }
 }

@@ -181,9 +181,9 @@ fn move_segment(ir: &mut ProjectIr, segment_id: &str, to_index: usize) -> Result
         let Some(pos) = track.segments.iter().position(|s| s.id == segment_id) else {
             continue;
         };
-        // After removal the valid insertion range is 0..=len; beyond that is
-        // a caller bug and must fail, not clamp.
-        if to_index > track.segments.len() {
+        // After removal the valid insertion range is 0..=len - 1; beyond that is
+        // a caller bug and must fail, not clamp or panic.
+        if to_index >= track.segments.len() {
             return Err(IrError::InvalidMoveIndex {
                 segment_id: segment_id.into(),
                 to_index,
@@ -198,11 +198,15 @@ fn move_segment(ir: &mut ProjectIr, segment_id: &str, to_index: usize) -> Result
     })
 }
 
+pub(crate) fn is_valid_speed(speed: f64) -> bool {
+    speed.is_finite() && (0.1..=16.0).contains(&speed)
+}
+
 /// Constant speed (plan M1-3): re-projects the segment timeline length as
 /// `(end - start) / speed`. Media segments only — derived tracks are
 /// source-anchored and follow automatically.
 fn set_speed(ir: &mut ProjectIr, segment_id: &str, speed: f64) -> Result<(), IrError> {
-    if !speed.is_finite() || speed <= 0.0 {
+    if !is_valid_speed(speed) {
         return Err(IrError::InvalidSpeed {
             segment_id: segment_id.into(),
             speed,

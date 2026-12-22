@@ -204,3 +204,39 @@ fn rejects_invalid_dimensions() {
         );
     }
 }
+
+#[test]
+fn limited_range_black_and_white_survive_compose_nv12_roundtrip() {
+    let canvas = sample_canvas(W, H);
+    let mut composer = FrameComposer::new_headless().expect("headless GPU");
+    let mut pipeline = OffscreenNv12Pipeline::<u32>::new(&composer, W, H).expect("nv12 pipeline");
+    let center = ((H / 2) * W + (W / 2)) as usize;
+
+    for (want_y, label) in [(16_u8, "black"), (235_u8, "white")] {
+        let (y, uv) = make_nv12(W, H, want_y, 128, 128);
+        let input = FrameInput {
+            canvas: &canvas,
+            video: Some(Nv12Frame {
+                width: W,
+                height: H,
+                y: &y,
+                y_stride: W,
+                uv: &uv,
+                uv_stride: W,
+            }),
+            zoom: ZoomState::default(),
+            cursor: None,
+            webcam: None,
+        };
+        pipeline.submit(&mut composer, &input, 0).expect("submit");
+        let (_, bytes) = pipeline
+            .drain_next(&composer)
+            .expect("drain")
+            .expect("frame");
+        let got_y = bytes[center];
+        assert!(
+            (i32::from(got_y) - i32::from(want_y)).abs() <= 1,
+            "{label}: BT.709 limited luma {want_y} crushed to {got_y}"
+        );
+    }
+}

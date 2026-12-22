@@ -1,27 +1,19 @@
-//! Playback wiring (M1-2 slice 3): the render loop presents frames against
-//! the AudioClock through the shared composer, with diagnostics sampling.
-//! The playback session lives in `Arc<Mutex<…>>` so the timeline commands
-//! can read the clock position (timeline playhead) on other threads.
+//! Playback wiring (M1-2/M1-3/M1-4): render loop presents `Arc<DecodedFrame>`
+//! against the lock-free `AudioClock` through the shared composer, borrowing
+//! live IR state without per-frame full IR cloning.
 
 use lumen_ir::{Background, BackgroundKind, Canvas};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// One playback session: engine + master clock + duration. Owned by the
-/// shell (`Arc<Mutex<…>>`); the render thread presents, commands read.
 pub(crate) struct PlaybackSession {
     pub(crate) engine: lumen_media::PlaybackEngine,
-    /// Keeps the cpal stream alive; audio position reads go through
-    /// `pos_handle`. (Clippy would flag it unread — the lifetime IS the job.)
-    #[allow(dead_code)]
     pub(crate) clock: lumen_media::AudioClock,
     pub(crate) duration_us: i64,
     pub(crate) pos_handle: Arc<AtomicI64>,
 }
 
 impl PlaybackSession {
-    /// P0 prefetch pipeline (M1-3 slice 4): puts the engine worker into
-    /// decode-ahead mode against the audio clock.
     pub fn start_playback(&mut self) -> Result<(), String> {
         let handle = self.clock.position_handle();
         self.engine
@@ -30,33 +22,23 @@ impl PlaybackSession {
             .map_err(|e| e.to_string())
     }
 
-    /// Latest decoded frame at-or-before `audio_us` (never waits for decode;
-    /// `None` while the prefetch buffer is still filling).
-    pub fn frame_at_or_before(&mut self, audio_us: i64) -> Option<lumen_media::DecodedFrame> {
+    pub fn frame_at_or_before(&mut self, audio_us: i64) -> Option<Arc<lumen_media::DecodedFrame>> {
         self.engine.frame_at_or_before(audio_us)
     }
-}
 
-impl PlaybackSession {
-    /// Opens the sample video + audio as a playback session: the AudioClock
-    /// is the master (real sound when unmuted), video presents against it.
     pub fn open(
         video_path: &std::path::Path,
         audio_path: &std::path::Path,
         muted: bool,
     ) -> Result<Self, String> {
-        use std::sync::Mutex as StdMutex;
         let dec = lumen_media::open_decoder(video_path).map_err(|e| e.to_string())?;
         let duration_us = dec.info().duration_us;
         let engine = lumen_media::PlaybackEngine::new(dec);
         let wav_bytes = std::fs::read(audio_path).map_err(|e| e.to_string())?;
         let pcm = lumen_media::parse_pcm_mono(&wav_bytes).map_err(|e| e.to_string())?;
-        let clock = lumen_media::AudioClock::start(
-            Arc::new(StdMutex::new(pcm.samples)),
-            pcm.sample_rate,
-            muted,
-        )
-        .map_err(|e| e.to_string())?;
+        let samples: Arc<[f32]> = Arc::from(pcm.samples);
+        let clock = lumen_media::AudioClock::start(samples, pcm.sample_rate, muted)
+            .map_err(|e| e.to_string())?;
         let pos_handle = clock.position_handle();
         Ok(Self {
             engine,
@@ -69,10 +51,18 @@ impl PlaybackSession {
     pub fn position_us(&self) -> i64 {
         self.pos_handle.load(Ordering::Acquire)
     }
+
+    pub fn seek_to(&mut self, timeline_us: i64) {
+        self.clock.seek_to(timeline_us.clamp(0, self.duration_us));
+    }
+
+    pub fn toggle_pause(&self) -> bool {
+        let next = !self.clock.is_paused();
+        self.clock.set_paused(next);
+        next
+    }
 }
 
-/// Placeholder stage until playback opens: the standard sample-pack canvas
-/// literal (same gradient the golden tests pin).
 fn placeholder_canvas() -> Canvas {
     Canvas {
         width: 1920,
@@ -90,9 +80,6 @@ fn placeholder_canvas() -> Canvas {
     }
 }
 
-/// Renders the shared composer graph onto the preview child HWND until the
-/// process exits. One thread owns the host (spike-proven model); the
-/// playback session is shared with the timeline commands via `Arc<Mutex>`.
 #[cfg(windows)]
 pub(crate) fn render_loop(
     mut host: lumen_render::WinPreviewSurfaceHost,
@@ -103,9 +90,8 @@ pub(crate) fn render_loop(
 ) {
     use lumen_render::{FrameInput, SurfaceHost, ZoomState};
     use std::sync::atomic::Ordering as AtomicOrdering;
+    use tauri::Emitter as _;
 
-    // Open Media Foundation resources on THIS (MTA) thread: the Tauri main
-    // thread runs STA and cannot host them (RPC_E_CHANGED_MODE).
     let opened = PlaybackSession::open(
         &std::path::PathBuf::from(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -132,62 +118,91 @@ pub(crate) fn render_loop(
             return;
         }
     };
-    let canvas = placeholder_canvas();
-
-    let mut last_video: Option<lumen_media::DecodedFrame> = None;
+    let fallback_canvas = placeholder_canvas();
+    let mut last_video: Option<Arc<lumen_media::DecodedFrame>> = None;
     let mut last_present_at: Option<std::time::Instant> = None;
     let mut last_playhead_emit = std::time::Instant::now() - std::time::Duration::from_millis(200);
-    use tauri::Emitter as _;
 
-    // P0 prefetch pipeline (M1-3 slice 4): the engine worker self-drives
-    // decode-ahead against the audio clock; the render thread presents the
-    // latest ready frame at-or-before the clock and NEVER waits for decode.
-    if let Some(session) = playback.lock().expect("playback lock").as_mut() {
-        if let Err(e) = session.start_playback() {
-            eprintln!("[lumen] prefetch pipeline failed to start: {e}");
-        }
+    if let Some(session) = playback.lock().expect("playback lock").as_mut()
+        && let Err(e) = session.start_playback()
+    {
+        eprintln!("[lumen] prefetch pipeline failed to start: {e}");
     }
 
     loop {
-        // Audio-clock presentation (prefetch): pick the latest ready frame
-        // at-or-before the clock; stop rendering once the 30 s sample has
-        // fully played out (the window freezes; reopening replays).
+        let clock_pos = playback
+            .lock()
+            .expect("playback lock")
+            .as_ref()
+            .map_or(-1_i64, |s| s.position_us());
+
+        // Borrow `&ProjectIr` inside `try_lock` (never clone the whole IR at 60 Hz).
+        let (canvas, source_us, zoom, webcam) = if let Ok(guard) = timeline.try_lock() {
+            if let Some(session) = guard.as_ref() {
+                let ir = session.session_ir();
+                let screen_id = ir
+                    .materials
+                    .iter()
+                    .find(|(_, m)| m.kind == lumen_ir::MaterialKind::ScreenVideo)
+                    .map(|(id, _)| id.as_str())
+                    .unwrap_or("m_screen");
+                let tl_dur = lumen_ir::timeline_duration(ir).0.max(1);
+                let tl_us = clock_pos.max(0).min(tl_dur);
+                let src_us =
+                    lumen_ir::project_timeline_to_source(ir, screen_id, lumen_ir::TimeUs(tl_us))
+                        .map_or(tl_us, |t| t.0);
+                let z = lumen_ir::eval_zoom(ir, screen_id, lumen_ir::TimeUs(src_us));
+                let c = lumen_ir::eval_camera(ir, lumen_ir::TimeUs(tl_us)).map(|cam| {
+                    lumen_render::WebcamOverlay {
+                        preferred: cam.preferred,
+                        dwell_us: cam.dwell_us,
+                        layout: cam.layout,
+                    }
+                });
+                (
+                    ir.canvas.clone(),
+                    src_us,
+                    ZoomState {
+                        center_x: z.center_x,
+                        center_y: z.center_y,
+                        scale: z.scale,
+                    },
+                    c,
+                )
+            } else {
+                (
+                    fallback_canvas.clone(),
+                    clock_pos.max(0),
+                    ZoomState::default(),
+                    None,
+                )
+            }
+        } else {
+            (
+                fallback_canvas.clone(),
+                clock_pos.max(0),
+                ZoomState::default(),
+                None,
+            )
+        };
+
         let video = {
             let mut guard = playback.lock().expect("playback lock");
-            match guard.as_mut() {
-                None => None,
-                Some(session) => {
-                    let t = session.position_us().min(session.duration_us);
-                    session.frame_at_or_before(t)
-                }
-            }
+            guard
+                .as_mut()
+                .and_then(|session| session.frame_at_or_before(source_us.min(session.duration_us)))
         };
-        if let Some(frame) = &video {
-            last_video = Some(frame.clone());
+        if let Some(frame) = video.clone() {
+            last_video = Some(frame);
         }
 
-        // Playhead push (M1-3 slice 5): 10 Hz to the webview UI (vsync-rate
-        // pushes would re-enter the IPC path too hot).
         if last_playhead_emit.elapsed() >= std::time::Duration::from_millis(100) {
             last_playhead_emit = std::time::Instant::now();
-            let pos = playback
-                .lock()
-                .expect("playback lock")
-                .as_ref()
-                .map_or(-1_i64, |s| s.position_us());
-            let _ = handle.emit("playhead", pos);
+            let _ = handle.emit("playhead", clock_pos);
         }
 
-        // Playback exit-gate sampling (LUMEN_DIAG_PLAYBACK=1): A/V error =
-        // presented pts vs audio position now (decode latency included),
-        // plus present-to-present intervals.
         if let Some(pd) = crate::diag::playback_diag() {
             if pd.started.elapsed() < pd.duration {
-                let audio_now = playback
-                    .lock()
-                    .expect("playback lock")
-                    .as_ref()
-                    .map_or(-1, |s| s.position_us());
                 let frame_pts = video.as_ref().map(|f| f.pts_us).unwrap_or(-1);
                 let now = std::time::Instant::now();
                 let interval_ms = last_present_at
@@ -195,7 +210,7 @@ pub(crate) fn render_loop(
                     .unwrap_or(16.7);
                 last_present_at = Some(now);
                 pd.samples.lock().expect("playback samples lock").push((
-                    audio_now,
+                    clock_pos,
                     frame_pts,
                     interval_ms,
                 ));
@@ -236,53 +251,19 @@ pub(crate) fn render_loop(
                 return;
             }
         }
-        // Build this vsync's frame input (borrow the decoded planes) and pull
-        // live IR zoom/camera state without blocking the render thread.
-        let present_frame = video.as_ref().or(last_video.as_ref());
-        let (zoom, webcam) = match present_frame.and_then(|f| {
-            timeline
-                .try_lock()
-                .ok()
-                .and_then(|g| g.as_ref().map(|s| (f.pts_us, s.ir_snapshot())))
-        }) {
-            Some((pts_us, ir)) => {
-                let screen_id = ir
-                    .materials
-                    .iter()
-                    .find(|(_, m)| m.kind == lumen_ir::MaterialKind::ScreenVideo)
-                    .map(|(id, _)| id.as_str())
-                    .unwrap_or("m_screen");
-                let z = lumen_ir::eval_zoom(&ir, screen_id, lumen_ir::TimeUs(pts_us));
-                let c = lumen_ir::eval_camera(&ir, lumen_ir::TimeUs(pts_us)).map(|cam| {
-                    lumen_render::WebcamOverlay {
-                        preferred: cam.preferred,
-                        dwell_us: cam.dwell_us,
-                        layout: cam.layout,
-                    }
-                });
-                (
-                    ZoomState {
-                        center_x: z.center_x,
-                        center_y: z.center_y,
-                        scale: z.scale,
-                    },
-                    c,
-                )
-            }
-            None => (ZoomState::default(), None),
-        };
+
+        let present_frame = video.as_deref().or(last_video.as_deref());
         let rendered = if let Some(frame) = present_frame {
-            let nv12 = lumen_render::Nv12Frame {
-                width: frame.width,
-                height: frame.height,
-                y: &frame.y,
-                y_stride: frame.y_stride,
-                uv: &frame.uv,
-                uv_stride: frame.uv_stride,
-            };
             let input = FrameInput {
                 canvas: &canvas,
-                video: Some(nv12),
+                video: Some(lumen_render::Nv12Frame {
+                    width: frame.width,
+                    height: frame.height,
+                    y: &frame.y,
+                    y_stride: frame.y_stride,
+                    uv: &frame.uv,
+                    uv_stride: frame.uv_stride,
+                }),
                 zoom,
                 cursor: None,
                 webcam,
@@ -307,7 +288,6 @@ pub(crate) fn render_loop(
             let mut last = d.last_present.lock().expect("last_present lock");
             let now = std::time::Instant::now();
             match *last {
-                // First frame of a new sweep block absorbs the resize burst.
                 Some((prev_idx, prev)) if prev_idx == idx => {
                     d.intervals
                         .lock()
@@ -318,7 +298,6 @@ pub(crate) fn render_loop(
                 _ => *last = Some((idx, now)),
             }
         }
-        // AutoVsync paces `present`; this yield only bounds the error path.
-        std::thread::sleep(std::time::Duration::from_millis(4));
+        // AutoVsync paces `present()`; no unconditional sleep on the happy path.
     }
 }

@@ -161,3 +161,50 @@ fn bounds_are_inclusive_at_the_material_duration() {
     });
     assert!(ProjectPackage::open_and_verify(&store).is_ok());
 }
+
+#[test]
+fn markers_and_subtitle_words_are_validated_for_material_and_bounds() {
+    use lumen_ir::{AnchorKind, Marker, Payload, SourceAnchor};
+    let bad_marker_mat = with_ir(|ir| {
+        ir.markers.push(Marker {
+            id: "mk_bad".into(),
+            anchor: SourceAnchor {
+                kind: AnchorKind::Source,
+                material_id: "ghost".into(),
+                source: [TimeUs(0), TimeUs(1_000)],
+            },
+            label: "bad".into(),
+        });
+    });
+    assert!(matches!(
+        ProjectPackage::open_and_verify(&bad_marker_mat),
+        Err(PackageError::UnknownMaterial { material_id, segment_id }) if material_id == "ghost" && segment_id == "mk_bad"
+    ));
+
+    let bad_marker_bounds = with_ir(|ir| {
+        ir.markers.push(Marker {
+            id: "mk_oob".into(),
+            anchor: SourceAnchor {
+                kind: AnchorKind::Source,
+                material_id: "m_screen".into(),
+                source: [TimeUs(0), TimeUs(99_000_000)],
+            },
+            label: "oob".into(),
+        });
+    });
+    assert!(matches!(
+        ProjectPackage::open_and_verify(&bad_marker_bounds),
+        Err(PackageError::TimestampOutOfBounds { segment_id, .. }) if segment_id == "mk_oob"
+    ));
+
+    let bad_word_bounds = with_ir(|ir| {
+        let sub = ir.tracks.iter_mut().find(|t| t.id == "t_sub").unwrap();
+        if let Payload::Subtitle { words, .. } = &mut sub.segments[0].payload {
+            words[0].source = [TimeUs(0), TimeUs(99_000_000)];
+        }
+    });
+    assert!(matches!(
+        ProjectPackage::open_and_verify(&bad_word_bounds),
+        Err(PackageError::TimestampOutOfBounds { .. })
+    ));
+}

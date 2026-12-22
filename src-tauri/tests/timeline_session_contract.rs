@@ -122,6 +122,74 @@ fn move_at_px_derives_index_with_magnet() {
         .project_source_to_timeline("m_screen", 25_000_000)
         .expect("25s projects");
     assert_eq!(proj, 25_000_000, "magnet restore puts s1_r back after s1");
+
+    // Reorder [s1_r, s1]: SegmentView coordinates must be tight & non-overlapping
+    // (s1_r at 0..20s, s1 at 20..30s — catches the closed-interval doubled-width bug).
+    let reordered = session
+        .move_at_px("s1_r", 500.0, 100.0, 0)
+        .expect("reorder s1_r first");
+    let main = reordered
+        .tracks
+        .iter()
+        .find(|t| t.kind == "main_video")
+        .expect("main_video track view");
+    assert_eq!(main.segments.len(), 2);
+    assert_eq!(
+        (
+            main.segments[0].id.as_str(),
+            main.segments[0].timeline_x_us,
+            main.segments[0].timeline_w_us
+        ),
+        ("s1_r", 0, 20_000_000)
+    );
+    assert_eq!(
+        (
+            main.segments[1].id.as_str(),
+            main.segments[1].timeline_x_us,
+            main.segments[1].timeline_w_us
+        ),
+        ("s1", 20_000_000, 10_000_000)
+    );
+
+    // Same-position drop must NOT push a no-op entry onto the undo stack.
+    let before_undo = session.state().undo_depth;
+    session
+        .move_at_px("s1_r", 500.0, 100.0, 0)
+        .expect("no-op reorder");
+    assert_eq!(session.state().undo_depth, before_undo);
+
+    // Non-main track segment ("c1") must be rejected cleanly, never panic!
+    assert!(session.move_at_px("c1", 600.0, 100.0, 0).is_err());
+}
+
+#[test]
+fn open_package_rejects_tampered_manifest_hash() {
+    let tmp = std::env::temp_dir().join("lumen-tampered-pkg-test");
+    let _ = std::fs::remove_dir_all(&tmp);
+    fn copy_dir(src: &std::path::Path, dst: &std::path::Path) {
+        std::fs::create_dir_all(dst).expect("mkdir");
+        for entry in std::fs::read_dir(src).expect("readdir") {
+            let entry = entry.expect("entry");
+            let ty = entry.file_type().expect("type");
+            let to = dst.join(entry.file_name());
+            if ty.is_dir() {
+                copy_dir(&entry.path(), &to);
+            } else {
+                std::fs::copy(entry.path(), to).expect("copy");
+            }
+        }
+    }
+    copy_dir(std::path::Path::new(sample_root()), &tmp);
+    let manifest_path = tmp.join("manifest.json");
+    let tampered = std::fs::read_to_string(&manifest_path)
+        .expect("read manifest")
+        .replace("sha256:", "sha256:0000");
+    std::fs::write(&manifest_path, tampered).expect("write tampered manifest");
+    assert!(
+        TimelineSession::open_package(&tmp).is_err(),
+        "tampered manifest hash must be rejected by open_package"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// Subtitle text edit (IR SetSubtitleText, CAS guard).

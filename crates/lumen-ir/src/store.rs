@@ -199,16 +199,23 @@ impl ProjectStore for DirProjectStore {
                 source,
             })?;
         }
-        // Unique sibling temp file, then rename over the target: readers never observe
-        // a half-written file, and a crash leaves at most a stray `.tmp-*` sibling.
-        let tmp = target.with_extension(format!("tmp-{}", std::process::id()));
+        // Unique sibling temp file (full filename + pid + monotonic counter)
+        // prevents collisions across foo.json/foo.txt or concurrent saves.
+        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = target.with_file_name(format!("{name}.tmp-{}-{seq}", std::process::id()));
         std::fs::write(&tmp, bytes).map_err(|source| StoreError::Io {
             path: rel_path.into(),
             source,
         })?;
-        std::fs::rename(&tmp, &target).map_err(|source| StoreError::Io {
-            path: rel_path.into(),
-            source,
-        })
+        if let Err(source) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(StoreError::Io {
+                path: rel_path.into(),
+                source,
+            });
+        }
+        Ok(())
     }
 }

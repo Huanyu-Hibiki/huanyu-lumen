@@ -20,11 +20,21 @@ pub(super) struct VideoPlanes {
     binds: HashMap<wgpu::TextureFormat, wgpu::BindGroup>,
 }
 
-/// NV12 payload sanity: non-zero even dims, planes large enough for strides.
+/// NV12 payload sanity: non-zero even dims, valid strides, planes large enough.
 pub(super) fn validate_nv12(video: &Nv12Frame) -> Result<(), RenderError> {
-    if video.width == 0 || video.height == 0 || video.height % 2 != 0 {
+    if video.width == 0 || video.height == 0 || video.width % 2 != 0 || video.height % 2 != 0 {
         return Err(RenderError::InvalidVideo(
-            "NV12 luma dimensions must be non-zero and even".into(),
+            "NV12 dimensions must be non-zero and even".into(),
+        ));
+    }
+    if video.y_stride < video.width {
+        return Err(RenderError::InvalidVideo(
+            "luma stride smaller than frame width".into(),
+        ));
+    }
+    if video.uv_stride < video.width {
+        return Err(RenderError::InvalidVideo(
+            "chroma stride smaller than frame width".into(),
         ));
     }
     if video.y.len() < (video.y_stride * video.height) as usize {

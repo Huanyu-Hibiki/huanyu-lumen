@@ -1,6 +1,6 @@
-//! huanyu-lumen desktop shell (M1-2/M1-3/M1-4 wiring): product Tauri shell
-//! for the native preview channel (E5' locked (a1)), timeline session, live
-//! IR evaluation, and export commands.
+//! huanyu-lumen desktop shell: product Tauri shell for the native preview
+//! channel (E5' locked (a1)), timeline session, live IR evaluation, playback
+//! controls, and export commands.
 
 pub mod diag;
 pub mod export_diag;
@@ -156,6 +156,8 @@ fn timeline_set_subtitle_text(
     })
 }
 
+/// Projects the timeline playhead window into `Source Time` before persisting
+/// a `user_manual` zoom cue (never stores Timeline Time as a SourceAnchor).
 #[tauri::command]
 fn timeline_add_manual_zoom(
     state: tauri::State<'_, AppState>,
@@ -168,11 +170,40 @@ fn timeline_add_manual_zoom(
         .as_ref()
         .map_or(-1_i64, |s| s.position_us());
     timeline_edit(&state, |session| {
-        let dur = lumen_ir::timeline_duration(session.session_ir()).0.max(1);
-        let center = if playhead >= 0 { playhead } else { 3_000_000 };
-        let start = (center - 1_000_000).clamp(0, (dur - 2_000_000).max(0));
-        let end = (start + 2_000_000).min(dur);
-        session.add_manual_zoom(start, end, rect)
+        let ir = session.session_ir();
+        let screen_id = ir
+            .materials
+            .iter()
+            .find(|(_, m)| m.kind == lumen_ir::MaterialKind::ScreenVideo)
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| "m_screen".into());
+        let mat_dur = ir
+            .materials
+            .get(&screen_id)
+            .map_or(30_000_000, |m| m.duration_us.0);
+        let dur = lumen_ir::timeline_duration(ir).0.max(1);
+        let center = if playhead >= 0 {
+            playhead.min(dur)
+        } else {
+            (dur / 2).min(3_000_000)
+        };
+        let tl_start = (center - 1_000_000).clamp(0, (dur - 2_000_000).max(0));
+        let tl_end = (tl_start + 2_000_000).min(dur);
+        let src_start =
+            lumen_ir::project_timeline_to_source(ir, &screen_id, lumen_ir::TimeUs(tl_start))
+                .ok_or_else(|| {
+                    timeline_session::TimelineSessionError::Rejected(
+                        "playhead outside main_video timeline".into(),
+                    )
+                })?
+                .0;
+        let src_end =
+            lumen_ir::project_timeline_to_source(ir, &screen_id, lumen_ir::TimeUs(tl_end))
+                .map(|t| t.0)
+                .filter(|&end| end > src_start)
+                .unwrap_or_else(|| (src_start + 2_000_000).min(mat_dur));
+        let safe_end = src_end.max((src_start + 1).min(mat_dur));
+        session.add_manual_zoom(src_start, safe_end, rect)
     })
 }
 
@@ -245,6 +276,20 @@ fn playback_position_us(state: tauri::State<'_, AppState>) -> Result<i64, String
 }
 
 #[tauri::command]
+fn playback_seek(state: tauri::State<'_, AppState>, t_us: i64) -> Result<(), String> {
+    if let Some(session) = state.playback.lock().map_err(|e| e.to_string())?.as_mut() {
+        session.seek_to(t_us);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn playback_toggle_pause(state: tauri::State<'_, AppState>) -> Result<bool, String> {
+    let guard = state.playback.lock().map_err(|e| e.to_string())?;
+    Ok(guard.as_ref().is_some_and(|s| s.toggle_pause()))
+}
+
+#[tauri::command]
 fn timeline_undo(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
     timeline_edit(&state, |session| session.undo())
 }
@@ -252,48 +297,6 @@ fn timeline_undo(state: tauri::State<'_, AppState>) -> Result<serde_json::Value,
 #[tauri::command]
 fn timeline_redo(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
     timeline_edit(&state, |session| session.redo())
-}
-
-fn write_diag_and_maybe_exit(
-    filename: &str,
-    env_flag: &str,
-    report: serde_json::Value,
-    handle: tauri::AppHandle,
-) {
-    let out_dir = std::path::Path::new(".scratch/diag");
-    let _ = std::fs::create_dir_all(out_dir);
-    let path = out_dir.join(filename);
-    let written = std::fs::write(
-        &path,
-        serde_json::to_string_pretty(&report).unwrap_or_default(),
-    );
-    eprintln!("[lumen-diag] {filename}={:?} ({written:?})", path.display());
-    if std::env::var(env_flag).ok().as_deref() == Some("1") {
-        handle.exit(0);
-    }
-}
-
-#[tauri::command]
-fn report_proto_ab(report: serde_json::Value, handle: tauri::AppHandle) -> Result<(), String> {
-    write_diag_and_maybe_exit("proto-ab.json", "LUMEN_PROTO_AB", report, handle);
-    Ok(())
-}
-
-#[tauri::command]
-fn proto_mode() -> Result<String, String> {
-    if std::env::var("LUMEN_PROTO_AB").ok().as_deref() == Some("1") {
-        return Ok("ab".into());
-    }
-    if std::env::var("LUMEN_DIAG_DRAG").ok().as_deref() == Some("1") {
-        return Ok("drag".into());
-    }
-    Ok("".into())
-}
-
-#[tauri::command]
-fn report_drag_latency(report: serde_json::Value, handle: tauri::AppHandle) -> Result<(), String> {
-    write_diag_and_maybe_exit("drag-report.json", "LUMEN_DIAG_DRAG", report, handle);
-    Ok(())
 }
 
 #[cfg(windows)]
@@ -329,9 +332,6 @@ pub fn run() {
                 sync_preview_slot,
                 preview_slot_size,
                 report_ready,
-                report_proto_ab,
-                report_drag_latency,
-                proto_mode,
                 timeline_state,
                 timeline_split,
                 timeline_delete,
@@ -344,7 +344,9 @@ pub fn run() {
                 export_current_srt,
                 timeline_undo,
                 timeline_redo,
-                playback_position_us
+                playback_position_us,
+                playback_seek,
+                playback_toggle_pause
             ])
             .setup(move |app| {
                 use tauri::Manager;
