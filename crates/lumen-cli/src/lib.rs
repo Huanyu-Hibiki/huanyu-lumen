@@ -7,6 +7,7 @@
 //! The `code` field is the stable machine contract; `message` is prose.
 
 mod render;
+mod subtitles;
 
 use std::path::{Path, PathBuf};
 
@@ -34,6 +35,8 @@ const USAGE: &str = "usage: lumen <command>\n\
      lumen context <proj> [--out <file>]\n\
      lumen plan validate <proj> <plan.json>\n\
      lumen plan submit <proj> <plan.json>\n\
+     lumen subtitles get <proj> [--out <file>]\n\
+     lumen subtitles apply <proj> <edits.json>\n\
      lumen frame <proj> --output-ms <ms> --out <png>\n\
      lumen export <proj> --out <file.mp4> [--bitrate-bps <bps>]\n\
      \n\
@@ -144,9 +147,33 @@ pub fn run(args: &[String]) -> CliResult {
             "plan" => cmd_plan(rest),
             "frame" => render::cmd_frame(rest),
             "export" => render::cmd_export(rest),
+            "subtitles" => cmd_subtitles(rest),
             _ => Err(err("USAGE", USAGE)),
         },
     }
+}
+
+fn cmd_subtitles(rest: &[String]) -> CliResult {
+    match rest.split_first() {
+        Some((action, tail)) if action == "get" => subtitles::cmd_subtitles_get(tail),
+        Some((action, tail)) if action == "apply" => subtitles::cmd_subtitles_apply(tail),
+        _ => Err(err("USAGE", USAGE)),
+    }
+}
+
+/// The shared `Immediate` landing used by both `plan submit` and
+/// `subtitles apply`: dry-run first, land as one undo step, persist the IR.
+pub(crate) fn commit_immediate(
+    store: &mut DirProjectStore,
+    session: &mut EditorSession,
+    tx: Transaction,
+) -> Result<lumen_ir::CommitReceipt, CliError> {
+    if let Some(e) = session.validate(&tx).error {
+        return Err(map_ir_error(e));
+    }
+    let receipt = session.commit(tx).map_err(map_ir_error)?;
+    store.save(session.ir()).map_err(map_store_error)?;
+    Ok(receipt)
 }
 
 fn cmd_status() -> CliResult {
@@ -159,7 +186,7 @@ fn cmd_status() -> CliResult {
             "undo": false,
             "frame": true,
             "export": true,
-            "subtitles": false,
+            "subtitles": true,
         },
     }))
 }
@@ -270,7 +297,7 @@ fn cmd_plan(rest: &[String]) -> CliResult {
     let tx: Transaction = serde_json::from_slice(&plan_bytes)
         .map_err(|e| err("INVALID_PLAN", format!("{plan_path}: {e}")))?;
 
-    let (store, mut session) = open_session(proj)?;
+    let (mut store, mut session) = open_session(proj)?;
 
     // Guard + command dry-run first: neither action may land or stage anything
     // that would be refused at commit time.
@@ -284,9 +311,7 @@ fn cmd_plan(rest: &[String]) -> CliResult {
 
     // submit
     if tx.policy == ApplyPolicy::Immediate {
-        let receipt = session.commit(tx).map_err(map_ir_error)?;
-        let mut store = store;
-        store.save(session.ir()).map_err(map_store_error)?;
+        let receipt = commit_immediate(&mut store, &mut session, tx)?;
         return Ok(json!({
             "status": "applied",
             "auto_applied": true,
@@ -319,7 +344,6 @@ fn cmd_plan(rest: &[String]) -> CliResult {
     );
     let proposal_id = proposal.proposal_id.clone();
     let summary = proposal.transaction.summary.clone();
-    let mut store = store;
     store
         .write_pending_proposal(&proposal)
         .map_err(map_store_error)?;
