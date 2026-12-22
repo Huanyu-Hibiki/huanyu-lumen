@@ -52,14 +52,18 @@ pub struct ExportConfig {
     pub bitrate_bps: u32,
 }
 
-/// One scheduled output frame: `(index, pts_us, source_us, zoom, webcam)`.
-pub(crate) type ExportFrameSpec = (usize, i64, i64, ZoomState, Option<WebcamOverlay>);
+/// One scheduled output frame fed through the 3-thread GPU NV12 export pipeline.
+pub(crate) struct ExportFrameSpec {
+    pub(crate) index: usize,
+    pub(crate) pts_us: i64,
+    pub(crate) source_us: i64,
+    pub(crate) zoom: ZoomState,
+    pub(crate) webcam: Option<WebcamOverlay>,
+    pub(crate) subtitle: Option<lumen_render::SubtitleOverlay>,
+}
 
 struct ScheduledFrame {
-    index: usize,
-    pts_us: i64,
-    zoom: ZoomState,
-    webcam: Option<WebcamOverlay>,
+    spec: ExportFrameSpec,
     frame: DecodedFrame,
 }
 
@@ -108,7 +112,14 @@ pub fn export_segment(
     let schedule = (0..total_frames)
         .map(|index| {
             let pts_us = (index as i64 * 1_000_000) / i64::from(fps);
-            (index, pts_us, pts_us, ZoomState::default(), None)
+            ExportFrameSpec {
+                index,
+                pts_us,
+                source_us: pts_us,
+                zoom: ZoomState::default(),
+                webcam: None,
+                subtitle: None,
+            }
         })
         .collect();
     run_export_pipeline(
@@ -149,22 +160,14 @@ pub(crate) fn run_export_pipeline(
             let mut cursor = crate::export_project::DecodeCursor::open(&screen_path, fps)
                 .map_err(|e| e.to_string())?;
             let mut active = 0.0_f64;
-            for (index, pts_us, source_us, zoom, webcam) in schedule {
+            for spec in schedule {
                 let t0 = Instant::now();
-                let Some(frame) = cursor.frame_at(source_us).map_err(|e| e.to_string())? else {
+                let Some(frame) = cursor.frame_at(spec.source_us).map_err(|e| e.to_string())?
+                else {
                     break;
                 };
                 active += t0.elapsed().as_secs_f64();
-                if frame_tx
-                    .send(ScheduledFrame {
-                        index,
-                        pts_us,
-                        zoom,
-                        webcam,
-                        frame,
-                    })
-                    .is_err()
-                {
+                if frame_tx.send(ScheduledFrame { spec, frame }).is_err() {
                     break;
                 }
             }
@@ -197,19 +200,20 @@ pub(crate) fn run_export_pipeline(
                 let input = FrameInput {
                     canvas: &canvas,
                     video: Some(nv12),
-                    zoom: item.zoom,
+                    zoom: item.spec.zoom,
                     cursor: None,
-                    webcam: item.webcam,
+                    webcam: item.spec.webcam,
+                    subtitle: item.spec.subtitle,
                 };
                 let t0 = Instant::now();
                 let ready = pipeline
                     .submit_into(
                         &mut composer,
                         &input,
-                        (item.index, item.pts_us),
+                        (item.spec.index, item.spec.pts_us),
                         recycle_rx.try_recv().ok(),
                     )
-                    .map_err(|e| format!("gpu frame {}: {e}", item.index))?;
+                    .map_err(|e| format!("gpu frame {}: {e}", item.spec.index))?;
                 active += t0.elapsed().as_secs_f64();
                 if let Some(((index, pts_us), nv12)) = ready
                     && nv12_tx

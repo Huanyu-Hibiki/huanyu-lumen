@@ -7,9 +7,10 @@
 
 mod overlays;
 mod passes;
+mod subtitle_pass;
 
 use crate::RenderError;
-use crate::uniforms::{BgUniforms, CardUniforms, OverlayUniforms};
+use crate::uniforms::{BgUniforms, CardUniforms, OverlayUniforms, SubtitleUniforms};
 use passes::VideoPlanes;
 use std::collections::HashMap;
 
@@ -22,6 +23,8 @@ pub struct FrameComposer {
     video_planes: Option<VideoPlanes>,
     cursor_uniform: wgpu::Buffer,
     webcam_uniform: wgpu::Buffer,
+    subtitle_uniform: wgpu::Buffer,
+    subtitle_state: subtitle_pass::SubtitleGpuState,
     pass_resources: HashMap<wgpu::TextureFormat, FormatResources>,
 }
 
@@ -36,6 +39,7 @@ pub(super) struct FormatResources {
     cursor_bind: wgpu::BindGroup,
     webcam_pipeline: wgpu::RenderPipeline,
     webcam_bind: wgpu::BindGroup,
+    subtitle_pipeline: wgpu::RenderPipeline,
 }
 
 impl FrameComposer {
@@ -93,6 +97,10 @@ impl FrameComposer {
             "lumen-render.webcam.uniforms",
             std::mem::size_of::<OverlayUniforms>() as u64,
         );
+        let subtitle_uniform = uniform_buffer(
+            "lumen-render.subtitle.uniforms",
+            std::mem::size_of::<SubtitleUniforms>() as u64,
+        );
         let card_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("lumen-render.card.sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -109,6 +117,8 @@ impl FrameComposer {
             video_planes: None,
             cursor_uniform,
             webcam_uniform,
+            subtitle_uniform,
+            subtitle_state: subtitle_pass::SubtitleGpuState::default(),
             pass_resources: HashMap::new(),
         })
     }
@@ -164,6 +174,12 @@ impl FrameComposer {
                 label: Some("lumen-render.webcam"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("../webcam.wgsl").into()),
             });
+        let subtitle_shader = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("lumen-render.subtitle"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("../subtitle.wgsl").into()),
+            });
 
         let bg_bgl = self
             .device
@@ -192,6 +208,21 @@ impl FrameComposer {
             .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("lumen-render.overlay.bgl"),
                 entries: &[uniform_entry(0)],
+            });
+        let subtitle_bgl = self
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("lumen-render.subtitle.bgl"),
+                entries: &[
+                    uniform_entry(0),
+                    texture_entry(1),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
             });
 
         let premultiplied = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
@@ -231,6 +262,15 @@ impl FrameComposer {
             premultiplied,
             format,
         );
+        let subtitle_pipeline = Self::pipeline(
+            &self.device,
+            &subtitle_shader,
+            "vs_main",
+            "fs_main",
+            &pipeline_layout(&self.device, &[&subtitle_bgl]),
+            premultiplied,
+            format,
+        );
 
         let background_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("lumen-render.background.bind"),
@@ -267,6 +307,7 @@ impl FrameComposer {
                 cursor_bind,
                 webcam_pipeline,
                 webcam_bind,
+                subtitle_pipeline,
             },
         );
     }

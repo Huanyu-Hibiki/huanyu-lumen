@@ -35,7 +35,10 @@ pub use calibrate::{
 pub use command::{ApplyPolicy, Command, Transaction, VALID_CAMERA_LAYOUTS};
 pub use context::{ContextItem, ContextQuery, ProjectContext};
 pub use error::IrError;
-pub use eval::{EvaluatedCamera, EvaluatedZoom, eval_camera, eval_zoom, manual_zoom_from_rect};
+pub use eval::{
+    EvaluatedCamera, EvaluatedSubtitle, EvaluatedZoom, eval_camera, eval_subtitle, eval_zoom,
+    manual_zoom_from_rect,
+};
 pub use fingerprint::{ContextInputs, Fingerprint, context_fingerprint, sha256};
 pub use framing::{
     ClickSample, FrameState, NormRect, PIP_CORNERS, PipCorner, PipLayout, ProbeResult,

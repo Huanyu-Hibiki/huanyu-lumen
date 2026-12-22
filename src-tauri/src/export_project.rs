@@ -133,12 +133,18 @@ pub fn render_preview_luma_at(
     } else {
         None
     };
+    let subtitle = if apply_edits {
+        lumen_ir::eval_subtitle(ir, TimeUs(timeline_us))
+    } else {
+        None
+    };
     let input = FrameInput {
         canvas: &ir.canvas,
         video: Some(nv12),
         zoom,
         cursor: None,
         webcam,
+        subtitle,
     };
     host.render_frame(&mut composer, &input)
         .map_err(|e| ExportError::Failed(format!("render preview: {e}")))?;
@@ -171,7 +177,15 @@ pub fn export_project(
         };
         let zoom = to_zoom_state(eval_zoom(ir, &screen_id, source_us));
         let webcam = eval_camera(ir, TimeUs(timeline_us)).map(to_webcam_overlay);
-        schedule.push((index, timeline_us, source_us.0, zoom, webcam));
+        let subtitle = lumen_ir::eval_subtitle(ir, TimeUs(timeline_us));
+        schedule.push(crate::export_service::ExportFrameSpec {
+            index,
+            pts_us: timeline_us,
+            source_us: source_us.0,
+            zoom,
+            webcam,
+            subtitle,
+        });
     }
     run_export_pipeline(
         screen_path,

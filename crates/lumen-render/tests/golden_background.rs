@@ -45,6 +45,7 @@ fn offscreen_host_composes_gradient_background_golden() {
             zoom: ZoomState::default(),
             cursor: None,
             webcam: None,
+            subtitle: None,
         },
     )
     .expect("compose background pass");

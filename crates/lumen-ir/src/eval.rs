@@ -43,6 +43,76 @@ pub struct EvaluatedCamera {
     pub layout: PipLayout,
 }
 
+/// Resolved active subtitle cue and currently spoken word index for one frame.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EvaluatedSubtitle {
+    pub cue_id: String,
+    pub text: String,
+    pub words: Vec<String>,
+    pub active_word_index: Option<usize>,
+}
+
+/// Evaluates the active subtitle cue on `TrackKind::Subtitle` at `timeline_us`.
+pub fn eval_subtitle(ir: &ProjectIr, timeline_us: TimeUs) -> Option<EvaluatedSubtitle> {
+    let max_tl = crate::projection::timeline_duration(ir).0.max(0);
+    if timeline_us.0 < 0 || timeline_us.0 > max_tl {
+        return None;
+    }
+    let track = ir.track(TrackKind::Subtitle)?;
+    for seg in &track.segments {
+        let (SegmentAnchor::Derived { anchor }, Payload::Subtitle { text, words }) =
+            (&seg.anchor, &seg.payload)
+        else {
+            continue;
+        };
+        let (Some(start_tl), Some(end_tl)) = (
+            crate::projection::project_source_to_timeline(
+                ir,
+                &anchor.material_id,
+                anchor.source[0],
+            ),
+            crate::projection::project_source_to_timeline(
+                ir,
+                &anchor.material_id,
+                anchor.source[1],
+            ),
+        ) else {
+            continue;
+        };
+        let start = start_tl.0.clamp(0, max_tl);
+        let end = end_tl.0.clamp(0, max_tl);
+        if end <= start {
+            continue;
+        }
+        let in_cue = timeline_us.0 >= start
+            && (timeline_us.0 < end || (timeline_us.0 == end && end == max_tl));
+        if !in_cue {
+            continue;
+        }
+        let src_us =
+            crate::projection::project_timeline_to_source(ir, &anchor.material_id, timeline_us)
+                .map(|t| t.0)
+                .unwrap_or_else(|| {
+                    let s0 = anchor.source[0].0;
+                    let s1 = anchor.source[1].0;
+                    let frac = (timeline_us.0 - start) as i128;
+                    s0 + ((s1 - s0) as i128 * frac / (end - start).max(1) as i128) as i64
+                });
+        let last_word = words.len().checked_sub(1);
+        let active_word_index = words.iter().enumerate().position(|(idx, w)| {
+            src_us >= w.source[0].0
+                && (src_us < w.source[1].0 || (src_us == w.source[1].0 && Some(idx) == last_word))
+        });
+        return Some(EvaluatedSubtitle {
+            cue_id: seg.id.clone(),
+            text: text.clone(),
+            words: words.iter().map(|w| w.word.clone()).collect(),
+            active_word_index,
+        });
+    }
+    None
+}
+
 /// Builds a `user_manual`-locked zoom cue from a normalized canvas marquee rect.
 pub fn manual_zoom_from_rect(
     id: impl Into<String>,

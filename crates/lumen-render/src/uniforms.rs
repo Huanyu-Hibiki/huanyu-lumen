@@ -32,6 +32,13 @@ pub(crate) struct OverlayUniforms {
     pub(crate) aux: [f32; 4],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct SubtitleUniforms {
+    // xy: band origin uv, zw: band size uv
+    pub(crate) rect: [f32; 4],
+}
+
 /// Renderer design constant until real camera frames arrive (M1-2/M3):
 /// `#26303F` in sRGB bytes, decoded to linear light at encode time.
 pub(crate) const WEBCAM_PLACEHOLDER_SRGB: [u8; 3] = [38, 48, 63];

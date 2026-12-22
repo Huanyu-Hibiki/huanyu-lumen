@@ -96,6 +96,7 @@ fn win_preview_host_creates_child_presents_and_rejects_readback() {
         zoom: Default::default(),
         cursor: None,
         webcam: None,
+        subtitle: None,
     };
     host.render_frame(&mut composer, &input)
         .expect("present one frame");

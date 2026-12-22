@@ -137,7 +137,7 @@ pub(crate) fn render_loop(
             .map_or(-1_i64, |s| s.position_us());
 
         // Borrow `&ProjectIr` inside `try_lock` (never clone the whole IR at 60 Hz).
-        let (canvas, source_us, zoom, webcam) = if let Ok(guard) = timeline.try_lock() {
+        let (canvas, source_us, zoom, webcam, subtitle) = if let Ok(guard) = timeline.try_lock() {
             if let Some(session) = guard.as_ref() {
                 let ir = session.session_ir();
                 let screen_id = ir
@@ -159,6 +159,7 @@ pub(crate) fn render_loop(
                         layout: cam.layout,
                     }
                 });
+                let sub = lumen_ir::eval_subtitle(ir, lumen_ir::TimeUs(tl_us));
                 (
                     ir.canvas.clone(),
                     src_us,
@@ -168,12 +169,14 @@ pub(crate) fn render_loop(
                         scale: z.scale,
                     },
                     c,
+                    sub,
                 )
             } else {
                 (
                     fallback_canvas.clone(),
                     clock_pos.max(0),
                     ZoomState::default(),
+                    None,
                     None,
                 )
             }
@@ -182,6 +185,7 @@ pub(crate) fn render_loop(
                 fallback_canvas.clone(),
                 clock_pos.max(0),
                 ZoomState::default(),
+                None,
                 None,
             )
         };
@@ -267,6 +271,7 @@ pub(crate) fn render_loop(
                 zoom,
                 cursor: None,
                 webcam,
+                subtitle,
             };
             host.render_frame(&mut composer, &input)
         } else {
@@ -276,6 +281,7 @@ pub(crate) fn render_loop(
                 zoom: ZoomState::default(),
                 cursor: None,
                 webcam: None,
+                subtitle,
             };
             host.render_frame(&mut composer, &input)
         };

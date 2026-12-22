@@ -13,6 +13,7 @@ mod geometry;
 mod host_offscreen;
 #[cfg(windows)]
 mod host_windows;
+mod subtitle;
 mod uniforms;
 
 pub use composer::FrameComposer;
@@ -21,7 +22,10 @@ pub use host_offscreen::OffscreenHeadlessHost;
 #[cfg(windows)]
 pub use host_windows::{WinPreviewSurfaceHost, place_child_slot};
 
-use lumen_ir::{Canvas, CursorStyle, PipCorner, PipLayout, TimeUs};
+use lumen_ir::{Canvas, CursorStyle, EvaluatedSubtitle, PipCorner, PipLayout, TimeUs};
+
+/// Active subtitle cue + spoken word index evaluated by `lumen-ir`.
+pub type SubtitleOverlay = EvaluatedSubtitle;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
@@ -88,6 +92,8 @@ pub struct FrameInput<'a> {
     pub cursor: Option<CursorOverlay>,
     /// Webcam PiP (§6.2 pass 4); corner resolved via `lumen-ir` avoidance.
     pub webcam: Option<WebcamOverlay>,
+    /// Burned-in subtitle cue + active word highlight (§6.2 pass 6).
+    pub subtitle: Option<SubtitleOverlay>,
 }
 
 /// Composited cursor overlay for one frame (§6.2 pass 3). `u`/`v` are

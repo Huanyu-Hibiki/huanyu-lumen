@@ -10,8 +10,8 @@
 use lumen_ir::{
     AnchorKind, ApplyPolicy, Command, EditorSession, IrError, NormRect, Payload, PipCorner,
     ProjectIr, Segment, SegmentAnchor, SourceAnchor, TimeUs, TrackKind, Transaction,
-    VALID_CAMERA_LAYOUTS, WEBCAM_DWELL_HYSTERESIS_US, ZoomOrigin, eval_camera, eval_zoom,
-    export_srt, manual_zoom_from_rect,
+    VALID_CAMERA_LAYOUTS, WEBCAM_DWELL_HYSTERESIS_US, WordSpan, ZoomOrigin, eval_camera,
+    eval_subtitle, eval_zoom, export_srt, manual_zoom_from_rect,
 };
 
 fn golden() -> ProjectIr {
@@ -290,4 +290,80 @@ Shifted\n\
 Clamped\n\
 ";
     assert_eq!(srt_mic, expected_mic);
+}
+
+#[test]
+fn eval_subtitle_projects_active_cue_and_spoken_word_index() {
+    let mut ir = golden();
+    ir.track_mut(TrackKind::Subtitle).unwrap().segments = vec![Segment {
+        id: "u1".into(),
+        anchor: SegmentAnchor::Derived {
+            anchor: SourceAnchor {
+                kind: AnchorKind::Source,
+                material_id: "m_mic".into(),
+                source: [TimeUs(1_000_000), TimeUs(4_000_000)],
+            },
+        },
+        payload: Payload::Subtitle {
+            text: "点击Deploy部署".into(),
+            words: vec![
+                WordSpan {
+                    word: "点击".into(),
+                    source: [TimeUs(1_000_000), TimeUs(2_000_000)],
+                    confidence: 0.95,
+                    corrected_from: None,
+                },
+                WordSpan {
+                    word: "Deploy".into(),
+                    source: [TimeUs(2_000_000), TimeUs(3_000_000)],
+                    confidence: 0.95,
+                    corrected_from: None,
+                },
+                WordSpan {
+                    word: "部署".into(),
+                    source: [TimeUs(3_000_000), TimeUs(4_000_000)],
+                    confidence: 0.95,
+                    corrected_from: None,
+                },
+            ],
+        },
+    }];
+
+    assert!(eval_subtitle(&ir, TimeUs(-100)).is_none());
+    assert!(eval_subtitle(&ir, TimeUs(500_000)).is_none());
+    assert!(eval_subtitle(&ir, TimeUs(4_500_000)).is_none());
+
+    let w0 = eval_subtitle(&ir, TimeUs(1_200_000)).expect("word 0 active");
+    assert_eq!(w0.cue_id, "u1");
+    assert_eq!(w0.text, "点击Deploy部署");
+    assert_eq!(w0.words, vec!["点击", "Deploy", "部署"]);
+    assert_eq!(w0.active_word_index, Some(0));
+
+    let w1 = eval_subtitle(&ir, TimeUs(2_500_000)).expect("word 1 active");
+    assert_eq!(w1.active_word_index, Some(1));
+
+    let w2 = eval_subtitle(&ir, TimeUs(3_900_000)).expect("word 2 active");
+    assert_eq!(w2.active_word_index, Some(2));
+
+    // After shortening main_video to 2 s, timestamps past 2 s must return None.
+    let mut session = EditorSession::new(ir);
+    commit(
+        &mut session,
+        Command::SplitMainAt {
+            timeline_us: TimeUs(2_000_000),
+        },
+    );
+    commit(
+        &mut session,
+        Command::DeleteSegment {
+            segment_id: "s1_r".into(),
+        },
+    );
+    assert!(eval_subtitle(session.ir(), TimeUs(2_500_000)).is_none());
+    assert_eq!(
+        eval_subtitle(session.ir(), TimeUs(1_500_000))
+            .unwrap()
+            .active_word_index,
+        Some(0)
+    );
 }

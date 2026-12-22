@@ -91,6 +91,27 @@ fn full_operation_chain_preview_equals_export_ssim_ge_0_995() {
         "frame 0 preview≡export SSIM {ssim_0:.4} must be ≥ 0.995"
     );
 
+    // Frame 60 (timeline 1.0 s -> active subtitle cue u1 with identity zoom).
+    let t60 = 60 * pts_step_us;
+    let exp_60 = compact_luma(&out_mp4, 60, w, h);
+    let ref_60 = render_preview_luma_at(root, &ir, t60, true).expect("preview frame 60");
+    let ssim_60 = luma_ssim(&ref_60, &exp_60, w as usize, h as usize);
+    assert!(
+        ssim_60 >= 0.995,
+        "frame 60 (subtitle burn-in) preview≡export SSIM {ssim_60:.4} must be ≥ 0.995"
+    );
+    let plain_60 = render_preview_luma_at(root, &ir, t60, false).expect("plain frame 60");
+    let band_start = (840 * w) as usize;
+    let band_diff = exp_60[band_start..]
+        .iter()
+        .zip(&plain_60[band_start..])
+        .filter(|(a, b)| (i32::from(**a) - i32::from(**b)).abs() > 15)
+        .count();
+    assert!(
+        band_diff > 2_000,
+        "subtitle burn-in pixels must appear in exported frame 60 bottom band (diff={band_diff})"
+    );
+
     // Frame 90 (timeline 1.49994 s -> post-ripple-delete source ~3.5 s + manual zoom + pip_fixed).
     let t90 = 90 * pts_step_us;
     let exp_90 = compact_luma(&out_mp4, 90, w, h);

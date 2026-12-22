@@ -77,6 +77,7 @@ fn frame_input<'a>(
         zoom,
         cursor,
         webcam,
+        subtitle: None,
     }
 }
 

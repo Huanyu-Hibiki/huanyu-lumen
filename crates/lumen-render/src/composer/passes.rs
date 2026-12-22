@@ -113,6 +113,9 @@ impl FrameComposer {
                 )?;
             }
         }
+        if let Some(subtitle) = &input.subtitle {
+            self.encode_subtitle(encoder, view, width, height, format, subtitle)?;
+        }
         Ok(())
     }
 
