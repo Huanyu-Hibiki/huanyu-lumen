@@ -34,4 +34,4 @@
 - `tauri-webview2-vs-electron-memory-benchmark`：WebView2 内存对比方法与参考数量级
 
 ## 阶段
-M0 治理 / IR v2 / 工程包 / E1·E5' spike（**当前**）→ M1 剪映式剪辑核 → M2 Whisper / 字幕校准 / CLI → M3 Windows 采集 → Mac M5 打通 → M4 发布门禁。
+M0–M2 已完成（剪辑核 · 本地 ASR · 字幕校准 · `lumen` CLI，详见 handoff）→ **M3 Windows 语义采集（当前）** → Mac M5 打通 → M4 发布门禁。
