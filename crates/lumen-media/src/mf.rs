@@ -16,13 +16,19 @@ use windows::core::{GUID, Interface, PCWSTR};
 
 use crate::encoder::{EncoderConfig, EncoderError, VideoEncoder, check_frame};
 
+pub(crate) fn decoder_err(
+    context: &'static str,
+) -> impl Fn(windows::core::Error) -> crate::decoder::DecoderError {
+    move |e| crate::decoder::DecoderError::MediaFoundation(format!("{context}: {e}"))
+}
+
 fn mf_err(context: &'static str) -> impl Fn(windows::core::Error) -> EncoderError {
     move |e| EncoderError::MediaFoundation(format!("{context}: {e}"))
 }
 
 /// Initialises COM (multi-threaded apartment) once per process. S_FALSE ("already
 /// initialised") is fine; a thread that initialised a different apartment model is not.
-fn ensure_com() -> Result<(), EncoderError> {
+pub(crate) fn ensure_com() -> Result<(), String> {
     static COM: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
     match COM.get_or_init(|| {
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -33,9 +39,7 @@ fn ensure_com() -> Result<(), EncoderError> {
         }
     }) {
         Ok(()) => Ok(()),
-        Err(message) => Err(EncoderError::MediaFoundation(format!(
-            "COM initialisation: {message}"
-        ))),
+        Err(message) => Err(format!("COM initialisation: {message}")),
     }
 }
 
@@ -55,7 +59,7 @@ pub struct WinMfEncoder {
 impl WinMfEncoder {
     /// Creates the container at `path` and configures the H.264 stream.
     pub fn create(path: &Path, config: EncoderConfig) -> Result<Self, EncoderError> {
-        ensure_com()?;
+        ensure_com().map_err(EncoderError::MediaFoundation)?;
         let path_wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         unsafe {
             MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(mf_err("MFStartup"))?;
