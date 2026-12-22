@@ -359,3 +359,68 @@ body,
   border: 1px solid #3b4a6b;
   border-radius: 4px;
 }
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.panel-header .panel-title {
+  margin-bottom: 0;
+}
+
+.panel-btn,
+.cue-actions button,
+.fix-chip button {
+  padding: 1px 6px;
+  font-size: 10px;
+  color: #e6edf7;
+  background: #1d2a4a;
+  border: 1px solid #3b4a6b;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.panel-note {
+  font-size: 11px;
+  color: #93c5fd;
+  margin-bottom: 6px;
+}
+
+.fix-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.fix-chip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  font-size: 11px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: 4px;
+}
+
+.fix-old {
+  color: #fca5a5;
+  text-decoration: line-through;
+}
+
+.fix-new {
+  color: #fde68a;
+  font-weight: 600;
+  margin-right: auto;
+}
+
+.cue-actions {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+}

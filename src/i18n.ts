@@ -58,6 +58,13 @@ const STRINGS = {
     asrDownloadFailed: "下载失败",
     asrModelImported: "模型已校验并导入",
     asrNoLlmNote: "纯本地识别 · 无云端或 LLM 密钥",
+    calibrateBtn: "屏幕词表校准",
+    calibrateResult: "命中校准",
+    calibrateNone: "未发现需校准术语",
+    acceptFixBtn: "接受",
+    revertFixBtn: "还原",
+    splitCueBtn: "拆分",
+    mergeNextBtn: "合并下句",
   },
   en: {
     appTitle: "huanyu-lumen · Semantic Screen Studio",
@@ -116,6 +123,13 @@ const STRINGS = {
     asrDownloadFailed: "Download failed",
     asrModelImported: "Model verified and imported",
     asrNoLlmNote: "100% local ASR · no cloud or LLM keys",
+    calibrateBtn: "Calibrate terms",
+    calibrateResult: "Suggestions",
+    calibrateNone: "No term mismatches found",
+    acceptFixBtn: "Accept",
+    revertFixBtn: "Revert",
+    splitCueBtn: "Split",
+    mergeNextBtn: "Merge next",
   },
 } as const;
 

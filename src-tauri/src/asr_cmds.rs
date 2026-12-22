@@ -95,3 +95,25 @@ pub(crate) fn asr_poll_status(
     let res = state.asr.poll_and_apply(Path::new(SAMPLE_DIR), timeline)?;
     serde_json::to_value(res).map_err(|e| e.to_string())
 }
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) fn asr_calibrate_subtitles(
+    state: tauri::State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let mut guard = state.timeline.lock().map_err(|e| e.to_string())?;
+    let timeline = guard
+        .as_mut()
+        .ok_or_else(|| "timeline session unavailable".to_string())?;
+    let sem_rel = timeline.ir_snapshot().telemetry.semantic;
+    let sem_path = Path::new(SAMPLE_DIR).join(sem_rel);
+    let sem_bytes = std::fs::read(&sem_path).map_err(|e| e.to_string())?;
+    let (changes, new_state) = timeline
+        .calibrate_subtitles(&sem_bytes)
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(serde_json::json!({
+        "changes": changes,
+        "state": new_state,
+    }))
+    .map_err(|e| e.to_string())
+}

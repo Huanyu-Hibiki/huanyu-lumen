@@ -8,7 +8,10 @@
 //!
 //! This crate must stay free of OS, GPU and async-runtime dependencies.
 
+pub mod calibrate;
+mod calibrate_match;
 pub mod command;
+mod command_subtitles;
 mod command_validate;
 pub mod context;
 pub mod error;
@@ -25,6 +28,10 @@ pub mod steps;
 pub mod store;
 pub mod time;
 
+pub use calibrate::{
+    CALIBRATION_WINDOW_US, CalibrationChange, CalibrationReason, CalibrationReport,
+    SemanticVocabEntry, calibrate_subtitles, join_subtitle_words, parse_semantic_vocabulary,
+};
 pub use command::{ApplyPolicy, Command, Transaction, VALID_CAMERA_LAYOUTS};
 pub use context::{ContextItem, ContextQuery, ProjectContext};
 pub use error::IrError;

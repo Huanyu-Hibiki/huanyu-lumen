@@ -132,6 +132,56 @@ pub(crate) fn timeline_set_subtitle_text(
     })
 }
 
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) fn timeline_set_subtitle_range(
+    state: tauri::State<'_, AppState>,
+    cue_id: String,
+    start_us: i64,
+    end_us: i64,
+) -> Result<serde_json::Value, String> {
+    timeline_edit(&state, |session| {
+        session.set_subtitle_range(&cue_id, start_us, end_us)
+    })
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) fn timeline_split_subtitle(
+    state: tauri::State<'_, AppState>,
+    cue_id: String,
+    split_source_us: i64,
+) -> Result<serde_json::Value, String> {
+    timeline_edit(&state, |session| {
+        session.split_subtitle(&cue_id, split_source_us)
+    })
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) fn timeline_merge_subtitles(
+    state: tauri::State<'_, AppState>,
+    first_cue_id: String,
+    second_cue_id: String,
+) -> Result<serde_json::Value, String> {
+    timeline_edit(&state, |session| {
+        session.merge_subtitles(&first_cue_id, &second_cue_id)
+    })
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) fn timeline_resolve_subtitle_correction(
+    state: tauri::State<'_, AppState>,
+    cue_id: String,
+    word_index: usize,
+    accept: bool,
+) -> Result<serde_json::Value, String> {
+    timeline_edit(&state, |session| {
+        session.resolve_subtitle_correction(&cue_id, word_index, accept)
+    })
+}
+
 /// Projects the timeline playhead window into `Source Time` before persisting
 /// a `user_manual` zoom cue (never stores Timeline Time as a SourceAnchor).
 #[cfg(windows)]

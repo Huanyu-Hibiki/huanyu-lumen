@@ -13,6 +13,7 @@ pub mod playback;
 pub mod preview_layout;
 pub mod timeline;
 pub mod timeline_session;
+mod timeline_view;
 
 use std::sync::{Arc, Mutex};
 
@@ -89,6 +90,10 @@ pub fn run() {
                 commands::timeline_move_at_px,
                 commands::timeline_set_speed,
                 commands::timeline_set_subtitle_text,
+                commands::timeline_set_subtitle_range,
+                commands::timeline_split_subtitle,
+                commands::timeline_merge_subtitles,
+                commands::timeline_resolve_subtitle_correction,
                 commands::timeline_add_manual_zoom,
                 commands::timeline_set_camera_layout,
                 commands::export_current_project,
@@ -105,7 +110,8 @@ pub fn run() {
                 asr_cmds::asr_remove_model,
                 asr_cmds::asr_start_transcribe,
                 asr_cmds::asr_cancel_transcribe,
-                asr_cmds::asr_poll_status
+                asr_cmds::asr_poll_status,
+                asr_cmds::asr_calibrate_subtitles
             ])
             .setup(move |app| {
                 use tauri::Manager;

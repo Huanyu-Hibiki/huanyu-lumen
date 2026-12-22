@@ -256,7 +256,15 @@ impl AsrService {
         let mut store = DirProjectStore::open(project_root);
         let new_ctx_fp = ProjectPackage::persist_transcript(&mut store, &rel_path, &bytes)
             .map_err(|e| e.to_string())?;
-        let segments = transcript_to_subtitle_segments(document, &mic_id);
+        let raw_segments = transcript_to_subtitle_segments(document, &mic_id);
+        let semantic_path = project_root.join(&ir.telemetry.semantic);
+        let segments = match std::fs::read(&semantic_path) {
+            Ok(sem_bytes) => {
+                let vocab = lumen_ir::parse_semantic_vocabulary(&sem_bytes);
+                lumen_ir::calibrate_subtitles(&raw_segments, &vocab).segments
+            }
+            Err(_) => raw_segments,
+        };
         let state = timeline
             .apply_transcript(
                 document.engine.clone(),

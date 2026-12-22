@@ -55,6 +55,24 @@ pub enum Command {
         model: String,
         segments: Vec<Segment>,
     },
+    /// Trims a subtitle cue's Source Time span and remaps word spans proportionally.
+    SetSubtitleRange { cue_id: String, source: [TimeUs; 2] },
+    /// Splits a subtitle cue at `split_source_us` into `{cue_id}` and `{cue_id}_r`.
+    SplitSubtitle {
+        cue_id: String,
+        split_source_us: TimeUs,
+    },
+    /// Merges two subtitle cues on the same material into `first_cue_id`.
+    MergeSubtitles {
+        first_cue_id: String,
+        second_cue_id: String,
+    },
+    /// Accepts or reverts one L1 screen-vocabulary correction (`corrected_from`).
+    ResolveSubtitleCorrection {
+        cue_id: String,
+        word_index: usize,
+        accept: bool,
+    },
 }
 
 impl Command {
@@ -69,6 +87,10 @@ impl Command {
             Command::SetSpeed { .. } => "set_speed",
             Command::SetCameraLayout { .. } => "set_camera_layout",
             Command::ReplaceSubtitles { .. } => "replace_subtitles",
+            Command::SetSubtitleRange { .. } => "set_subtitle_range",
+            Command::SplitSubtitle { .. } => "split_subtitle",
+            Command::MergeSubtitles { .. } => "merge_subtitles",
+            Command::ResolveSubtitleCorrection { .. } => "resolve_subtitle_correction",
         }
     }
 
@@ -76,7 +98,9 @@ impl Command {
     pub fn is_immediate_safe(&self) -> bool {
         matches!(
             self,
-            Command::SetSubtitleText { .. } | Command::SetStepTitle { .. }
+            Command::SetSubtitleText { .. }
+                | Command::SetStepTitle { .. }
+                | Command::ResolveSubtitleCorrection { .. }
         )
     }
 }
@@ -171,6 +195,24 @@ pub(crate) fn apply(ir: &mut ProjectIr, cmd: &Command) -> Result<(), IrError> {
             ir.transcript.engine = engine.clone();
             ir.transcript.model = model.clone();
             Ok(())
+        }
+        Command::SetSubtitleRange { cue_id, source } => {
+            crate::command_subtitles::set_subtitle_range(ir, cue_id, *source)
+        }
+        Command::SplitSubtitle {
+            cue_id,
+            split_source_us,
+        } => crate::command_subtitles::split_subtitle(ir, cue_id, *split_source_us),
+        Command::MergeSubtitles {
+            first_cue_id,
+            second_cue_id,
+        } => crate::command_subtitles::merge_subtitles(ir, first_cue_id, second_cue_id),
+        Command::ResolveSubtitleCorrection {
+            cue_id,
+            word_index,
+            accept,
+        } => {
+            crate::command_subtitles::resolve_subtitle_correction(ir, cue_id, *word_index, *accept)
         }
         Command::SplitMainAt { timeline_us } => split_main_at(ir, *timeline_us),
         Command::MoveSegment {

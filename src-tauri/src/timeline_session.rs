@@ -6,10 +6,11 @@ use std::path::Path;
 
 use lumen_ir::{
     ApplyPolicy, Command, DirProjectStore, EditorSession, ProjectPackage, TimeUs, Transaction,
-    project_source_to_timeline, timeline_duration,
+    project_source_to_timeline,
 };
-use serde::Serialize;
 use thiserror::Error;
+
+pub use crate::timeline_view::{SegmentView, TimelineState, TrackView};
 
 #[derive(Debug, Error)]
 pub enum TimelineSessionError {
@@ -19,31 +20,6 @@ pub enum TimelineSessionError {
     Package(String),
     #[error("edit rejected: {0}")]
     Rejected(String),
-}
-
-#[derive(Debug, Serialize)]
-pub struct SegmentView {
-    pub id: String,
-    pub kind: String,
-    pub timeline_x_us: i64,
-    pub timeline_w_us: i64,
-    pub speed: f64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct TrackView {
-    pub id: String,
-    pub kind: String,
-    pub segments: Vec<SegmentView>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct TimelineState {
-    pub ir: serde_json::Value,
-    pub tracks: Vec<TrackView>,
-    pub duration_us: i64,
-    pub undo_depth: usize,
-    pub can_redo: bool,
 }
 
 pub struct TimelineSession {
@@ -78,86 +54,7 @@ impl TimelineSession {
 
     /// Current state snapshot for the frontend.
     pub fn state(&self) -> TimelineState {
-        let ir = self.session.ir();
-        let ir_json = serde_json::to_value(ir).unwrap_or(serde_json::Value::Null);
-        let tracks: Vec<TrackView> = ir
-            .tracks
-            .iter()
-            .map(|track| {
-                let mut cursor_us = 0_i64;
-                let segments = track
-                    .segments
-                    .iter()
-                    .map(|seg| {
-                        let (x, w, speed) = match &seg.anchor {
-                            // Media tracks are tightly laid out in order — never
-                            // re-derive via closed-interval source lookup (which
-                            // collides at shared cut boundaries after reorder).
-                            lumen_ir::SegmentAnchor::Media { source, speed, .. } => {
-                                let dur = if speed.is_finite() && *speed > 0.0 {
-                                    (((source[1].0.saturating_sub(source[0].0).max(0)) as f64)
-                                        / speed)
-                                        .round()
-                                        .clamp(0.0, i64::MAX as f64)
-                                        as i64
-                                } else {
-                                    0
-                                };
-                                let x0 = cursor_us;
-                                cursor_us = cursor_us.saturating_add(dur);
-                                (x0, dur, *speed)
-                            }
-                            lumen_ir::SegmentAnchor::Derived { anchor } => {
-                                let (x0, w0) = match (
-                                    project_source_to_timeline(
-                                        ir,
-                                        &anchor.material_id,
-                                        anchor.source[0],
-                                    ),
-                                    project_source_to_timeline(
-                                        ir,
-                                        &anchor.material_id,
-                                        anchor.source[1],
-                                    ),
-                                ) {
-                                    (Some(a), Some(b)) if b.0 > a.0 => (a.0, b.0 - a.0),
-                                    _ => (0, 0),
-                                };
-                                (x0, w0, 1.0_f64)
-                            }
-                        };
-                        let kind = match &seg.payload {
-                            lumen_ir::Payload::Zoom { .. } => "zoom",
-                            lumen_ir::Payload::Subtitle { .. } => "subtitle",
-                            lumen_ir::Payload::Step { .. } => "step",
-                            _ => "media",
-                        };
-                        SegmentView {
-                            id: seg.id.clone(),
-                            kind: kind.into(),
-                            timeline_x_us: x,
-                            timeline_w_us: w,
-                            speed,
-                        }
-                    })
-                    .collect();
-                TrackView {
-                    id: track.id.clone(),
-                    kind: serde_json::to_value(track.kind)
-                        .ok()
-                        .and_then(|v| v.as_str().map(str::to_owned))
-                        .unwrap_or_default(),
-                    segments,
-                }
-            })
-            .collect();
-        TimelineState {
-            ir: ir_json,
-            tracks,
-            duration_us: timeline_duration(ir).0,
-            undo_depth: self.session.undo_depth(),
-            can_redo: self.session.can_redo(),
-        }
+        crate::timeline_view::build_state(&self.session)
     }
 
     fn commit(&mut self, command: Command) -> Result<(), TimelineSessionError> {
@@ -370,6 +267,89 @@ impl TimelineSession {
             self.session.set_context_fingerprint(Some(fp));
         }
         Ok(self.state())
+    }
+
+    pub fn set_subtitle_range(
+        &mut self,
+        cue_id: &str,
+        start_us: i64,
+        end_us: i64,
+    ) -> Result<TimelineState, TimelineSessionError> {
+        self.commit(Command::SetSubtitleRange {
+            cue_id: cue_id.into(),
+            source: [TimeUs(start_us), TimeUs(end_us)],
+        })?;
+        Ok(self.state())
+    }
+
+    pub fn split_subtitle(
+        &mut self,
+        cue_id: &str,
+        split_source_us: i64,
+    ) -> Result<TimelineState, TimelineSessionError> {
+        self.commit(Command::SplitSubtitle {
+            cue_id: cue_id.into(),
+            split_source_us: TimeUs(split_source_us),
+        })?;
+        Ok(self.state())
+    }
+
+    pub fn merge_subtitles(
+        &mut self,
+        first_cue_id: &str,
+        second_cue_id: &str,
+    ) -> Result<TimelineState, TimelineSessionError> {
+        self.commit(Command::MergeSubtitles {
+            first_cue_id: first_cue_id.into(),
+            second_cue_id: second_cue_id.into(),
+        })?;
+        Ok(self.state())
+    }
+
+    pub fn resolve_subtitle_correction(
+        &mut self,
+        cue_id: &str,
+        word_index: usize,
+        accept: bool,
+    ) -> Result<TimelineState, TimelineSessionError> {
+        self.session
+            .commit(Transaction {
+                policy: ApplyPolicy::Immediate,
+                expected_project: None,
+                expected_context: None,
+                summary: "resolve_subtitle_correction".into(),
+                commands: vec![Command::ResolveSubtitleCorrection {
+                    cue_id: cue_id.into(),
+                    word_index,
+                    accept,
+                }],
+            })
+            .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
+        Ok(self.state())
+    }
+
+    /// Runs deterministic L1 screen-vocabulary calibration over the current subtitle track.
+    pub fn calibrate_subtitles(
+        &mut self,
+        semantic_jsonl: &[u8],
+    ) -> Result<(Vec<lumen_ir::CalibrationChange>, TimelineState), TimelineSessionError> {
+        let ir = self.session.ir();
+        let current = ir
+            .track(lumen_ir::TrackKind::Subtitle)
+            .map(|t| t.segments.clone())
+            .unwrap_or_default();
+        let vocab = lumen_ir::parse_semantic_vocabulary(semantic_jsonl);
+        let report = lumen_ir::calibrate_subtitles(&current, &vocab);
+        if !report.changes.is_empty() {
+            let engine = ir.transcript.engine.clone();
+            let model = ir.transcript.model.clone();
+            self.commit(Command::ReplaceSubtitles {
+                engine,
+                model,
+                segments: report.segments,
+            })?;
+        }
+        Ok((report.changes, self.state()))
     }
 
     pub fn undo(&mut self) -> Result<TimelineState, TimelineSessionError> {

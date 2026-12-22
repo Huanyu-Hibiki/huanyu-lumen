@@ -219,3 +219,92 @@ fn set_subtitle_text_edits_the_cue() {
         "CAS mismatch error: {err}"
     );
 }
+
+#[test]
+fn calibrate_accept_revert_split_and_merge_subtitles_on_sample() {
+    let mut session = TimelineSession::open_package(sample_root().as_ref()).expect("open");
+    let sem_bytes =
+        std::fs::read(std::path::Path::new(sample_root()).join("telemetry/semantic.jsonl"))
+            .expect("read semantic.jsonl");
+
+    let (changes, state) = session
+        .calibrate_subtitles(&sem_bytes)
+        .expect("calibrate sample");
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].original, "部暑");
+    assert_eq!(changes[0].replacement, "部署");
+
+    let cue_id = changes[0].cue_id.clone();
+    let word_idx = changes[0].word_index;
+    let find_cue = |st: &huanyu_lumen_lib::timeline_session::TimelineState, id: &str| {
+        st.ir["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["kind"] == "subtitle")
+            .unwrap()["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    let u2 = find_cue(&state, &cue_id);
+    assert_eq!(u2["payload"]["words"][word_idx]["word"], "部署");
+    assert_eq!(u2["payload"]["words"][word_idx]["corrected_from"], "部暑");
+
+    // Revert restores original ASR word and clears corrected_from.
+    let reverted = session
+        .resolve_subtitle_correction(&cue_id, word_idx, false)
+        .expect("revert");
+    let u2_rev = find_cue(&reverted, &cue_id);
+    assert_eq!(u2_rev["payload"]["words"][word_idx]["word"], "部暑");
+    assert!(u2_rev["payload"]["words"][word_idx]["corrected_from"].is_null());
+
+    // Undo restores the proposed correction; Accept locks it.
+    let undone = session.undo().expect("undo revert");
+    let u2_undo = find_cue(&undone, &cue_id);
+    assert_eq!(
+        u2_undo["payload"]["words"][word_idx]["corrected_from"],
+        "部暑"
+    );
+    let accepted = session
+        .resolve_subtitle_correction(&cue_id, word_idx, true)
+        .expect("accept");
+    let u2_acc = find_cue(&accepted, &cue_id);
+    assert_eq!(u2_acc["payload"]["words"][word_idx]["word"], "部署");
+    assert!(u2_acc["payload"]["words"][word_idx]["corrected_from"].is_null());
+
+    // Split + merge round-trip preserves valid SRT export.
+    let s0 = u2_acc["anchor"]["source"][0].as_i64().unwrap();
+    let s1 = u2_acc["anchor"]["source"][1].as_i64().unwrap();
+    let mid = (s0 + s1) / 2;
+    let split = session.split_subtitle(&cue_id, mid).expect("split cue");
+    let split_count = split.ir["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["kind"] == "subtitle")
+        .unwrap()["segments"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(split_count, 6);
+    let srt_split = lumen_ir::export_srt(&session.ir_snapshot());
+    assert!(srt_split.contains("-->"));
+
+    let merged = session
+        .merge_subtitles(&cue_id, &format!("{cue_id}_r"))
+        .expect("merge cue");
+    let merged_count = merged.ir["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["kind"] == "subtitle")
+        .unwrap()["segments"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(merged_count, 5);
+}
