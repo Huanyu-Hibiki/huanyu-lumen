@@ -1,5 +1,4 @@
-use crate::{FrameComposer, RenderError, SurfaceHost};
-use lumen_ir::Canvas;
+use crate::{FrameComposer, FrameInput, RenderError, SurfaceHost};
 
 /// Offscreen headless target for golden-image regression tests and the
 /// export pipeline (§4 seam table row 2). No window, no OS dependency.
@@ -32,7 +31,7 @@ impl SurfaceHost for OffscreenHeadlessHost {
     fn render_frame(
         &mut self,
         composer: &mut FrameComposer,
-        canvas: &Canvas,
+        input: &FrameInput,
     ) -> Result<(), RenderError> {
         let (width, height) = (self.width, self.height);
         let target = composer.device().create_texture(&wgpu::TextureDescriptor {
@@ -50,7 +49,7 @@ impl SurfaceHost for OffscreenHeadlessHost {
             view_formats: &[],
         });
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        composer.compose_background(&view, width, height, canvas)?;
+        composer.compose_frame(&view, width, height, input)?;
 
         let unpadded_bpr = width * 4;
         let padded_bpr = unpadded_bpr.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)

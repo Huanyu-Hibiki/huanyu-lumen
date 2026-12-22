@@ -6,13 +6,16 @@
 //! so that 预览 ≡ 导出 (§6.2). All dependencies point towards `lumen-ir`;
 //! OS windowing stays in the host adapters, never in the composer.
 
+mod color;
 mod composer;
+mod geometry;
 mod host_offscreen;
+mod uniforms;
 
 pub use composer::FrameComposer;
 pub use host_offscreen::OffscreenHeadlessHost;
 
-use lumen_ir::Canvas;
+use lumen_ir::{Canvas, CursorStyle, PipCorner, PipLayout, TimeUs};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
@@ -24,8 +27,80 @@ pub enum RenderError {
     Gpu(String),
     #[error("invalid background: {0}")]
     InvalidBackground(String),
+    #[error("invalid video frame: {0}")]
+    InvalidVideo(String),
     #[error("not supported by this host: {0}")]
     Unsupported(String),
+}
+
+/// One decoded NV12 frame ready for GPU upload (§6.2: Y plane `R8Unorm` +
+/// interleaved UV plane `Rg8Unorm`, half resolution). Strides exist because
+/// both CPU decoders and this crate's uploads must honour 256-byte row
+/// alignment; rows may be padded beyond `width`.
+pub struct Nv12Frame<'a> {
+    /// Luma plane width in texels.
+    pub width: u32,
+    /// Luma plane height in texels (chroma planes are width/2 × height/2).
+    pub height: u32,
+    /// Luma plane bytes, row stride `y_stride` (≥ width, multiple of 256).
+    pub y: &'a [u8],
+    pub y_stride: u32,
+    /// Interleaved Cb,Cr plane bytes, row stride `uv_stride` (multiple of 256).
+    pub uv: &'a [u8],
+    pub uv_stride: u32,
+}
+
+/// Resolved spring-camera state fed to the composer for this frame
+/// (§6.2 pass 2). Playback-time smoothing towards the IR Zoom Cue is the
+/// caller's job; the composer consumes already-resolved values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ZoomState {
+    pub center_x: f32,
+    pub center_y: f32,
+    pub scale: f32,
+}
+
+impl Default for ZoomState {
+    fn default() -> Self {
+        Self {
+            center_x: 0.5,
+            center_y: 0.5,
+            scale: 1.0,
+        }
+    }
+}
+
+/// Everything one composed frame needs (§6.2 pass sequence inputs).
+pub struct FrameInput<'a> {
+    pub canvas: &'a Canvas,
+    /// `None` composes the stage background only (no decoded frame yet).
+    pub video: Option<Nv12Frame<'a>>,
+    pub zoom: ZoomState,
+    /// Composited cursor (§6.2 pass 3); drawn on top of the card.
+    pub cursor: Option<CursorOverlay>,
+    /// Webcam PiP (§6.2 pass 4); corner resolved via `lumen-ir` avoidance.
+    pub webcam: Option<WebcamOverlay>,
+}
+
+/// Composited cursor overlay for one frame (§6.2 pass 3). `u`/`v` are
+/// *source* UV coordinates; the composer maps them through the spring
+/// camera into card space. Trajectory smoothing already happened upstream
+/// (`CursorStyle.smoothing` is informational here).
+pub struct CursorOverlay {
+    pub u: f32,
+    pub v: f32,
+    pub style: CursorStyle,
+    /// Click ripple progress 0→1; `None` = no recent click.
+    pub ripple: Option<f32>,
+}
+
+/// Webcam PiP request for one frame (§6.2 pass 4). The composer resolves
+/// the corner through `lumen-ir` `solve_webcam_corner` (hysteresis + scoring).
+pub struct WebcamOverlay {
+    pub preferred: PipCorner,
+    /// How long the preferred corner has been obstructed (µs).
+    pub dwell_us: TimeUs,
+    pub layout: PipLayout,
 }
 
 /// Platform surface binding seam (§4): surface creation, resize sync and —
@@ -39,12 +114,12 @@ pub trait SurfaceHost {
 
     fn resize(&mut self, width: u32, height: u32);
 
-    /// Compose one frame from `canvas` state onto this host's target
+    /// Compose one frame from [`FrameInput`] onto this host's target
     /// through the shared [`FrameComposer`] shader graph.
     fn render_frame(
         &mut self,
         composer: &mut FrameComposer,
-        canvas: &Canvas,
+        input: &FrameInput,
     ) -> Result<(), RenderError>;
 
     /// Tightly packed RGBA8 (sRGB-encoded) snapshot of the last composed frame.

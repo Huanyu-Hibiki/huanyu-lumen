@@ -14,7 +14,7 @@
 //! Misses: passes 2–4 composition (later slices), live-surface parity.
 
 use lumen_ir::{Background, BackgroundKind, Canvas};
-use lumen_render::{FrameComposer, OffscreenHeadlessHost, SurfaceHost};
+use lumen_render::{FrameComposer, FrameInput, OffscreenHeadlessHost, SurfaceHost, ZoomState};
 
 fn sample_canvas() -> Canvas {
     Canvas {
@@ -37,8 +37,17 @@ fn sample_canvas() -> Canvas {
 fn offscreen_host_composes_gradient_background_golden() {
     let mut composer = FrameComposer::new_headless().expect("headless GPU context");
     let mut host = OffscreenHeadlessHost::new(1920, 1080);
-    host.render_frame(&mut composer, &sample_canvas())
-        .expect("compose background pass");
+    host.render_frame(
+        &mut composer,
+        &FrameInput {
+            canvas: &sample_canvas(),
+            video: None,
+            zoom: ZoomState::default(),
+            cursor: None,
+            webcam: None,
+        },
+    )
+    .expect("compose background pass");
     let rgba = host.readback_rgba().expect("offscreen readback");
 
     assert_eq!(rgba.len(), (1920 * 1080 * 4) as usize, "RGBA8 size");
