@@ -7,6 +7,9 @@
 //! colour math the GPU composer expects (NV12, BT.709 limited range).
 
 pub mod audio;
+pub mod audio_capture;
+mod audio_wav;
+pub mod camera;
 pub mod color;
 pub mod decoder;
 pub mod encoder;
@@ -19,6 +22,15 @@ pub mod ssim;
 pub mod wav;
 
 pub use audio::{AudioClock, AudioError};
+pub use audio_capture::{
+    AudioCaptureError, AudioCaptureReport, AudioTrackKind, CAPTURE_SAMPLE_RATE, LinearResampler,
+    WasapiAudioCapture, WavStreamWriter, WavWriteSummary, repair_wav_header,
+};
+pub use camera::{
+    CameraDeviceInfo, CameraError, CameraFrame, CameraInfo, CameraSource, SyntheticCameraSource,
+};
+#[cfg(windows)]
+pub use camera::{MfCameraSource, list_cameras};
 pub use decoder::{DecodedFrame, DecoderError, DecoderInfo, FrameDecoder, open_decoder};
 pub use encoder::{EncoderConfig, EncoderError, NullEncoder, VideoEncoder};
 pub use engine::{

@@ -9,22 +9,43 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use lumen_ir::{
-    Background, BackgroundKind, Canvas, CursorStyle, DirProjectStore, Generator, Manifest,
-    Material, MaterialKind, Payload, ProjectIr, ProjectPackage, ProjectStore, SCHEMA_VERSION,
-    Segment, SegmentAnchor, Telemetry, TimeUs, Track, TrackKind, Transcript, sha256,
+    DirProjectStore, Generator, Manifest, ProjectIr, ProjectPackage, ProjectStore, SCHEMA_VERSION,
+    sha256,
 };
-use lumen_media::{Mp4Remuxer, RemuxReport, open_decoder};
+use lumen_media::{Mp4Remuxer, RemuxReport, open_decoder, repair_wav_header};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::CaptureError;
-use crate::finalize_derive::{build_step_segments, build_zoom_segments, load_clicks_and_windows};
+use crate::finalize_derive::{
+    build_project_ir, build_step_segments, build_zoom_segments, load_clicks_and_windows,
+};
 use crate::segmented::list_committed_segments;
+use crate::sync::{SyncReport, TrackSyncMetrics, evaluate_sync};
 
 pub const RECORDING_DIR: &str = ".recording";
 pub const SESSION_META_REL: &str = ".recording/session.json";
 pub const SEGMENTS_SUBDIR: &str = ".recording/segments";
 pub const GENERATOR_NAME: &str = "huanyu-lumen-capture";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordedCameraTrack {
+    pub rel_path: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub duration_us: i64,
+    pub origin_us: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordedAudioTrack {
+    pub rel_path: String,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub duration_us: i64,
+    pub origin_us: i64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionMeta {
@@ -34,6 +55,10 @@ pub struct SessionMeta {
     pub height: u32,
     pub screen_origin_us: i64,
     pub encoder_backend: String,
+    #[serde(default)]
+    pub mic_origin_us: Option<i64>,
+    #[serde(default)]
+    pub system_origin_us: Option<i64>,
 }
 
 pub struct FinalizeInput {
@@ -45,6 +70,9 @@ pub struct FinalizeInput {
     pub screen_origin_us: i64,
     pub encoder_backend: String,
     pub segments: Vec<PathBuf>,
+    pub camera: Option<RecordedCameraTrack>,
+    pub mic: Option<RecordedAudioTrack>,
+    pub system_audio: Option<RecordedAudioTrack>,
 }
 
 pub struct FinalizedPackage {
@@ -52,6 +80,7 @@ pub struct FinalizedPackage {
     pub manifest: Manifest,
     pub ir: ProjectIr,
     pub remux: RemuxReport,
+    pub sync_report: SyncReport,
 }
 
 /// Drops any malformed/truncated trailing line left by a hard crash.
@@ -99,11 +128,28 @@ pub fn sanitize_jsonl_file(path: &Path) -> Result<(), CaptureError> {
 pub fn filter_readable_segments(segments: &[PathBuf]) -> Vec<PathBuf> {
     segments
         .iter()
-        .filter(|path| {
-            open_decoder(path)
-                .ok()
-                .and_then(|mut dec| dec.read_sequential().ok().flatten())
-                .is_some()
+        .filter(|path| match open_decoder(path) {
+            Ok(mut dec) => match dec.read_sequential() {
+                Ok(Some(_)) => true,
+                Ok(None) => {
+                    eprintln!("[lumen-capture] skip empty segment: {}", path.display());
+                    false
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[lumen-capture] skip unreadable segment {}: {e}",
+                        path.display()
+                    );
+                    false
+                }
+            },
+            Err(e) => {
+                eprintln!(
+                    "[lumen-capture] skip unopenable segment {}: {e}",
+                    path.display()
+                );
+                false
+            }
         })
         .cloned()
         .collect()
@@ -138,91 +184,19 @@ pub fn finalize_recording(
     let zoom_segs = build_zoom_segments(&clicks, &window_times, duration_us);
     let step_segs = build_step_segments(&clicks, duration_us);
 
-    let mut materials = BTreeMap::new();
-    materials.insert(
-        "m_screen".to_owned(),
-        Material {
-            kind: MaterialKind::ScreenVideo,
-            rel_path: screen_rel.to_owned(),
-            width: Some(input.width),
-            height: Some(input.height),
-            sample_rate: None,
-            channels: None,
-            duration_us: TimeUs(duration_us),
-            origin_us: TimeUs(input.screen_origin_us.max(0)),
-            has_cursor_baked: Some(false),
-        },
+    let ir = build_project_ir(
+        input,
+        screen_rel,
+        input_rel,
+        semantic_rel,
+        duration_us,
+        zoom_segs,
+        step_segs,
     );
-
-    let ir = ProjectIr {
-        schema_version: SCHEMA_VERSION,
-        project_id: input.project_id.clone(),
-        canvas: Canvas {
-            width: input.width,
-            height: input.height,
-            fps: input.fps.max(1),
-            aspect: "16:9".into(),
-            background: Background {
-                kind: BackgroundKind::Gradient,
-                angle_deg: 135,
-                stops: vec!["#131b2e".into(), "#090d17".into()],
-            },
-            padding_ratio: 0.06,
-            corner_radius_px: 16.0,
-            shadow_intensity: 0.35,
-        },
-        materials,
-        telemetry: Telemetry {
-            input: input_rel.into(),
-            semantic: semantic_rel.into(),
-        },
-        transcript: Transcript {
-            rel_path: "transcript/raw.json".into(),
-            model: "none".into(),
-            engine: "none".into(),
-        },
-        tracks: vec![
-            Track {
-                id: "t_main".into(),
-                kind: TrackKind::MainVideo,
-                segments: vec![Segment {
-                    id: "s1".into(),
-                    anchor: SegmentAnchor::Media {
-                        material_id: "m_screen".into(),
-                        source: [TimeUs(0), TimeUs(duration_us)],
-                        speed: 1.0,
-                    },
-                    payload: Payload::Plain,
-                }],
-            },
-            Track {
-                id: "t_zoom".into(),
-                kind: TrackKind::Zoom,
-                segments: zoom_segs,
-            },
-            Track {
-                id: "t_sub".into(),
-                kind: TrackKind::Subtitle,
-                segments: Vec::new(),
-            },
-            Track {
-                id: "t_step".into(),
-                kind: TrackKind::Step,
-                segments: step_segs,
-            },
-        ],
-        cursor: CursorStyle {
-            visible: true,
-            smoothing: 0.35,
-            size_scale: 1.15,
-            click_ripple: true,
-        },
-        markers: Vec::new(),
-    };
 
     let mut store = DirProjectStore::open(&input.project_root);
     store.save(&ir)?;
-    let encoder_profile = BTreeMap::from([
+    let mut encoder_profile = BTreeMap::from([
         ("video".into(), input.encoder_backend.clone()),
         ("gop_us".into(), "1000000".into()),
         ("screen_fps".into(), input.fps.max(1).to_string()),
@@ -232,6 +206,24 @@ pub fn finalize_recording(
     let mut files = BTreeMap::new();
     for rel in [screen_rel, input_rel, semantic_rel] {
         files.insert(rel.to_owned(), sha256(&store.read(rel)?));
+    }
+    if let Some(cam) = &input.camera {
+        encoder_profile.insert("camera_fps".into(), cam.fps.to_string());
+        files.insert(cam.rel_path.clone(), sha256(&store.read(&cam.rel_path)?));
+    }
+    if let Some(mic) = &input.mic {
+        encoder_profile.insert(
+            "audio_mic".into(),
+            format!("pcm-s16le-{}-{}ch", mic.sample_rate, mic.channels),
+        );
+        files.insert(mic.rel_path.clone(), sha256(&store.read(&mic.rel_path)?));
+    }
+    if let Some(sys) = &input.system_audio {
+        encoder_profile.insert(
+            "audio_system".into(),
+            format!("pcm-s16le-{}-{}ch", sys.sample_rate, sys.channels),
+        );
+        files.insert(sys.rel_path.clone(), sha256(&store.read(&sys.rel_path)?));
     }
     let manifest = Manifest {
         schema_version: SCHEMA_VERSION,
@@ -247,11 +239,36 @@ pub fn finalize_recording(
     store.write_atomic("manifest.json", &manifest_bytes)?;
     ProjectPackage::open_and_verify(&store)?;
     let _ = std::fs::remove_dir_all(input.project_root.join(RECORDING_DIR));
+    let sync_report = evaluate_sync(
+        &[TrackSyncMetrics {
+            name: "screen",
+            origin_us: input.screen_origin_us.max(0),
+            duration_us,
+            clock_drift_us: 0,
+        }],
+        &[],
+    );
     Ok(FinalizedPackage {
         root: input.project_root.clone(),
         manifest,
         ir,
         remux,
+        sync_report,
+    })
+}
+
+fn recover_audio_track(
+    project_root: &Path,
+    rel_path: &str,
+    origin_us: i64,
+) -> Option<RecordedAudioTrack> {
+    let summary = repair_wav_header(&project_root.join(rel_path)).ok()??;
+    (summary.duration_us > 0).then(|| RecordedAudioTrack {
+        rel_path: rel_path.to_owned(),
+        sample_rate: summary.sample_rate,
+        channels: u32::from(summary.channels),
+        duration_us: summary.duration_us,
+        origin_us: origin_us.max(0),
     })
 }
 
@@ -280,6 +297,16 @@ pub fn recover_recording(
         meta.width = dec.info().width;
         meta.height = dec.info().height;
     }
+    let mic = recover_audio_track(
+        project_root,
+        "media/mic.wav",
+        meta.mic_origin_us.unwrap_or(0),
+    );
+    let system_audio = recover_audio_track(
+        project_root,
+        "media/system.wav",
+        meta.system_origin_us.unwrap_or(0),
+    );
     finalize_recording(
         &FinalizeInput {
             project_root: project_root.to_path_buf(),
@@ -290,6 +317,9 @@ pub fn recover_recording(
             screen_origin_us: meta.screen_origin_us,
             encoder_backend: meta.encoder_backend,
             segments: readable,
+            camera: None,
+            mic,
+            system_audio,
         },
         remuxer,
     )
@@ -303,6 +333,8 @@ fn default_meta() -> SessionMeta {
         height: 0,
         screen_origin_us: 0,
         encoder_backend: "recovered-mf".into(),
+        mic_origin_us: None,
+        system_origin_us: None,
     }
 }
 

@@ -78,6 +78,9 @@ fn finalize_builds_verified_package_and_clamps_late_clicks() {
             screen_origin_us: 12_345,
             encoder_backend: summary.backend_label.unwrap_or_else(|| "mf".into()),
             segments: summary.committed,
+            camera: None,
+            mic: None,
+            system_audio: None,
         },
         &MfStreamCopyRemuxer,
     )
@@ -147,6 +150,8 @@ fn recover_after_abort_and_truncated_jsonl_produces_verified_package() {
         height: 240,
         screen_origin_us: 0,
         encoder_backend: "mf-test".into(),
+        mic_origin_us: None,
+        system_origin_us: None,
     };
     store
         .write_atomic(SESSION_META_REL, &serde_json::to_vec(&meta).unwrap())

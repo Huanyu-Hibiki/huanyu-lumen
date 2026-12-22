@@ -112,12 +112,12 @@ pub(crate) fn run_recorder_loop(
     let mut click_seq = 0_usize;
     let fps = config.fps.max(1);
     let frame_pts = |idx: usize| -> i64 { (idx as i64 * 1_000_000) / i64::from(fps) };
-    let session_start_us = clock.since_us(&origin);
 
     let mut writer: Option<SegmentedScreenWriter> = None;
     let mut latest_nv12: Option<Vec<u8>> = None;
     let (mut width, mut height) = (0_u32, 0_u32);
     let mut screen_origin_us = 0_i64;
+    let mut video_anchor_us: Option<i64> = None;
     let mut frames_encoded = 0_usize;
     let mut frames_captured = 0_u64;
 
@@ -148,7 +148,9 @@ pub(crate) fn run_recorder_loop(
                     }
                     width = frame.width;
                     height = frame.height;
-                    screen_origin_us = frame.t_us.max(0);
+                    let anchor = frame.t_us.max(0);
+                    screen_origin_us = anchor;
+                    video_anchor_us = Some(anchor);
                     let w = SegmentedScreenWriter::new(
                         SegmentWriterConfig {
                             segments_dir: segments_dir.clone(),
@@ -168,7 +170,8 @@ pub(crate) fn run_recorder_loop(
                     latest_nv12 = Some(bgra_to_nv12(&frame.bgra, width as usize, height as usize));
                 }
             }
-            let elapsed_us = (clock.since_us(&origin) - session_start_us).max(0);
+            let anchor = video_anchor_us.unwrap_or_else(|| clock.since_us(&origin));
+            let elapsed_us = (clock.since_us(&origin) - anchor).max(0);
             if let Some(nv12) = latest_nv12.as_deref()
                 && let Some(w) = writer.as_mut()
             {
@@ -187,12 +190,13 @@ pub(crate) fn run_recorder_loop(
                             height,
                             screen_origin_us,
                             encoder_backend: label.to_owned(),
+                            mic_origin_us: None,
+                            system_origin_us: None,
                         },
                     );
                 }
             }
-            let wait_us = (frame_pts(frames_encoded)
-                - (clock.since_us(&origin) - session_start_us))
+            let wait_us = (frame_pts(frames_encoded) - (clock.since_us(&origin) - anchor))
                 .clamp(1_000, 15_000);
             std::thread::sleep(Duration::from_micros(wait_us as u64));
         }

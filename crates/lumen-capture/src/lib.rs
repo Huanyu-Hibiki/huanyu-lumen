@@ -5,6 +5,7 @@
 //! [`ProjectPackage::open_and_verify`] like the sample does. Time fields are
 //! raw `i64` microseconds everywhere (时间铁律).
 
+mod camera_worker;
 pub mod classify;
 pub mod clock;
 pub mod finalize;
@@ -16,15 +17,16 @@ pub mod segmented;
 pub mod semantic;
 pub mod session;
 mod session_worker;
+pub mod sync;
 pub mod telemetry;
 pub mod wgc;
 
 pub use classify::{RectPx, control_type_english, is_named, sane_bounds};
 pub use clock::{QpcClock, QpcOrigin};
 pub use finalize::{
-    FinalizeInput, FinalizedPackage, GENERATOR_NAME, RECORDING_DIR, SEGMENTS_SUBDIR,
-    SESSION_META_REL, SessionMeta, filter_readable_segments, finalize_recording, recover_recording,
-    sanitize_jsonl_file,
+    FinalizeInput, FinalizedPackage, GENERATOR_NAME, RECORDING_DIR, RecordedAudioTrack,
+    RecordedCameraTrack, SEGMENTS_SUBDIR, SESSION_META_REL, SessionMeta, filter_readable_segments,
+    finalize_recording, recover_recording, sanitize_jsonl_file,
 };
 pub use mouse::{MouseTracker, MouseTrackerHandle, primary_monitor_map};
 pub use probe::{ElementInfo, PROBE_THROTTLE, UiaProbe};
@@ -35,6 +37,9 @@ pub use segmented::{
 };
 pub use semantic::{SemanticHit, SemanticOutcome, SemanticProbe, missing_semantic_line};
 pub use session::{RecordingSession, SessionConfig};
+pub use sync::{
+    MAX_AV_SYNC_DRIFT_US, SyncReport, TrackSyncMetrics, evaluate_sync, nearest_frame_offset_us,
+};
 pub use telemetry::{ScreenMap, TelemetryEvent, TelemetryWriter, telemetry_line};
 pub use wgc::{WgcFrame, WinWgcCapture};
 
@@ -46,6 +51,10 @@ pub enum CaptureError {
     Io(#[from] std::io::Error),
     #[error("media: {0}")]
     Media(#[from] lumen_media::EncoderError),
+    #[error("audio: {0}")]
+    Audio(#[from] lumen_media::AudioCaptureError),
+    #[error("camera: {0}")]
+    Camera(#[from] lumen_media::CameraError),
     #[error("remux: {0}")]
     Remux(#[from] lumen_media::RemuxError),
     #[error("package: {0}")]
