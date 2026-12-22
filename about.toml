@@ -17,4 +17,6 @@ accepted = [
     "CC0-1.0",
     # 仅因 cargo-about 无"跳过 workspace 成员"开关而接受；模板 about.hbs 会把自有 crate 的 AGPL 段落排除。
     "AGPL-3.0-only",
+    # MPL-2.0 定向例外（ADR-0009）：仅 tauri 硬依赖 5 crate 的 NOTICE 文本收录；能否引入由 deny.toml 例外决定。
+    "MPL-2.0",
 ]

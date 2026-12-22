@@ -132,6 +132,39 @@ pub struct WinPreviewSurfaceHost {
     configured: (u32, u32),
 }
 
+/// CSS-px slot (React-measured) mapped to physical pixels (× dpr, rounded)
+/// and applied to the child window relative to the parent client area,
+/// keeping the bottom sibling z-order.
+pub fn place_child_slot(
+    child_hwnd: isize,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    dpr: f64,
+) -> Result<(), RenderError> {
+    // Same rounding per edge as the E5' spike (`apply_slot`); JS `Math.round`
+    // and Rust `f64::round` agree for positive CSS values.
+    let (px, py) = ((x * dpr).round() as i32, (y * dpr).round() as i32);
+    let (pw, ph) = (
+        (width * dpr).round().max(1.0) as i32,
+        (height * dpr).round().max(1.0) as i32,
+    );
+    unsafe {
+        SetWindowPos(
+            HWND(child_hwnd as *mut _),
+            Some(HWND_BOTTOM),
+            px,
+            py,
+            pw,
+            ph,
+            SWP_NOACTIVATE,
+        )
+        .map_err(|e| RenderError::Window(e.to_string()))?;
+    }
+    Ok(())
+}
+
 impl WinPreviewSurfaceHost {
     /// Creates the child preview window under `parent_hwnd` and prepares the
     /// wgpu surface. Slot positioning (CSS px 脳 DPI 鈫?physical px) is the
@@ -178,6 +211,12 @@ impl WinPreviewSurfaceHost {
     /// surface, so the compositor and the swapchain share one device.
     pub fn build_composer(&self) -> Result<FrameComposer, RenderError> {
         FrameComposer::new_on_adapter(&self.adapter)
+    }
+
+    /// The child preview HWND as an integer (`!Send`-safe crossing), for
+    /// slot placement from other threads via [`place_child_slot`].
+    pub fn child_hwnd(&self) -> isize {
+        self.hwnd
     }
 
     /// `GetClientRect` of the child window in physical pixels.

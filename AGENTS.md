@@ -12,7 +12,7 @@
 - 术语：`GLOSSARY.md` · 决策记录：`docs/adr/0001–0008`
 
 ## 硬约束
-- **许可**：产品 `AGPL-3.0-only` + CLA/DCO；第三方依赖仅限 MIT/Apache/BSD/Zlib/ISC/OFL 白名单（`cargo deny check` 门禁）；FFmpeg 仅限严格 LGPL 动态库（`xtask` 校验零 `--enable-gpl|--enable-nonfree|libx264|libx265`）。
+- **许可**：产品 `AGPL-3.0-only` + CLA/DCO；第三方依赖仅限 MIT/Apache/BSD/Zlib/ISC/OFL 白名单 + MPL-2.0 定向例外（仅 tauri 硬依赖 5 crate，ADR-0009）（`cargo deny check` 门禁）；FFmpeg 仅限严格 LGPL 动态库（`xtask` 校验零 `--enable-gpl|--enable-nonfree|libx264|libx265`）。
 - **洁净室**：不抄 OBS / Recordly / Cap / 闭源产品的源码、着色器与资源。
 - **时间铁律**：全链路时间字段一律 `i64` 微秒；衍生轨（zoom/subtitle/step/annotation/markers）持久化 `SourceAnchor`，绝不存成片 `target` 坐标。
 - **依赖方向**：一切依赖只指向 `lumen-ir`；`lumen-ir` 零 OS/GPU/异步运行时依赖。

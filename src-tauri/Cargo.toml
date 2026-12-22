@@ -1,0 +1,35 @@
+[package]
+name = "huanyu-lumen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "huanyu-lumen desktop shell (Tauri 2 + Rust wgpu unified compositor + React)"
+
+[lib]
+name = "huanyu_lumen_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+# Production assets (embedded `frontendDist`) instead of `devUrl`. Plain `cargo build`
+# never enables this on its own, which left the spike loading http://localhost:1420.
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+lumen-ir = { workspace = true }
+lumen-render = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { version = "2", features = ["macos-private-api"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }

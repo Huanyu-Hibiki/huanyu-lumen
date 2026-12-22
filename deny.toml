@@ -43,6 +43,26 @@ allow = [
 # 白名单之外的任何许可（含 GPL / LGPL / AGPL 全家族、SSPL、BUSL 等 copyleft 与源码可用许可）
 # 一律拒绝——cargo-deny 0.16+ 已移除 `[licenses] deny` 列表，未列入 allow 即为 deny。
 
+# MPL-2.0 定向例外（ADR-0009，所有者 2026-12-22 裁决）：仅限 Tauri 2（决策 T4）
+# 硬依赖的 5 个 crate——tauri-utils→dom_query（配置解析）与 dirs（路径解析）。
+# 白名单原则不变，其余 MPL crate 仍然拒绝；MPL-2.0 为 file-level copyleft，
+# 未修改文件只需保留声明，对 AGPL-only 产品与双重许可无传染。
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+name = "cssparser"
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+name = "cssparser-macros"
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+name = "dtoa-short"
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+name = "selectors"
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+name = "option-ext"
+
 [licenses.private]
 # workspace 自有 crate 一律 publish = false 且为 AGPL-3.0-only，不参与依赖许可检查；
 # 这道门禁只看第三方。FFmpeg 以严格 LGPL **动态库**形式存在，不是 Rust crate，由

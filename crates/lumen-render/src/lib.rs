@@ -17,7 +17,7 @@ mod uniforms;
 pub use composer::FrameComposer;
 pub use host_offscreen::OffscreenHeadlessHost;
 #[cfg(windows)]
-pub use host_windows::WinPreviewSurfaceHost;
+pub use host_windows::{WinPreviewSurfaceHost, place_child_slot};
 
 use lumen_ir::{Canvas, CursorStyle, PipCorner, PipLayout, TimeUs};
 

@@ -122,3 +122,39 @@ fn win_preview_host_creates_child_presents_and_rejects_readback() {
         .render_frame(&mut composer, &input)
         .expect("offscreen still works after surface composition");
 }
+
+/// Contract: a React-measured CSS-px slot maps to physical pixels (× dpr,
+/// rounded per edge) and lands on the child window within 1 px of the
+/// expected rect, keeping `HWND_BOTTOM`.
+#[test]
+fn place_child_slot_maps_css_to_physical_within_1px() {
+    let parent = create_test_parent(400, 260);
+    let host = WinPreviewSurfaceHost::new(parent).expect("windows preview host");
+    let _ = host.build_composer().expect("composer");
+    let child = host.child_hwnd();
+
+    // Hand-computed mapping: ×1.25 → (13.125, 25.3125, 375.9375, 210.9375)
+    // → rounded (13, 25, 376, 211).
+    lumen_render::place_child_slot(child, 10.5, 20.25, 300.75, 168.75, 1.25).expect("place slot");
+
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    unsafe {
+        let mut origin = POINT { x: 0, y: 0 };
+        let _ = ClientToScreen(HWND(parent as *mut _), &mut origin);
+        let mut rc = RECT::default();
+        let _ = GetWindowRect(HWND(child as *mut _), &mut rc);
+        let actual: [i32; 4] = [
+            rc.left - origin.x,
+            rc.top - origin.y,
+            rc.right - rc.left,
+            rc.bottom - rc.top,
+        ];
+        let expected = [13, 25, 376, 211];
+        for (i, (a, e)) in actual.into_iter().zip(expected).enumerate() {
+            let delta = (a - e).abs();
+            assert!(delta <= 1, "axis {i}: got {a} want {e} (Δ{delta})");
+        }
+    }
+}
