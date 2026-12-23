@@ -85,6 +85,9 @@ pub(crate) fn build_state(session: &EditorSession) -> TimelineState {
                             ("subtitle", preview)
                         }
                         lumen_ir::Payload::Step { title, .. } => ("step", title.clone()),
+                        lumen_ir::Payload::Annotation { kind, .. } => {
+                            ("annotation", format!("{kind:?}").to_lowercase())
+                        }
                         _ => ("media", seg.id.clone()),
                     };
                     SegmentView {

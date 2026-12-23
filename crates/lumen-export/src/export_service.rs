@@ -59,6 +59,7 @@ pub(crate) struct ExportFrameSpec {
     pub(crate) source_us: i64,
     pub(crate) zoom: ZoomState,
     pub(crate) webcam: Option<WebcamOverlay>,
+    pub(crate) annotations: Vec<lumen_render::AnnotationOverlay>,
     pub(crate) subtitle: Option<lumen_render::SubtitleOverlay>,
 }
 
@@ -118,6 +119,7 @@ pub fn export_segment(
                 source_us: pts_us,
                 zoom: ZoomState::default(),
                 webcam: None,
+                annotations: Vec::new(),
                 subtitle: None,
             }
         })
@@ -203,6 +205,7 @@ pub(crate) fn run_export_pipeline(
                     zoom: item.spec.zoom,
                     cursor: None,
                     webcam: item.spec.webcam,
+                    annotations: &item.spec.annotations,
                     subtitle: item.spec.subtitle,
                 };
                 let t0 = Instant::now();

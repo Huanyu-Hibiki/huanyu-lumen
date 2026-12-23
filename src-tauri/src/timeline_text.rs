@@ -200,4 +200,41 @@ impl TimelineSession {
         })?;
         Ok(self.state())
     }
+
+    pub fn add_annotation(
+        &mut self,
+        source_start_us: i64,
+        source_end_us: i64,
+        kind: lumen_ir::AnnotationKind,
+        rect: [f32; 4],
+        color: &str,
+        strength: f32,
+    ) -> Result<TimelineState, TimelineSessionError> {
+        let ir = self.session_ir();
+        let mat_id = ir
+            .materials
+            .iter()
+            .find(|(_, m)| m.kind == MaterialKind::ScreenVideo)
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| "m_screen".into());
+        let mut n = 1_usize;
+        let id = loop {
+            let candidate = format!("ann_{n}");
+            if ir.segment(&candidate).is_none() {
+                break candidate;
+            }
+            n += 1;
+        };
+        let segment = lumen_ir::annotation_from_rect(
+            id,
+            mat_id,
+            [TimeUs(source_start_us), TimeUs(source_end_us)],
+            kind,
+            rect,
+            color,
+            strength,
+        );
+        self.commit(Command::UpsertAnnotation { segment })?;
+        Ok(self.state())
+    }
 }

@@ -59,6 +59,7 @@ fn bgra_and_rgba_targets_match_byte_for_byte() {
         zoom: ZoomState::default(),
         cursor: None,
         webcam: None,
+        annotations: &[],
         subtitle: None,
     };
 

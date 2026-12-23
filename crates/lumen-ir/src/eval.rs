@@ -7,7 +7,7 @@ use crate::framing::{
     VIEWPORT_FILL, WEBCAM_DWELL_HYSTERESIS_US,
 };
 use crate::model::{AnchorKind, ProjectIr, Segment, SegmentAnchor, SourceAnchor, TrackKind};
-use crate::payload::{Payload, ZoomOrigin};
+use crate::payload::{AnnotationKind, Payload, ZoomOrigin};
 use crate::projection::segment_timeline_length;
 use crate::time::TimeUs;
 
@@ -111,6 +111,96 @@ pub fn eval_subtitle(ir: &ProjectIr, timeline_us: TimeUs) -> Option<EvaluatedSub
         });
     }
     None
+}
+
+/// Resolved active annotation overlay on `TrackKind::Annotation` for one frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvaluatedAnnotation {
+    pub kind: AnnotationKind,
+    pub rect: [f32; 4],
+    pub color: String,
+    pub strength: f32,
+}
+
+/// Evaluates all active annotations on `material_id` at `source_us`.
+pub fn eval_annotations(
+    ir: &ProjectIr,
+    material_id: &str,
+    source_us: TimeUs,
+) -> Vec<EvaluatedAnnotation> {
+    let Some(track) = ir.track(TrackKind::Annotation) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for seg in &track.segments {
+        let (
+            SegmentAnchor::Derived { anchor },
+            Payload::Annotation {
+                kind,
+                rect,
+                color,
+                strength,
+            },
+        ) = (&seg.anchor, &seg.payload)
+        else {
+            continue;
+        };
+        if anchor.material_id == material_id
+            && source_us.0 >= anchor.source[0].0
+            && source_us.0 <= anchor.source[1].0
+        {
+            out.push(EvaluatedAnnotation {
+                kind: *kind,
+                rect: *rect,
+                color: color.clone(),
+                strength: *strength,
+            });
+        }
+    }
+    out
+}
+
+/// Builds a clamped annotation segment anchored strictly in `Source Time`.
+pub fn annotation_from_rect(
+    id: impl Into<String>,
+    material_id: impl Into<String>,
+    source: [TimeUs; 2],
+    kind: AnnotationKind,
+    rect: [f32; 4],
+    color: impl Into<String>,
+    strength: f32,
+) -> Segment {
+    let clamped = match kind {
+        AnnotationKind::Blur | AnnotationKind::Mosaic | AnnotationKind::Highlight => {
+            let x = rect[0].clamp(0.0, 1.0);
+            let y = rect[1].clamp(0.0, 1.0);
+            let w = rect[2].clamp(0.0, 1.0 - x);
+            let h = rect[3].clamp(0.0, 1.0 - y);
+            [x, y, w, h]
+        }
+        AnnotationKind::Arrow => [
+            rect[0].clamp(0.0, 1.0),
+            rect[1].clamp(0.0, 1.0),
+            rect[2].clamp(0.0, 1.0),
+            rect[3].clamp(0.0, 1.0),
+        ],
+    };
+    Segment {
+        id: id.into(),
+        anchor: SegmentAnchor::Derived {
+            anchor: SourceAnchor {
+                kind: AnchorKind::Source,
+                material_id: material_id.into(),
+                source,
+            },
+        },
+        payload: Payload::Annotation {
+            kind,
+            rect: clamped,
+            color: color.into(),
+            strength: strength.clamp(0.05, 1.0),
+        },
+    }
 }
 
 /// Builds a `user_manual`-locked zoom cue from a normalized canvas marquee rect.

@@ -65,6 +65,11 @@ pub enum IrError {
         segment_id: String,
         reason: &'static str,
     },
+    #[error("invalid annotation segment `{segment_id}`: {reason}")]
+    InvalidAnnotation {
+        segment_id: String,
+        reason: &'static str,
+    },
     #[error("nothing to undo")]
     NothingToUndo,
     #[error("nothing to redo")]

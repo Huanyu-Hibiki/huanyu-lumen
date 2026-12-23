@@ -82,6 +82,7 @@ fn frame_input<'a>(canvas: &'a Canvas, nv: &'a SolidNv12, zoom: ZoomState) -> Fr
         zoom,
         cursor: None,
         webcam: None,
+        annotations: &[],
         subtitle: None,
     }
 }

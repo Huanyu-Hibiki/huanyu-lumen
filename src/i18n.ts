@@ -27,12 +27,20 @@ const STRINGS = {
     exportDoneStatus: "已导出",
     exportFailedStatus: "导出失败",
     canvasMarqueeHint: "在预览画面拖拽框选可新增手动缩放（已锁定）",
+    canvasAnnotationHint: "在预览画面拖拽可新增标注（锚定源时间）",
+    canvasToolLabel: "画布工具",
+    toolZoom: "框选缩放",
+    toolMosaic: "马赛克打码",
+    toolBlur: "模糊打码",
+    toolHighlight: "高亮框",
+    toolArrow: "箭头标注",
     trackMainVideo: "主画面",
     trackCamera: "人像",
     trackAudio: "音频",
     trackZoom: "缩放",
     trackSubtitle: "字幕",
     trackStep: "步骤",
+    trackAnnotation: "标注",
     tabTranscript: "文字稿",
     tabSteps: "步骤",
     noSteps: "暂无步骤",
@@ -117,12 +125,20 @@ const STRINGS = {
     exportDoneStatus: "Exported",
     exportFailedStatus: "Export failed",
     canvasMarqueeHint: "Drag on the preview slot to add a manual zoom cue (locked)",
+    canvasAnnotationHint: "Drag on the preview slot to add an annotation (source-anchored)",
+    canvasToolLabel: "Tool",
+    toolZoom: "Zoom marquee",
+    toolMosaic: "Mosaic redact",
+    toolBlur: "Blur redact",
+    toolHighlight: "Highlight box",
+    toolArrow: "Arrow",
     trackMainVideo: "Main",
     trackCamera: "Camera",
     trackAudio: "Audio",
     trackZoom: "Zoom",
     trackSubtitle: "Subtitle",
     trackStep: "Steps",
+    trackAnnotation: "Annotations",
     tabTranscript: "Transcript",
     tabSteps: "Steps",
     noSteps: "No steps",
@@ -207,6 +223,8 @@ export function trackLabel(lang: Lang, kind: string): string {
       return t(lang, "trackSubtitle");
     case "step":
       return t(lang, "trackStep");
+    case "annotation":
+      return t(lang, "trackAnnotation");
     default:
       return kind;
   }

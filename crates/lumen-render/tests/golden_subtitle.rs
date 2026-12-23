@@ -74,6 +74,7 @@ fn renders_bilingual_two_line_subtitle_with_active_word_highlight_deterministica
         zoom: ZoomState::default(),
         cursor: None,
         webcam: None,
+        annotations: &[],
         subtitle: None,
     };
     host.render_frame(&mut composer, &plain_input)
@@ -106,6 +107,7 @@ fn renders_bilingual_two_line_subtitle_with_active_word_highlight_deterministica
         zoom: ZoomState::default(),
         cursor: None,
         webcam: None,
+        annotations: &[],
         subtitle: Some(sub_w0),
     };
     host.render_frame(&mut composer, &input_w0)
@@ -127,6 +129,7 @@ fn renders_bilingual_two_line_subtitle_with_active_word_highlight_deterministica
         zoom: ZoomState::default(),
         cursor: None,
         webcam: None,
+        annotations: &[],
         subtitle: Some(sub_w3),
     };
     host.render_frame(&mut composer, &input_w3).expect("sub w3");
@@ -173,6 +176,7 @@ fn renders_bilingual_two_line_subtitle_with_active_word_highlight_deterministica
         zoom: ZoomState::default(),
         cursor: None,
         webcam: None,
+        annotations: &[],
         subtitle: Some(long_sub),
     };
     host.render_frame(&mut composer, &long_input)

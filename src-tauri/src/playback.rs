@@ -202,7 +202,9 @@ pub(crate) fn render_loop(
         }
 
         // Borrow `&ProjectIr` inside `try_lock` (never clone the whole IR at 60 Hz).
-        let (canvas, source_us, zoom, webcam, subtitle) = if let Ok(guard) = timeline.try_lock() {
+        let (canvas, source_us, zoom, webcam, annotations, subtitle) = if let Ok(guard) =
+            timeline.try_lock()
+        {
             if let Some(session) = guard.as_ref() {
                 let ir = session.session_ir();
                 let screen_id = ir
@@ -225,6 +227,7 @@ pub(crate) fn render_loop(
                     }
                 });
                 let sub = lumen_ir::eval_subtitle(ir, lumen_ir::TimeUs(tl_us));
+                let anns = lumen_ir::eval_annotations(ir, screen_id, lumen_ir::TimeUs(src_us));
                 (
                     ir.canvas.clone(),
                     src_us,
@@ -234,6 +237,7 @@ pub(crate) fn render_loop(
                         scale: z.scale,
                     },
                     c,
+                    anns,
                     sub,
                 )
             } else {
@@ -242,6 +246,7 @@ pub(crate) fn render_loop(
                     clock_pos.max(0),
                     ZoomState::default(),
                     None,
+                    Vec::new(),
                     None,
                 )
             }
@@ -251,6 +256,7 @@ pub(crate) fn render_loop(
                 clock_pos.max(0),
                 ZoomState::default(),
                 None,
+                Vec::new(),
                 None,
             )
         };
@@ -336,6 +342,7 @@ pub(crate) fn render_loop(
                 zoom,
                 cursor: None,
                 webcam,
+                annotations: &annotations,
                 subtitle,
             };
             host.render_frame(&mut composer, &input)
@@ -346,6 +353,7 @@ pub(crate) fn render_loop(
                 zoom: ZoomState::default(),
                 cursor: None,
                 webcam: None,
+                annotations: &[],
                 subtitle,
             };
             host.render_frame(&mut composer, &input)

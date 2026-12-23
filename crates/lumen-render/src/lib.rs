@@ -22,10 +22,15 @@ pub use host_offscreen::OffscreenHeadlessHost;
 #[cfg(windows)]
 pub use host_windows::{WinPreviewSurfaceHost, place_child_slot};
 
-use lumen_ir::{Canvas, CursorStyle, EvaluatedSubtitle, PipCorner, PipLayout, TimeUs};
+pub use lumen_ir::{
+    AnnotationKind, Canvas, CursorStyle, EvaluatedSubtitle, PipCorner, PipLayout, TimeUs,
+};
 
 /// Active subtitle cue + spoken word index evaluated by `lumen-ir`.
 pub type SubtitleOverlay = EvaluatedSubtitle;
+
+/// Active Tier 2 annotation overlay evaluated by `lumen-ir` (§6.2 pass 5).
+pub type AnnotationOverlay = lumen_ir::EvaluatedAnnotation;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
@@ -92,6 +97,8 @@ pub struct FrameInput<'a> {
     pub cursor: Option<CursorOverlay>,
     /// Webcam PiP (§6.2 pass 4); corner resolved via `lumen-ir` avoidance.
     pub webcam: Option<WebcamOverlay>,
+    /// Tier 2 local redaction / highlight / arrow annotations (§6.2 pass 5).
+    pub annotations: &'a [AnnotationOverlay],
     /// Burned-in subtitle cue + active word highlight (§6.2 pass 6).
     pub subtitle: Option<SubtitleOverlay>,
 }

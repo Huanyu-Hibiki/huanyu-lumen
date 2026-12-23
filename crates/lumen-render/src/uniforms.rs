@@ -39,6 +39,24 @@ pub(crate) struct SubtitleUniforms {
     pub(crate) rect: [f32; 4],
 }
 
+pub(crate) const MAX_ANNOTATIONS: usize = 32;
+pub(crate) const ANNOTATION_STRIDE: u64 = 256;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct AnnotationUniforms {
+    // xy: target px, z: card corner radius px, w: kind (0=blur,1=mosaic,2=highlight,3=arrow)
+    pub(crate) frame: [f32; 4],
+    // xy: card origin uv, zw: card size uv
+    pub(crate) card: [f32; 4],
+    // xy: zoom centre, z: scale, w: strength
+    pub(crate) zoom: [f32; 4],
+    // blur/mosaic/highlight: [x,y,w,h] | arrow: [x0,y0,x1,y1] in source UV
+    pub(crate) rect: [f32; 4],
+    // rgb in linear light, a unused
+    pub(crate) color: [f32; 4],
+}
+
 /// Renderer design constant until real camera frames arrive (M1-2/M3):
 /// `#26303F` in sRGB bytes, decoded to linear light at encode time.
 pub(crate) const WEBCAM_PLACEHOLDER_SRGB: [u8; 3] = [38, 48, 63];

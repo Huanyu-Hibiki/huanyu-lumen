@@ -112,6 +112,19 @@ impl FrameComposer {
                     webcam,
                 )?;
             }
+            if !input.annotations.is_empty() {
+                self.encode_annotations(
+                    encoder,
+                    view,
+                    width,
+                    height,
+                    input.canvas,
+                    input.zoom,
+                    format,
+                    video,
+                    input.annotations,
+                )?;
+            }
         }
         if let Some(subtitle) = &input.subtitle {
             self.encode_subtitle(encoder, view, width, height, format, subtitle)?;

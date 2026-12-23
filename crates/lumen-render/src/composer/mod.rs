@@ -5,12 +5,15 @@
 //! `Rgba8UnormSrgb`, the live Windows surface reports `Bgra8UnormSrgb`, and
 //! both must compose identical colours.
 
+mod annotation_pass;
 mod overlays;
 mod passes;
 mod subtitle_pass;
 
 use crate::RenderError;
-use crate::uniforms::{BgUniforms, CardUniforms, OverlayUniforms, SubtitleUniforms};
+use crate::uniforms::{
+    ANNOTATION_STRIDE, BgUniforms, CardUniforms, MAX_ANNOTATIONS, OverlayUniforms, SubtitleUniforms,
+};
 use passes::VideoPlanes;
 use std::collections::HashMap;
 
@@ -23,6 +26,8 @@ pub struct FrameComposer {
     video_planes: Option<VideoPlanes>,
     cursor_uniform: wgpu::Buffer,
     webcam_uniform: wgpu::Buffer,
+    annotation_uniform: wgpu::Buffer,
+    annotation_state: annotation_pass::AnnotationGpuState,
     subtitle_uniform: wgpu::Buffer,
     subtitle_state: subtitle_pass::SubtitleGpuState,
     pass_resources: HashMap<wgpu::TextureFormat, FormatResources>,
@@ -39,6 +44,7 @@ pub(super) struct FormatResources {
     cursor_bind: wgpu::BindGroup,
     webcam_pipeline: wgpu::RenderPipeline,
     webcam_bind: wgpu::BindGroup,
+    annotation_pipeline: wgpu::RenderPipeline,
     subtitle_pipeline: wgpu::RenderPipeline,
 }
 
@@ -97,6 +103,10 @@ impl FrameComposer {
             "lumen-render.webcam.uniforms",
             std::mem::size_of::<OverlayUniforms>() as u64,
         );
+        let annotation_uniform = uniform_buffer(
+            "lumen-render.annotation.uniforms",
+            ANNOTATION_STRIDE * MAX_ANNOTATIONS as u64,
+        );
         let subtitle_uniform = uniform_buffer(
             "lumen-render.subtitle.uniforms",
             std::mem::size_of::<SubtitleUniforms>() as u64,
@@ -117,6 +127,8 @@ impl FrameComposer {
             video_planes: None,
             cursor_uniform,
             webcam_uniform,
+            annotation_uniform,
+            annotation_state: annotation_pass::AnnotationGpuState::default(),
             subtitle_uniform,
             subtitle_state: subtitle_pass::SubtitleGpuState::default(),
             pass_resources: HashMap::new(),
@@ -296,6 +308,7 @@ impl FrameComposer {
                 resource: self.webcam_uniform.as_entire_binding(),
             }],
         });
+        let annotation_pipeline = annotation_pass::create_pipeline(&self.device, format);
 
         self.pass_resources.insert(
             format,
@@ -307,6 +320,7 @@ impl FrameComposer {
                 cursor_bind,
                 webcam_pipeline,
                 webcam_bind,
+                annotation_pipeline,
                 subtitle_pipeline,
             },
         );

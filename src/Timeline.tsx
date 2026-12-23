@@ -37,6 +37,7 @@ const KIND_COLORS: Record<string, string> = {
   zoom: "#4a1d3a",
   subtitle: "#1d3a4a",
   step: "#3a3a1d",
+  annotation: "#4a331d",
 };
 
 export function Timeline({

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
-import { PreviewSlot } from "./PreviewSlot";
+import { PreviewSlot, type CanvasTool } from "./PreviewSlot";
 import { ReviewBar } from "./ReviewBar";
 import { Timeline } from "./Timeline";
 import { TranscriptPanel } from "./TranscriptPanel";
@@ -50,6 +50,7 @@ export function App() {
   const [lang] = useState<Lang>(detectLang());
   const [rev, setRev] = useState(0);
   const [cameraLayout, setCameraLayout] = useState("pip_auto_avoid");
+  const [canvasTool, setCanvasTool] = useState<CanvasTool>("zoom");
   const [exporting, setExporting] = useState(false);
   const [exportStatus, setExportStatus] = useState("");
   const [enableMic, setEnableMic] = useState(true);
@@ -217,6 +218,19 @@ export function App() {
           </button>
           {capture.recording && <span className="rec-badge">{t(lang, "recordLiveBadge")}</span>}
           <label className="topbar-label">
+            <span>{t(lang, "canvasToolLabel")}</span>
+            <select
+              value={canvasTool}
+              onChange={(e) => setCanvasTool(e.target.value as CanvasTool)}
+            >
+              <option value="zoom">{t(lang, "toolZoom")}</option>
+              <option value="mosaic">{t(lang, "toolMosaic")}</option>
+              <option value="blur">{t(lang, "toolBlur")}</option>
+              <option value="highlight">{t(lang, "toolHighlight")}</option>
+              <option value="arrow">{t(lang, "toolArrow")}</option>
+            </select>
+          </label>
+          <label className="topbar-label">
             <span>{t(lang, "cameraLayoutLabel")}</span>
             <select
               value={cameraLayout}
@@ -238,7 +252,7 @@ export function App() {
         </div>
       </header>
       <ReviewBar lang={lang} onChanged={() => setRev((r) => r + 1)} />
-      <PreviewSlot onZoomAdded={() => setRev((r) => r + 1)} />
+      <PreviewSlot tool={canvasTool} onZoomAdded={() => setRev((r) => r + 1)} />
       <Timeline lang={lang} refreshKey={rev} onChanged={() => setRev((r) => r + 1)} />
       <TranscriptPanel
         lang={lang}
@@ -246,7 +260,9 @@ export function App() {
         onChanged={() => setRev((r) => r + 1)}
       />
       <footer className="hintbar">
-        <span className="hint">{t(lang, "canvasMarqueeHint")}</span>
+        <span className="hint">
+          {t(lang, canvasTool === "zoom" ? "canvasMarqueeHint" : "canvasAnnotationHint")}
+        </span>
       </footer>
     </div>
   );

@@ -139,12 +139,18 @@ pub fn render_frame_rgba_at(
     } else {
         None
     };
+    let annotations = if apply_edits {
+        lumen_ir::eval_annotations(ir, &screen_id, TimeUs(source_us))
+    } else {
+        Vec::new()
+    };
     let input = FrameInput {
         canvas: &ir.canvas,
         video: Some(nv12),
         zoom,
         cursor: None,
         webcam,
+        annotations: &annotations,
         subtitle,
     };
     host.render_frame(&mut composer, &input)
@@ -189,6 +195,7 @@ pub fn export_project(
         };
         let zoom = to_zoom_state(eval_zoom(ir, &screen_id, source_us));
         let webcam = eval_camera(ir, TimeUs(timeline_us)).map(to_webcam_overlay);
+        let annotations = lumen_ir::eval_annotations(ir, &screen_id, source_us);
         let subtitle = lumen_ir::eval_subtitle(ir, TimeUs(timeline_us));
         schedule.push(crate::export_service::ExportFrameSpec {
             index,
@@ -196,6 +203,7 @@ pub fn export_project(
             source_us: source_us.0,
             zoom,
             webcam,
+            annotations,
             subtitle,
         });
     }

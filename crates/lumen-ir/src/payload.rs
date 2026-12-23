@@ -23,6 +23,24 @@ pub struct WordSpan {
     pub corrected_from: Option<String>,
 }
 
+/// Supported Tier 2 annotation primitives (architecture §6.2 pass 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnotationKind {
+    Blur,
+    Mosaic,
+    Highlight,
+    Arrow,
+}
+
+fn default_annotation_color() -> String {
+    "#f59e0b".into()
+}
+
+fn default_annotation_strength() -> f32 {
+    0.5
+}
+
 /// Type payload of a segment, discriminated by `"type"` (architecture §5.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -54,5 +72,14 @@ pub enum Payload {
     Step {
         title: String,
         click_ids: Vec<String>,
+    },
+    Annotation {
+        kind: AnnotationKind,
+        /// Blur/Mosaic/Highlight: normalized `[x, y, w, h]`; Arrow: `[x0, y0, x1, y1]`.
+        rect: [f32; 4],
+        #[serde(default = "default_annotation_color")]
+        color: String,
+        #[serde(default = "default_annotation_strength")]
+        strength: f32,
     },
 }

@@ -41,8 +41,8 @@ pub use command_ripple::{DEFAULT_MIN_PAUSE_US, TranscriptPause, detect_transcrip
 pub use context::{ContextItem, ContextQuery, ProjectContext};
 pub use error::IrError;
 pub use eval::{
-    EvaluatedCamera, EvaluatedSubtitle, EvaluatedZoom, eval_camera, eval_subtitle, eval_zoom,
-    manual_zoom_from_rect,
+    EvaluatedAnnotation, EvaluatedCamera, EvaluatedSubtitle, EvaluatedZoom, annotation_from_rect,
+    eval_annotations, eval_camera, eval_subtitle, eval_zoom, manual_zoom_from_rect,
 };
 pub use fingerprint::{ContextInputs, Fingerprint, context_fingerprint, sha256};
 pub use framing::{
@@ -56,7 +56,7 @@ pub use model::{
     Transcript,
 };
 pub use package::{Generator, Manifest, PackageError, ProjectPackage};
-pub use payload::{Payload, WordSpan, ZoomOrigin};
+pub use payload::{AnnotationKind, Payload, WordSpan, ZoomOrigin};
 pub use projection::{project_source_to_timeline, project_timeline_to_source, timeline_duration};
 pub use proposal::{PENDING_PROPOSAL_PATH, PENDING_PROPOSAL_SCHEMA_VERSION, PendingProposal};
 pub use session::{CommitReceipt, CommitStatus, EditorSession, ValidationReport};

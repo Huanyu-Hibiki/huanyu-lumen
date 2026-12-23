@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 
+export type CanvasTool = "zoom" | "mosaic" | "blur" | "highlight" | "arrow";
+
 interface Marquee {
   x0: number;
   y0: number;
@@ -11,9 +13,15 @@ interface Marquee {
 /**
  * The transparent 16:9 hole whose rect is mirrored by the native child HWND
  * beneath the WebView2 (E5' channel (a1)). Pointer drag >= 12 px on the slot
- * creates a `user_manual` marquee zoom cue via `timeline_add_manual_zoom`.
+ * creates a `user_manual` zoom cue or a Tier 2 annotation anchored in Source Time.
  */
-export function PreviewSlot({ onZoomAdded }: { onZoomAdded?: () => void }) {
+export function PreviewSlot({
+  tool = "zoom",
+  onZoomAdded,
+}: {
+  tool?: CanvasTool;
+  onZoomAdded?: () => void;
+}) {
   const stageRef = useRef<HTMLDivElement>(null);
   const slotRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<Marquee | null>(null);
@@ -100,6 +108,23 @@ export function PreviewSlot({ onZoomAdded }: { onZoomAdded?: () => void }) {
     if (!m) return;
     const r = e.currentTarget.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return;
+    if (tool === "arrow") {
+      if (Math.hypot(m.x1 - m.x0, m.y1 - m.y0) < 12) return;
+      const rect: [number, number, number, number] = [
+        m.x0 / r.width,
+        m.y0 / r.height,
+        m.x1 / r.width,
+        m.y1 / r.height,
+      ];
+      await invoke("timeline_add_annotation", {
+        kind: "arrow",
+        rect,
+        color: "#ef4444",
+        strength: 0.7,
+      }).catch(() => {});
+      onZoomAdded?.();
+      return;
+    }
     const left = Math.min(m.x0, m.x1);
     const top = Math.min(m.y0, m.y1);
     const width = Math.abs(m.x1 - m.x0);
@@ -111,7 +136,17 @@ export function PreviewSlot({ onZoomAdded }: { onZoomAdded?: () => void }) {
       width / r.width,
       height / r.height,
     ];
-    await invoke("timeline_add_manual_zoom", { rect }).catch(() => {});
+    if (tool === "zoom") {
+      await invoke("timeline_add_manual_zoom", { rect }).catch(() => {});
+    } else {
+      const color = tool === "highlight" ? "#22c55e" : "#f59e0b";
+      await invoke("timeline_add_annotation", {
+        kind: tool,
+        rect,
+        color,
+        strength: tool === "mosaic" || tool === "blur" ? 0.75 : 0.7,
+      }).catch(() => {});
+    }
     onZoomAdded?.();
   };
 
@@ -137,7 +172,30 @@ export function PreviewSlot({ onZoomAdded }: { onZoomAdded?: () => void }) {
           setMarquee(null);
         }}
       >
-        {marquee && <div className="marquee-box" style={boxStyle} />}
+        {marquee &&
+          (tool === "arrow" ? (
+            <svg
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                pointerEvents: "none",
+              }}
+            >
+              <line
+                x1={marquee.x0}
+                y1={marquee.y0}
+                x2={marquee.x1}
+                y2={marquee.y1}
+                stroke="#ef4444"
+                strokeWidth={3}
+              />
+              <circle cx={marquee.x1} cy={marquee.y1} r={4} fill="#ef4444" />
+            </svg>
+          ) : (
+            <div className="marquee-box" style={boxStyle} />
+          ))}
       </div>
     </div>
   );

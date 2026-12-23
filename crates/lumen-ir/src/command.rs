@@ -91,6 +91,8 @@ pub enum Command {
         step_id: String,
         source: [TimeUs; 2],
     },
+    /// Inserts or replaces an annotation segment on `TrackKind::Annotation`.
+    UpsertAnnotation { segment: Segment },
 }
 
 impl Command {
@@ -113,6 +115,7 @@ impl Command {
             Command::DeleteTranscriptWords { .. } => "delete_transcript_words",
             Command::UpsertStep { .. } => "upsert_step",
             Command::SetStepRange { .. } => "set_step_range",
+            Command::UpsertAnnotation { .. } => "upsert_annotation",
         }
     }
 
@@ -255,6 +258,22 @@ pub(crate) fn apply(ir: &mut ProjectIr, cmd: &Command) -> Result<(), IrError> {
         Command::UpsertStep { segment } => crate::command_ripple::upsert_step(ir, segment),
         Command::SetStepRange { step_id, source } => {
             crate::command_ripple::set_step_range(ir, step_id, *source)
+        }
+        Command::UpsertAnnotation { segment } => {
+            crate::command_validate::validate_annotation(ir, segment)?;
+            if let Some(track) = ir.track_mut(TrackKind::Annotation) {
+                match track.segments.iter_mut().find(|s| s.id == segment.id) {
+                    Some(existing) => *existing = segment.clone(),
+                    None => track.segments.push(segment.clone()),
+                }
+            } else {
+                ir.tracks.push(crate::model::Track {
+                    id: "t_ann".into(),
+                    kind: TrackKind::Annotation,
+                    segments: vec![segment.clone()],
+                });
+            }
+            Ok(())
         }
         Command::DeleteSegment { segment_id } => {
             let mut removed = false;
