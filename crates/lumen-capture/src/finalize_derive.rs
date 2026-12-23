@@ -39,6 +39,9 @@ pub(crate) fn load_clicks_and_windows(
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if v.get("trigger").and_then(Value::as_str) == Some("ocr_idle") {
+            continue;
+        }
         let probe = ProbeResult {
             element_rect: parse_rect(v.get("element").and_then(|e| e.get("rect"))),
             container_rect: parse_rect(v.get("container").and_then(|c| c.get("rect"))),

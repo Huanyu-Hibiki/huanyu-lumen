@@ -167,44 +167,64 @@ impl ProjectPackage {
         rel_path: &str,
         transcript_bytes: &[u8],
     ) -> Result<Fingerprint, PackageError> {
-        check_path(rel_path)?;
-        let mut manifest: Manifest = serde_json::from_slice(&store.read("manifest.json")?)
-            .map_err(|source| {
-                PackageError::Store(StoreError::Parse {
-                    path: "manifest.json".into(),
-                    source,
-                })
-            })?;
-        if manifest.schema_version != SCHEMA_VERSION {
-            return Err(PackageError::UnsupportedSchema {
-                found: manifest.schema_version,
-                supported: SCHEMA_VERSION,
-            });
-        }
-        let ir: ProjectIr =
-            serde_json::from_slice(&store.read("project.json")?).map_err(|source| {
-                PackageError::Store(StoreError::Parse {
-                    path: "project.json".into(),
-                    source,
-                })
-            })?;
-        let input_jsonl = store.read(&ir.telemetry.input)?;
-        let semantic_jsonl = store.read(&ir.telemetry.semantic)?;
-
-        store.write_atomic(rel_path, transcript_bytes)?;
-        manifest
-            .files
-            .insert(rel_path.to_owned(), sha256(transcript_bytes));
-        let manifest_bytes = serde_json::to_vec_pretty(&manifest)
-            .map_err(|source| PackageError::Store(StoreError::Serialize { source }))?;
-        store.write_atomic("manifest.json", &manifest_bytes)?;
-
-        Ok(context_fingerprint(&ContextInputs {
-            input_jsonl: &input_jsonl,
-            semantic_jsonl: &semantic_jsonl,
-            transcript_json: Some(transcript_bytes),
-        }))
+        persist_context_file(store, rel_path, transcript_bytes, true)
     }
+
+    /// Atomically persists semantic telemetry bytes, updates `manifest.json`
+    /// SHA-256, and returns the refreshed `context_fingerprint`.
+    pub fn persist_semantic(
+        store: &mut dyn ProjectStore,
+        rel_path: &str,
+        semantic_bytes: &[u8],
+    ) -> Result<Fingerprint, PackageError> {
+        persist_context_file(store, rel_path, semantic_bytes, false)
+    }
+}
+
+fn persist_context_file(
+    store: &mut dyn ProjectStore,
+    rel_path: &str,
+    bytes: &[u8],
+    is_transcript: bool,
+) -> Result<Fingerprint, PackageError> {
+    check_path(rel_path)?;
+    let parse = |path: &str, source| {
+        PackageError::Store(StoreError::Parse {
+            path: path.into(),
+            source,
+        })
+    };
+    let mut manifest: Manifest = serde_json::from_slice(&store.read("manifest.json")?)
+        .map_err(|s| parse("manifest.json", s))?;
+    if manifest.schema_version != SCHEMA_VERSION {
+        return Err(PackageError::UnsupportedSchema {
+            found: manifest.schema_version,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    let ir: ProjectIr = serde_json::from_slice(&store.read("project.json")?)
+        .map_err(|s| parse("project.json", s))?;
+    let input_jsonl = store.read(&ir.telemetry.input)?;
+    let (semantic_owned, transcript_owned) = if is_transcript {
+        (store.read(&ir.telemetry.semantic)?, Some(bytes.to_vec()))
+    } else {
+        let tr = match store.read(&ir.transcript.rel_path) {
+            Ok(b) => Some(b),
+            Err(StoreError::NotFound { .. }) => None,
+            Err(e) => return Err(e.into()),
+        };
+        (bytes.to_vec(), tr)
+    };
+    store.write_atomic(rel_path, bytes)?;
+    manifest.files.insert(rel_path.to_owned(), sha256(bytes));
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest)
+        .map_err(|source| PackageError::Store(StoreError::Serialize { source }))?;
+    store.write_atomic("manifest.json", &manifest_bytes)?;
+    Ok(context_fingerprint(&ContextInputs {
+        input_jsonl: &input_jsonl,
+        semantic_jsonl: &semantic_owned,
+        transcript_json: transcript_owned.as_deref(),
+    }))
 }
 
 /// Rejects any path that would not resolve identically on Windows and macOS.

@@ -17,6 +17,7 @@ publish = false
 [workspace.dependencies]
 lumen-ir = { path = "crates/lumen-ir" }
 lumen-asr = { path = "crates/lumen-asr" }
+lumen-capture = { path = "crates/lumen-capture" }
 lumen-media = { path = "crates/lumen-media" }
 lumen-render = { path = "crates/lumen-render" }
 lumen-export = { path = "crates/lumen-export" }

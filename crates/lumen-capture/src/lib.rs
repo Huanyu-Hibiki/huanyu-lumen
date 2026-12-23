@@ -11,6 +11,8 @@ pub mod clock;
 pub mod finalize;
 mod finalize_derive;
 pub mod mouse;
+pub mod ocr;
+mod ocr_text;
 pub mod probe;
 pub mod screen;
 pub mod segmented;
@@ -20,6 +22,7 @@ mod session_worker;
 pub mod sync;
 pub mod telemetry;
 pub mod wgc;
+pub mod window_exclusion;
 
 pub use classify::{RectPx, control_type_english, is_named, sane_bounds};
 pub use clock::{QpcClock, QpcOrigin};
@@ -29,6 +32,10 @@ pub use finalize::{
     finalize_recording, recover_recording, sanitize_jsonl_file,
 };
 pub use mouse::{MouseTracker, MouseTrackerHandle, primary_monitor_map};
+pub use ocr::{
+    DEFAULT_OCR_MAX_SAMPLES, OcrEngineSeam, OcrEnrichReport, WinRtOcrEngine,
+    enrich_package_with_ocr, extract_ocr_vocabulary, select_ocr_timestamps,
+};
 pub use probe::{ElementInfo, PROBE_THROTTLE, UiaProbe};
 pub use screen::{RecorderConfig, RecorderStats, ensure_parent, record_screen};
 pub use segmented::{
@@ -42,6 +49,9 @@ pub use sync::{
 };
 pub use telemetry::{ScreenMap, TelemetryEvent, TelemetryWriter, telemetry_line};
 pub use wgc::{WgcFrame, WinWgcCapture};
+pub use window_exclusion::{
+    CaptureExclusionGuard, is_window_capture_excluded, set_window_capture_excluded,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {

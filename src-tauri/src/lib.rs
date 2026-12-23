@@ -4,6 +4,8 @@
 
 pub mod asr_cmds;
 pub mod asr_service;
+#[cfg(windows)]
+pub mod capture_cmds;
 pub mod commands;
 pub mod diag;
 pub mod export_diag;
@@ -58,6 +60,8 @@ struct AppState {
     timeline: Arc<Mutex<Option<timeline_session::TimelineSession>>>,
     playback: Arc<Mutex<Option<playback::PlaybackSession>>>,
     asr: Arc<asr_service::AsrService>,
+    capture: Arc<capture_cmds::CaptureState>,
+    playback_muted: bool,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -74,12 +78,18 @@ pub fn run() {
         let timeline = Arc::new(Mutex::new(timeline_opened.ok()));
         let playback = Arc::new(Mutex::new(None::<playback::PlaybackSession>));
         let asr = Arc::new(asr_service::AsrService::default_runtime());
+        let capture = Arc::new(capture_cmds::CaptureState::default());
+        let playback_muted = std::env::var("LUMEN_DIAG_PLAYBACK").ok().as_deref() == Some("1")
+            || std::env::var("LUMEN_DIAG").ok().as_deref() == Some("1")
+            || std::env::var("LUMEN_DIAG_COLDSTART").ok().as_deref() == Some("1");
         let app_state = AppState {
             child_hwnd: Mutex::new(None),
             parent_hwnd: Mutex::new(0),
             timeline: Arc::clone(&timeline),
             playback: Arc::clone(&playback),
             asr,
+            capture,
+            playback_muted,
         };
         tauri::Builder::default()
             .manage(app_state)
@@ -122,7 +132,10 @@ pub fn run() {
                 text_cmds::timeline_delete_transcript_words,
                 review_cmds::timeline_pending_proposal,
                 review_cmds::timeline_accept_proposal,
-                review_cmds::timeline_reject_proposal
+                review_cmds::timeline_reject_proposal,
+                capture_cmds::capture_status,
+                capture_cmds::capture_start,
+                capture_cmds::capture_stop
             ])
             .setup(move |app| {
                 use tauri::Manager;
@@ -150,12 +163,9 @@ pub fn run() {
                     std::thread::spawn(move || diag::run_protocol(handle, main_raw, child_raw));
                 }
                 diag::init_playback_diag();
-                let muted = std::env::var("LUMEN_DIAG_PLAYBACK").ok().as_deref() == Some("1")
-                    || std::env::var("LUMEN_DIAG").ok().as_deref() == Some("1")
-                    || std::env::var("LUMEN_DIAG_COLDSTART").ok().as_deref() == Some("1");
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
-                    playback::render_loop(host, handle, muted, playback, timeline)
+                    playback::render_loop(host, handle, playback_muted, playback, timeline)
                 });
                 Ok(())
             })

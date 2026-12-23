@@ -354,6 +354,11 @@ impl TimelineSession {
         self.session.context_fingerprint().cloned()
     }
 
+    /// Updates `context_fingerprint` after background semantic enrichment (e.g. idle OCR).
+    pub fn set_context_fingerprint(&mut self, fp: lumen_ir::Fingerprint) {
+        self.session.set_context_fingerprint(Some(fp));
+    }
+
     /// Replaces the subtitle track as a single undo step and refreshes `context_fingerprint`.
     pub fn apply_transcript(
         &mut self,

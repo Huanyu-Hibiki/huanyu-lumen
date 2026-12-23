@@ -7,7 +7,7 @@ use std::path::Path;
 use lumen_asr::LanguageHint;
 
 #[cfg(windows)]
-use crate::{AppState, SAMPLE_DIR};
+use crate::AppState;
 
 #[cfg(windows)]
 #[tauri::command]
@@ -60,20 +60,20 @@ pub(crate) fn asr_start_transcribe(
     model_id: String,
     language: Option<String>,
 ) -> Result<u64, String> {
-    let ir = state
-        .timeline
-        .lock()
-        .map_err(|e| e.to_string())?
-        .as_ref()
-        .ok_or_else(|| "timeline session unavailable".to_string())?
-        .ir_snapshot();
+    let (project_root, ir) = {
+        let guard = state.timeline.lock().map_err(|e| e.to_string())?;
+        let session = guard
+            .as_ref()
+            .ok_or_else(|| "timeline session unavailable".to_string())?;
+        (session.root().to_path_buf(), session.ir_snapshot())
+    };
     let lang = match language.as_deref().map(str::trim) {
         None | Some("") | Some("auto") => LanguageHint::Auto,
         Some(code) => LanguageHint::Code(code.to_owned()),
     };
     state
         .asr
-        .start_transcription(Path::new(SAMPLE_DIR), &ir, &model_id, lang)
+        .start_transcription(&project_root, &ir, &model_id, lang)
 }
 
 #[cfg(windows)]
@@ -92,7 +92,8 @@ pub(crate) fn asr_poll_status(
     let timeline = guard
         .as_mut()
         .ok_or_else(|| "timeline session unavailable".to_string())?;
-    let res = state.asr.poll_and_apply(Path::new(SAMPLE_DIR), timeline)?;
+    let root = timeline.root().to_path_buf();
+    let res = state.asr.poll_and_apply(&root, timeline)?;
     serde_json::to_value(res).map_err(|e| e.to_string())
 }
 
@@ -106,7 +107,7 @@ pub(crate) fn asr_calibrate_subtitles(
         .as_mut()
         .ok_or_else(|| "timeline session unavailable".to_string())?;
     let sem_rel = timeline.ir_snapshot().telemetry.semantic;
-    let sem_path = Path::new(SAMPLE_DIR).join(sem_rel);
+    let sem_path = timeline.root().join(sem_rel);
     let sem_bytes = std::fs::read(&sem_path).map_err(|e| e.to_string())?;
     let (changes, new_state) = timeline
         .calibrate_subtitles(&sem_bytes)

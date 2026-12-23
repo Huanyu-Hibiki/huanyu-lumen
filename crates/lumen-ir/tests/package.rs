@@ -205,3 +205,26 @@ fn dir_store_verifies_real_files_and_detects_a_flipped_byte() {
         Err(PackageError::HashMismatch { path, .. }) if path == "media/screen-000.mp4"
     ));
 }
+
+#[test]
+fn persist_semantic_updates_manifest_and_context_fingerprint() {
+    let mut store = valid_store();
+    let before = ProjectPackage::open_and_verify(&store).unwrap();
+    let old_fp = before.project.context_fingerprint();
+
+    let enriched = concat!(
+        r#"{"t_us":100,"tier":"ocr","trigger":"ocr_idle","vocabulary":["Export","Settings"]}"#,
+        "\n"
+    )
+    .as_bytes();
+    let new_fp = ProjectPackage::persist_semantic(&mut store, "telemetry/semantic.jsonl", enriched)
+        .expect("persist_semantic succeeds");
+    assert_ne!(new_fp, old_fp);
+
+    let after = ProjectPackage::open_and_verify(&store).expect("package verifies after update");
+    assert_eq!(after.project.context_fingerprint(), new_fp);
+    assert_eq!(
+        after.manifest.files["telemetry/semantic.jsonl"].as_str(),
+        sha256(enriched)
+    );
+}

@@ -18,6 +18,21 @@ interface ExportSrtResp {
   bytes: number;
 }
 
+interface CaptureSnapshot {
+  recording: boolean;
+  finalizing: boolean;
+  ocr_running: boolean;
+  project_dir?: string | null;
+  zoom_cues: number;
+  step_cues: number;
+  ocr_terms_added: number;
+  last_error?: string | null;
+}
+
+interface CaptureStopResp {
+  snapshot: CaptureSnapshot;
+}
+
 interface IrTrackJson {
   kind: string;
   segments: { payload?: { type?: string; layout?: string } }[];
@@ -37,6 +52,17 @@ export function App() {
   const [cameraLayout, setCameraLayout] = useState("pip_auto_avoid");
   const [exporting, setExporting] = useState(false);
   const [exportStatus, setExportStatus] = useState("");
+  const [enableMic, setEnableMic] = useState(true);
+  const [enableSystem, setEnableSystem] = useState(false);
+  const [enableCamera, setEnableCamera] = useState(false);
+  const [capture, setCapture] = useState<CaptureSnapshot>({
+    recording: false,
+    finalizing: false,
+    ocr_running: false,
+    zoom_cues: 0,
+    step_cues: 0,
+    ocr_terms_added: 0,
+  });
 
   useEffect(() => {
     const id = requestAnimationFrame(() => {
@@ -44,6 +70,28 @@ export function App() {
     });
     return () => cancelAnimationFrame(id);
   }, []);
+
+  // Poll OCR completion after stop-recording until idle OCR finishes (up to 30 s).
+  useEffect(() => {
+    if (!capture.ocr_running) return;
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      if (Date.now() - started > 30_000) {
+        window.clearInterval(timer);
+        return;
+      }
+      invoke<CaptureSnapshot>("capture_status")
+        .then((snap) => {
+          setCapture(snap);
+          if (!snap.ocr_running) {
+            setExportStatus(`${t(lang, "recordOcrDone")}: ${snap.ocr_terms_added}`);
+            window.clearInterval(timer);
+          }
+        })
+        .catch(() => window.clearInterval(timer));
+    }, 600);
+    return () => window.clearInterval(timer);
+  }, [capture.ocr_running, lang]);
 
   // Keep camera layout selector derived from the live IR (survives Undo/Redo).
   useEffect(() => {
@@ -55,6 +103,40 @@ export function App() {
       })
       .catch(() => {});
   }, [rev]);
+
+  const onToggleRecord = async () => {
+    if (!capture.recording) {
+      setExportStatus("");
+      try {
+        const snap = await invoke<CaptureSnapshot>("capture_start", {
+          options: {
+            enable_mic: enableMic,
+            enable_system_audio: enableSystem,
+            enable_camera: enableCamera,
+          },
+        });
+        setCapture(snap);
+      } catch (e) {
+        setExportStatus(`${t(lang, "recordFailedStatus")}: ${String(e)}`);
+      }
+      return;
+    }
+    setCapture((prev) => ({ ...prev, recording: false, finalizing: true }));
+    setExportStatus(t(lang, "recordFinalizing"));
+    try {
+      const resp = await invoke<CaptureStopResp>("capture_stop");
+      setCapture(resp.snapshot);
+      setRev((r) => r + 1);
+      setExportStatus(
+        resp.snapshot.ocr_running
+          ? `${t(lang, "recordOpenedStatus")} · ${t(lang, "recordOcrRunning")}`
+          : t(lang, "recordOpenedStatus"),
+      );
+    } catch (e) {
+      setCapture((prev) => ({ ...prev, recording: false, finalizing: false }));
+      setExportStatus(`${t(lang, "recordFailedStatus")}: ${String(e)}`);
+    }
+  };
 
   const onLayoutChange = async (layout: string) => {
     setCameraLayout(layout);
@@ -88,11 +170,52 @@ export function App() {
     }
   };
 
+  const recBusy = capture.recording || capture.finalizing;
+
   return (
     <div className="shell">
       <header className="topbar">
         <span className="title">{t(lang, "appTitle")}</span>
         <div className="topbar-controls">
+          <label className="rec-toggle">
+            <input
+              type="checkbox"
+              checked={enableMic}
+              disabled={recBusy}
+              onChange={(e) => setEnableMic(e.target.checked)}
+            />
+            <span>{t(lang, "recordMicToggle")}</span>
+          </label>
+          <label className="rec-toggle">
+            <input
+              type="checkbox"
+              checked={enableSystem}
+              disabled={recBusy}
+              onChange={(e) => setEnableSystem(e.target.checked)}
+            />
+            <span>{t(lang, "recordSystemToggle")}</span>
+          </label>
+          <label className="rec-toggle">
+            <input
+              type="checkbox"
+              checked={enableCamera}
+              disabled={recBusy}
+              onChange={(e) => setEnableCamera(e.target.checked)}
+            />
+            <span>{t(lang, "recordCameraToggle")}</span>
+          </label>
+          <button
+            className={`rec-btn${capture.recording ? " recording" : ""}`}
+            disabled={capture.finalizing || exporting}
+            onClick={() => void onToggleRecord()}
+          >
+            {capture.finalizing
+              ? t(lang, "recordFinalizing")
+              : capture.recording
+                ? t(lang, "recordStopBtn")
+                : t(lang, "recordStartBtn")}
+          </button>
+          {capture.recording && <span className="rec-badge">{t(lang, "recordLiveBadge")}</span>}
           <label className="topbar-label">
             <span>{t(lang, "cameraLayoutLabel")}</span>
             <select
@@ -105,10 +228,10 @@ export function App() {
               <option value="hidden">{t(lang, "layoutHidden")}</option>
             </select>
           </label>
-          <button disabled={exporting} onClick={() => void onExportMp4()}>
+          <button disabled={exporting || recBusy} onClick={() => void onExportMp4()}>
             {t(lang, "exportMp4Btn")}
           </button>
-          <button disabled={exporting} onClick={() => void onExportSrt()}>
+          <button disabled={exporting || recBusy} onClick={() => void onExportSrt()}>
             {t(lang, "exportSrtBtn")}
           </button>
           {exportStatus && <span className="topbar-status">{exportStatus}</span>}

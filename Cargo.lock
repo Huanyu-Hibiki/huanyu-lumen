@@ -1617,6 +1617,7 @@ name = "huanyu-lumen"
 version = "0.1.0"
 dependencies = [
  "lumen-asr",
+ "lumen-capture",
  "lumen-export",
  "lumen-ir",
  "lumen-media",

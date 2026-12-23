@@ -210,6 +210,32 @@ body,
   cursor: default;
 }
 
+.rec-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.rec-btn {
+  font-weight: 600;
+}
+
+.rec-btn.recording {
+  background: #991b1b;
+  border-color: #ef4444;
+  color: #ffffff;
+}
+
+.rec-badge {
+  font-size: 10px;
+  font-weight: 700;
+  color: #f87171;
+  letter-spacing: 0.04em;
+}
+
 .topbar-status {
   font-size: 12px;
   color: #93c5fd;

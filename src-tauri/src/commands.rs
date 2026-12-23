@@ -244,24 +244,32 @@ pub(crate) fn timeline_set_camera_layout(
 }
 
 #[cfg(windows)]
+fn project_export_dir(project_root: &std::path::Path) -> std::path::PathBuf {
+    if project_root == std::path::Path::new(SAMPLE_DIR) {
+        export_diag::diag_out_dir(project_root)
+    } else {
+        project_root.join(".cache/exports")
+    }
+}
+
+#[cfg(windows)]
 #[tauri::command]
 pub(crate) async fn export_current_project(
     state: tauri::State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
-    let ir = state
-        .timeline
-        .lock()
-        .map_err(|e| e.to_string())?
-        .as_ref()
-        .ok_or_else(|| "timeline session unavailable".to_string())?
-        .ir_snapshot();
-    let sample_dir = std::path::PathBuf::from(SAMPLE_DIR);
-    let out_dir = export_diag::diag_out_dir(&sample_dir);
+    let (project_root, ir) = {
+        let guard = state.timeline.lock().map_err(|e| e.to_string())?;
+        let session = guard
+            .as_ref()
+            .ok_or_else(|| "timeline session unavailable".to_string())?;
+        (session.root().to_path_buf(), session.ir_snapshot())
+    };
+    let out_dir = project_export_dir(&project_root);
     let _ = std::fs::create_dir_all(&out_dir);
     let out = out_dir.join("lumen-ui-export.mp4");
     tauri::async_runtime::spawn_blocking(move || {
         let t0 = std::time::Instant::now();
-        let r = export_project::export_project(&sample_dir, &ir, &out, 24_000_000)
+        let r = export_project::export_project(&project_root, &ir, &out, 24_000_000)
             .map_err(|e| e.to_string())?;
         Ok(serde_json::json!({
             "out_path": r.path.display().to_string(),
@@ -279,15 +287,15 @@ pub(crate) async fn export_current_project(
 pub(crate) fn export_current_srt(
     state: tauri::State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
-    let ir = state
-        .timeline
-        .lock()
-        .map_err(|e| e.to_string())?
-        .as_ref()
-        .ok_or_else(|| "timeline session unavailable".to_string())?
-        .ir_snapshot();
+    let (project_root, ir) = {
+        let guard = state.timeline.lock().map_err(|e| e.to_string())?;
+        let session = guard
+            .as_ref()
+            .ok_or_else(|| "timeline session unavailable".to_string())?;
+        (session.root().to_path_buf(), session.ir_snapshot())
+    };
     let srt = lumen_ir::export_srt(&ir);
-    let out_dir = export_diag::diag_out_dir(std::path::Path::new(SAMPLE_DIR));
+    let out_dir = project_export_dir(&project_root);
     let _ = std::fs::create_dir_all(&out_dir);
     let out = out_dir.join("lumen-ui-export.srt");
     std::fs::write(&out, &srt).map_err(|e| e.to_string())?;

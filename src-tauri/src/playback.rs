@@ -2,15 +2,18 @@
 //! against the lock-free `AudioClock` through the shared composer, borrowing
 //! live IR state without per-frame full IR cloning.
 
-use lumen_ir::{Background, BackgroundKind, Canvas};
-use std::sync::atomic::{AtomicI64, Ordering};
+use lumen_ir::{Background, BackgroundKind, Canvas, MaterialKind};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-pub(crate) struct PlaybackSession {
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+pub struct PlaybackSession {
     pub(crate) engine: lumen_media::PlaybackEngine,
     pub(crate) clock: lumen_media::AudioClock,
     pub(crate) duration_us: i64,
     pub(crate) pos_handle: Arc<AtomicI64>,
+    pub(crate) generation: u64,
 }
 
 impl PlaybackSession {
@@ -45,7 +48,68 @@ impl PlaybackSession {
             clock,
             duration_us,
             pos_handle,
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
         })
+    }
+
+    /// Opens playback for any verified `.lumenproj`, synthesizing a silent clock
+    /// buffer when neither `mic` nor `system` audio is present.
+    pub fn open_project(
+        project_root: &std::path::Path,
+        ir: &lumen_ir::ProjectIr,
+        muted: bool,
+    ) -> Result<Self, String> {
+        let screen = ir
+            .materials
+            .values()
+            .find(|m| m.kind == MaterialKind::ScreenVideo)
+            .ok_or_else(|| "project has no screen_video material".to_string())?;
+        let video_path = project_root.join(&screen.rel_path);
+        // Open MF decoder on a fresh MTA thread so STA callers never hit RPC_E_CHANGED_MODE.
+        let dec = std::thread::Builder::new()
+            .name("lumen-open-decoder".into())
+            .spawn(move || lumen_media::open_decoder(&video_path))
+            .map_err(|e| format!("spawn open_decoder: {e}"))?
+            .join()
+            .map_err(|_| "open_decoder thread panicked".to_string())?
+            .map_err(|e| e.to_string())?;
+        let duration_us = dec.info().duration_us.max(screen.duration_us.0).max(1);
+        let engine = lumen_media::PlaybackEngine::new(dec);
+        let audio_mat = ir
+            .materials
+            .values()
+            .find(|m| m.kind == MaterialKind::MicAudio)
+            .or_else(|| {
+                ir.materials
+                    .values()
+                    .find(|m| m.kind == MaterialKind::SystemAudio)
+            });
+        let (mut samples, sample_rate) = audio_mat
+            .and_then(|m| {
+                let bytes = std::fs::read(project_root.join(&m.rel_path)).ok()?;
+                let pcm = lumen_media::parse_pcm_mono(&bytes).ok()?;
+                Some((pcm.samples, pcm.sample_rate.max(8_000)))
+            })
+            .unwrap_or_else(|| (Vec::new(), 48_000));
+        let target_len =
+            ((duration_us as u128 * u128::from(sample_rate)) / 1_000_000).max(480) as usize;
+        if samples.len() < target_len {
+            samples.resize(target_len, 0.0);
+        }
+        let clock = lumen_media::AudioClock::start(Arc::from(samples), sample_rate, muted)
+            .map_err(|e| e.to_string())?;
+        let pos_handle = clock.position_handle();
+        Ok(Self {
+            engine,
+            clock,
+            duration_us,
+            pos_handle,
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+        })
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.clock.set_paused(paused);
     }
 
     pub fn position_us(&self) -> i64 {
@@ -92,23 +156,19 @@ pub(crate) fn render_loop(
     use std::sync::atomic::Ordering as AtomicOrdering;
     use tauri::Emitter as _;
 
-    let opened = PlaybackSession::open(
-        &std::path::PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../.scratch/samples/lumen-sample.lumenproj/media/screen-000.mp4"
-        )),
-        &std::path::PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../.scratch/samples/lumen-sample.lumenproj/media/mic.wav"
-        )),
-        muted,
-    );
-    match opened {
-        Ok(session) => {
-            *playback.lock().expect("playback lock") = Some(session);
-            eprintln!("[lumen] playback session opened (muted={muted})");
+    let initial_target = timeline
+        .lock()
+        .expect("timeline lock")
+        .as_ref()
+        .map(|s| (s.root().to_path_buf(), s.ir_snapshot()));
+    if let Some((root, ir)) = initial_target {
+        match PlaybackSession::open_project(&root, &ir, muted) {
+            Ok(session) => {
+                *playback.lock().expect("playback lock") = Some(session);
+                eprintln!("[lumen] playback session opened (muted={muted})");
+            }
+            Err(e) => eprintln!("[lumen] playback unavailable: {e}"),
         }
-        Err(e) => eprintln!("[lumen] playback unavailable: {e}"),
     }
 
     let mut composer = match host.build_composer() {
@@ -120,6 +180,7 @@ pub(crate) fn render_loop(
     };
     let fallback_canvas = placeholder_canvas();
     let mut last_video: Option<Arc<lumen_media::DecodedFrame>> = None;
+    let mut last_generation = 0_u64;
     let mut last_present_at: Option<std::time::Instant> = None;
     let mut last_playhead_emit = std::time::Instant::now() - std::time::Duration::from_millis(200);
 
@@ -130,11 +191,15 @@ pub(crate) fn render_loop(
     }
 
     loop {
-        let clock_pos = playback
+        let (clock_pos, current_gen) = playback
             .lock()
             .expect("playback lock")
             .as_ref()
-            .map_or(-1_i64, |s| s.position_us());
+            .map_or((-1_i64, 0_u64), |s| (s.position_us(), s.generation));
+        if current_gen != last_generation {
+            last_video = None;
+            last_generation = current_gen;
+        }
 
         // Borrow `&ProjectIr` inside `try_lock` (never clone the whole IR at 60 Hz).
         let (canvas, source_us, zoom, webcam, subtitle) = if let Ok(guard) = timeline.try_lock() {

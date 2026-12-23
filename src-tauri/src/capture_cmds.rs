@@ -1,0 +1,360 @@
+//! Tauri IPC commands for live recording (M3-1 slice ⑥):
+//! applies `WDA_EXCLUDEFROMCAPTURE` to the app window during recording,
+//! finalizes the `.lumenproj` on stop, auto-opens it into the editor, and
+//! triggers background idle WinRT OCR vocabulary enrichment.
+
+#![cfg(windows)]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use lumen_capture::{
+    CaptureExclusionGuard, DEFAULT_OCR_MAX_SAMPLES, RecordingSession, SessionConfig,
+    WinRtOcrEngine, enrich_package_with_ocr,
+};
+use lumen_ir::TrackKind;
+use serde::{Deserialize, Serialize};
+
+use crate::AppState;
+use crate::playback::PlaybackSession;
+use crate::timeline_session::{TimelineSession, TimelineState};
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CaptureStartOptions {
+    #[serde(default = "default_true")]
+    pub enable_mic: bool,
+    #[serde(default)]
+    pub enable_system_audio: bool,
+    #[serde(default)]
+    pub enable_camera: bool,
+    #[serde(default)]
+    pub output_dir: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for CaptureStartOptions {
+    fn default() -> Self {
+        Self {
+            enable_mic: true,
+            enable_system_audio: false,
+            enable_camera: false,
+            output_dir: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CaptureSnapshot {
+    pub recording: bool,
+    pub finalizing: bool,
+    pub ocr_running: bool,
+    pub project_dir: Option<String>,
+    pub zoom_cues: usize,
+    pub step_cues: usize,
+    pub ocr_terms_added: usize,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CaptureStopResult {
+    pub snapshot: CaptureSnapshot,
+    pub timeline_state: TimelineState,
+}
+
+struct ActiveCapture {
+    session: RecordingSession,
+    exclusion: Option<CaptureExclusionGuard>,
+    project_dir: PathBuf,
+}
+
+pub struct CaptureState {
+    active: Mutex<Option<ActiveCapture>>,
+    snapshot: Arc<Mutex<CaptureSnapshot>>,
+}
+
+impl Default for CaptureState {
+    fn default() -> Self {
+        Self {
+            active: Mutex::new(None),
+            snapshot: Arc::new(Mutex::new(CaptureSnapshot::default())),
+        }
+    }
+}
+
+impl CaptureState {
+    pub fn snapshot(&self) -> CaptureSnapshot {
+        self.snapshot.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+}
+
+pub fn default_recordings_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("LUMEN_RECORDINGS_DIR")
+        && !dir.trim().is_empty()
+    {
+        return PathBuf::from(dir);
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA")
+        && !local.trim().is_empty()
+    {
+        return PathBuf::from(local).join("huanyu-lumen").join("recordings");
+    }
+    std::env::temp_dir().join("huanyu-lumen-recordings")
+}
+
+fn new_recording_target(base_dir: &Path) -> (PathBuf, String) {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let project_id = format!("rec-{ms}");
+    let project_dir = base_dir.join(format!("{project_id}.lumenproj"));
+    (project_dir, project_id)
+}
+
+/// Opens a verified `.lumenproj` into the editor's live timeline & playback sessions.
+pub fn open_project_into_editor(
+    project_root: &Path,
+    timeline: &Arc<Mutex<Option<TimelineSession>>>,
+    playback: &Arc<Mutex<Option<PlaybackSession>>>,
+    muted: bool,
+) -> Result<TimelineState, String> {
+    let session = TimelineSession::open_package(project_root).map_err(|e| e.to_string())?;
+    let ir = session.ir_snapshot();
+    let state = session.state();
+
+    let next_playback = match PlaybackSession::open_project(project_root, &ir, muted) {
+        Ok(mut pb) => {
+            if let Err(e) = pb.start_playback() {
+                eprintln!("[lumen-capture] playback prefetch start failed: {e}");
+            }
+            Some(pb)
+        }
+        Err(e) => {
+            eprintln!("[lumen-capture] playback open unavailable for recorded project: {e}");
+            None
+        }
+    };
+
+    *timeline.lock().map_err(|e| e.to_string())? = Some(session);
+    *playback.lock().map_err(|e| e.to_string())? = next_playback;
+    Ok(state)
+}
+
+/// Spawns post-recording idle WinRT OCR vocabulary enrichment and updates
+/// the active session's `context_fingerprint` if the same project is open.
+pub fn spawn_idle_ocr_enrichment(
+    project_root: PathBuf,
+    timeline: Arc<Mutex<Option<TimelineSession>>>,
+    snapshot: Arc<Mutex<CaptureSnapshot>>,
+) {
+    if let Ok(mut snap) = snapshot.lock() {
+        snap.ocr_running = true;
+    }
+    let snap_worker = Arc::clone(&snapshot);
+    let spawned = std::thread::Builder::new()
+        .name("lumen-ocr-idle".into())
+        .spawn(move || {
+            let outcome = WinRtOcrEngine::new().and_then(|engine| {
+                enrich_package_with_ocr(&project_root, &engine, DEFAULT_OCR_MAX_SAMPLES)
+            });
+            match outcome {
+                Ok(report) => {
+                    if let Ok(mut guard) = timeline.lock()
+                        && let Some(session) = guard.as_mut()
+                        && session.root() == project_root
+                    {
+                        session.set_context_fingerprint(report.context_fingerprint);
+                    }
+                    if let Ok(mut snap) = snap_worker.lock() {
+                        snap.ocr_running = false;
+                        snap.ocr_terms_added = report.terms_added;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[lumen-capture] idle OCR skipped: {e}");
+                    if let Ok(mut snap) = snap_worker.lock() {
+                        snap.ocr_running = false;
+                        snap.last_error = Some(format!("ocr: {e}"));
+                    }
+                }
+            }
+        });
+    if let Err(e) = spawned
+        && let Ok(mut snap) = snapshot.lock()
+    {
+        snap.ocr_running = false;
+        snap.last_error = Some(format!("spawn ocr: {e}"));
+    }
+}
+
+#[tauri::command]
+pub(crate) fn capture_status(state: tauri::State<'_, AppState>) -> Result<CaptureSnapshot, String> {
+    Ok(state.capture.snapshot())
+}
+
+#[tauri::command]
+pub(crate) fn capture_start(
+    state: tauri::State<'_, AppState>,
+    options: Option<CaptureStartOptions>,
+) -> Result<CaptureSnapshot, String> {
+    let mut active_guard = state.capture.active.lock().map_err(|e| e.to_string())?;
+    if active_guard.is_some() {
+        return Err("recording already in progress".into());
+    }
+    {
+        let snap = state.capture.snapshot.lock().map_err(|e| e.to_string())?;
+        if snap.finalizing {
+            return Err("previous recording is still finalizing".into());
+        }
+    }
+
+    let opts = options.unwrap_or_default();
+    let base_dir = opts
+        .output_dir
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(default_recordings_dir);
+    let (project_dir, project_id) = new_recording_target(&base_dir);
+
+    if let Ok(pb) = state.playback.lock()
+        && let Some(session) = pb.as_ref()
+    {
+        session.set_paused(true);
+    }
+
+    let parent_hwnd = *state.parent_hwnd.lock().map_err(|e| e.to_string())?;
+    let exclusion = if parent_hwnd != 0 {
+        Some(CaptureExclusionGuard::exclude(parent_hwnd).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+
+    let mut cfg = SessionConfig::new(&project_dir, project_id).with_av(
+        opts.enable_mic,
+        opts.enable_system_audio,
+        opts.enable_camera,
+    );
+    cfg.disabled_pids = vec![std::process::id()];
+
+    let session = match RecordingSession::start(cfg) {
+        Ok(s) => s,
+        Err(e) => {
+            drop(exclusion);
+            let msg = e.to_string();
+            if let Ok(mut snap) = state.capture.snapshot.lock() {
+                snap.last_error = Some(msg.clone());
+            }
+            return Err(msg);
+        }
+    };
+
+    let snapshot = CaptureSnapshot {
+        recording: true,
+        finalizing: false,
+        ocr_running: false,
+        project_dir: Some(project_dir.display().to_string()),
+        zoom_cues: 0,
+        step_cues: 0,
+        ocr_terms_added: 0,
+        last_error: None,
+    };
+    *state.capture.snapshot.lock().map_err(|e| e.to_string())? = snapshot.clone();
+    *active_guard = Some(ActiveCapture {
+        session,
+        exclusion,
+        project_dir,
+    });
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub(crate) async fn capture_stop(
+    state: tauri::State<'_, AppState>,
+) -> Result<CaptureStopResult, String> {
+    let active = state
+        .capture
+        .active
+        .lock()
+        .map_err(|e| e.to_string())?
+        .take()
+        .ok_or_else(|| "no active recording".to_string())?;
+    let ActiveCapture {
+        session,
+        exclusion,
+        project_dir,
+    } = active;
+
+    if let Ok(mut snap) = state.capture.snapshot.lock() {
+        snap.recording = false;
+        snap.finalizing = true;
+        snap.last_error = None;
+    }
+
+    let finalize_res = tauri::async_runtime::spawn_blocking(move || session.stop_and_finalize())
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r.map_err(|e| e.to_string()));
+    drop(exclusion);
+
+    let pkg = match finalize_res {
+        Ok(pkg) => pkg,
+        Err(e) => {
+            if let Ok(mut snap) = state.capture.snapshot.lock() {
+                snap.recording = false;
+                snap.finalizing = false;
+                snap.last_error = Some(e.clone());
+            }
+            return Err(e);
+        }
+    };
+
+    let zoom_cues = pkg
+        .ir
+        .track(TrackKind::Zoom)
+        .map_or(0, |t| t.segments.len());
+    let step_cues = pkg
+        .ir
+        .track(TrackKind::Step)
+        .map_or(0, |t| t.segments.len());
+
+    let timeline_state = match open_project_into_editor(
+        &pkg.root,
+        &state.timeline,
+        &state.playback,
+        state.playback_muted,
+    ) {
+        Ok(st) => st,
+        Err(e) => {
+            if let Ok(mut snap) = state.capture.snapshot.lock() {
+                snap.finalizing = false;
+                snap.last_error = Some(e.clone());
+            }
+            return Err(e);
+        }
+    };
+
+    let next_snapshot = CaptureSnapshot {
+        recording: false,
+        finalizing: false,
+        ocr_running: true,
+        project_dir: Some(project_dir.display().to_string()),
+        zoom_cues,
+        step_cues,
+        ocr_terms_added: 0,
+        last_error: None,
+    };
+    *state.capture.snapshot.lock().map_err(|e| e.to_string())? = next_snapshot.clone();
+    spawn_idle_ocr_enrichment(
+        pkg.root,
+        Arc::clone(&state.timeline),
+        Arc::clone(&state.capture.snapshot),
+    );
+    Ok(CaptureStopResult {
+        snapshot: next_snapshot,
+        timeline_state,
+    })
+}
