@@ -15,6 +15,7 @@ pub mod decoder;
 pub mod encoder;
 pub mod engine;
 pub mod engine_worker;
+pub mod matting;
 #[cfg(windows)]
 pub mod mf;
 pub mod remux;
@@ -35,6 +36,12 @@ pub use decoder::{DecodedFrame, DecoderError, DecoderInfo, FrameDecoder, open_de
 pub use encoder::{EncoderConfig, EncoderError, NullEncoder, VideoEncoder};
 pub use engine::{
     CACHE_FRAMES, EngineError, EngineStats, FrameHandle, PlaybackEngine, SeekOutcome,
+};
+#[cfg(windows)]
+pub use matting::WinMlDirectMlMatting;
+pub use matting::{
+    AlphaMatte, FallbackOvalMatting, MattingError, PortraitMatteSeam, default_matting_model_path,
+    nv12_to_nchw_rgb, open_default_matting,
 };
 #[cfg(windows)]
 pub use mf::{WinMfEncoder, mp4_duration_seconds, mp4_top_level_boxes};

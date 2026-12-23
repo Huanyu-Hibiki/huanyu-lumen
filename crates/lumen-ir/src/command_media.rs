@@ -82,6 +82,26 @@ pub(crate) fn set_camera_layout(
     }
 }
 
+pub(crate) fn set_camera_cutout(
+    ir: &mut ProjectIr,
+    segment_id: &str,
+    cutout: bool,
+) -> Result<(), IrError> {
+    let seg = segment_or_unknown(ir, segment_id)?;
+    match &mut seg.payload {
+        Payload::Camera {
+            cutout: existing, ..
+        } => {
+            *existing = cutout;
+            Ok(())
+        }
+        _ => Err(IrError::WrongSegmentKind {
+            segment_id: segment_id.into(),
+            expected: "camera",
+        }),
+    }
+}
+
 pub(crate) fn segment_or_unknown<'a>(
     ir: &'a mut ProjectIr,
     id: &str,

@@ -91,6 +91,8 @@ fn to_webcam_overlay(c: lumen_ir::EvaluatedCamera) -> WebcamOverlay {
         preferred: c.preferred,
         dwell_us: c.dwell_us,
         layout: c.layout,
+        mirror: c.mirror,
+        circular: c.circular,
     }
 }
 
@@ -129,11 +131,33 @@ pub fn render_frame_rgba_at(
     } else {
         ZoomState::default()
     };
-    let webcam = if apply_edits {
-        eval_camera(ir, TimeUs(timeline_us)).map(to_webcam_overlay)
+    let eval_cam = if apply_edits {
+        eval_camera(ir, TimeUs(timeline_us))
     } else {
         None
     };
+    let webcam = eval_cam.map(to_webcam_overlay);
+    let (cam_frame, cam_matte) = match (
+        eval_cam,
+        crate::export_camera::camera_material_path(project_root, ir)
+            .and_then(|p| crate::export_camera::CameraExportState::open(&p, ir.canvas.fps.max(1))),
+    ) {
+        (Some(c), Some(mut state)) => state.sample(c.source_us.0, c.cutout),
+        _ => (None, None),
+    };
+    let camera_video = cam_frame.as_ref().map(|f| Nv12Frame {
+        width: f.width,
+        height: f.height,
+        y: &f.y,
+        y_stride: f.y_stride,
+        uv: &f.uv,
+        uv_stride: f.uv_stride,
+    });
+    let camera_matte = cam_matte.as_ref().map(|m| lumen_render::AlphaMatteFrame {
+        width: m.width,
+        height: m.height,
+        alpha: &m.alpha,
+    });
     let subtitle = if apply_edits {
         lumen_ir::eval_subtitle(ir, TimeUs(timeline_us))
     } else {
@@ -150,6 +174,8 @@ pub fn render_frame_rgba_at(
         zoom,
         cursor: None,
         webcam,
+        camera_video,
+        camera_matte,
         annotations: &annotations,
         subtitle,
     };
@@ -194,7 +220,8 @@ pub fn export_project(
             continue;
         };
         let zoom = to_zoom_state(eval_zoom(ir, &screen_id, source_us));
-        let webcam = eval_camera(ir, TimeUs(timeline_us)).map(to_webcam_overlay);
+        let eval_cam = eval_camera(ir, TimeUs(timeline_us));
+        let webcam = eval_cam.map(to_webcam_overlay);
         let annotations = lumen_ir::eval_annotations(ir, &screen_id, source_us);
         let subtitle = lumen_ir::eval_subtitle(ir, TimeUs(timeline_us));
         schedule.push(crate::export_service::ExportFrameSpec {
@@ -203,12 +230,16 @@ pub fn export_project(
             source_us: source_us.0,
             zoom,
             webcam,
+            camera_source_us: eval_cam.map(|c| c.source_us.0),
+            camera_cutout: eval_cam.is_some_and(|c| c.cutout),
             annotations,
             subtitle,
         });
     }
+    let camera_path = crate::export_camera::camera_material_path(project_root, ir);
     run_export_pipeline(
         screen_path,
+        camera_path,
         out,
         ir.canvas.width,
         ir.canvas.height,

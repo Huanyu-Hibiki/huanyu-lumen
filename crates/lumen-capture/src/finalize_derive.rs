@@ -234,6 +234,7 @@ pub(crate) fn build_project_ir(
                     mirror: false,
                     size: 0.20,
                     margin: 0.03,
+                    cutout: false,
                 },
             }],
         });

@@ -77,6 +77,8 @@ fn frame_input<'a>(
         zoom,
         cursor,
         webcam,
+        camera_video: None,
+        camera_matte: None,
         annotations: &[],
         subtitle: None,
     }
@@ -237,6 +239,8 @@ fn webcam_pip_corner_geometry_and_avoidance() {
             preferred,
             dwell_us: TimeUs(dwell),
             layout,
+            mirror: false,
+            circular: false,
         })
     };
 

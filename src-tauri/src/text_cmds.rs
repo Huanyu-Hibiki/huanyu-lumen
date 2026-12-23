@@ -178,3 +178,12 @@ pub(crate) fn timeline_add_annotation(
         session.add_annotation(src_start, safe_end, ann_kind, rect, &color, strength)
     })
 }
+
+#[cfg(windows)]
+#[tauri::command]
+pub(crate) fn timeline_set_camera_cutout(
+    state: tauri::State<'_, AppState>,
+    cutout: bool,
+) -> Result<serde_json::Value, String> {
+    edit(&state, |session| session.set_camera_cutout(cutout))
+}

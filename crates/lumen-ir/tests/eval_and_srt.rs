@@ -203,6 +203,33 @@ fn eval_camera_maps_all_four_layouts() {
     assert!(eval_camera(session.ir(), TimeUs(0)).is_none());
 }
 
+#[test]
+fn set_camera_cutout_toggles_with_undo_redo_and_omits_false_in_json() {
+    let mut session = EditorSession::new(golden());
+    assert!(!eval_camera(session.ir(), TimeUs(0)).unwrap().cutout);
+    let json_off = serde_json::to_string(session.ir().segment("c1").unwrap()).unwrap();
+    assert!(
+        !json_off.contains("\"cutout\""),
+        "false cutout must be omitted for golden compat"
+    );
+
+    commit(
+        &mut session,
+        Command::SetCameraCutout {
+            segment_id: "c1".into(),
+            cutout: true,
+        },
+    );
+    assert!(eval_camera(session.ir(), TimeUs(0)).unwrap().cutout);
+    let json_on = serde_json::to_string(session.ir().segment("c1").unwrap()).unwrap();
+    assert!(json_on.contains("\"cutout\":true"));
+
+    session.undo().unwrap();
+    assert!(!eval_camera(session.ir(), TimeUs(0)).unwrap().cutout);
+    session.redo().unwrap();
+    assert!(eval_camera(session.ir(), TimeUs(0)).unwrap().cutout);
+}
+
 fn sub_seg(id: &str, material_id: &str, start_us: i64, end_us: i64, text: &str) -> Segment {
     Segment {
         id: id.into(),

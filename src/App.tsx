@@ -35,7 +35,7 @@ interface CaptureStopResp {
 
 interface IrTrackJson {
   kind: string;
-  segments: { payload?: { type?: string; layout?: string } }[];
+  segments: { payload?: { type?: string; layout?: string; cutout?: boolean } }[];
 }
 
 interface StateSnapshot {
@@ -50,6 +50,7 @@ export function App() {
   const [lang] = useState<Lang>(detectLang());
   const [rev, setRev] = useState(0);
   const [cameraLayout, setCameraLayout] = useState("pip_auto_avoid");
+  const [cameraCutout, setCameraCutout] = useState(false);
   const [canvasTool, setCanvasTool] = useState<CanvasTool>("zoom");
   const [exporting, setExporting] = useState(false);
   const [exportStatus, setExportStatus] = useState("");
@@ -101,6 +102,7 @@ export function App() {
         const cam = s?.ir?.tracks?.find((tr) => tr.kind === "camera");
         const layout = cam?.segments?.[0]?.payload?.layout;
         if (layout) setCameraLayout(layout);
+        setCameraCutout(Boolean(cam?.segments?.[0]?.payload?.cutout));
       })
       .catch(() => {});
   }, [rev]);
@@ -142,6 +144,12 @@ export function App() {
   const onLayoutChange = async (layout: string) => {
     setCameraLayout(layout);
     await invoke("timeline_set_camera_layout", { layout }).catch(() => {});
+    setRev((r) => r + 1);
+  };
+
+  const onCutoutChange = async (cutout: boolean) => {
+    setCameraCutout(cutout);
+    await invoke("timeline_set_camera_cutout", { cutout }).catch(() => {});
     setRev((r) => r + 1);
   };
 
@@ -241,6 +249,14 @@ export function App() {
               <option value="fullscreen">{t(lang, "layoutFullscreen")}</option>
               <option value="hidden">{t(lang, "layoutHidden")}</option>
             </select>
+          </label>
+          <label className="rec-toggle">
+            <input
+              type="checkbox"
+              checked={cameraCutout}
+              onChange={(e) => void onCutoutChange(e.target.checked)}
+            />
+            <span>{t(lang, "cameraCutoutToggle")}</span>
           </label>
           <button disabled={exporting || recBusy} onClick={() => void onExportMp4()}>
             {t(lang, "exportMp4Btn")}

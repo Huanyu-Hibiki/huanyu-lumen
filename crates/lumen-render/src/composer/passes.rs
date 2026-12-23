@@ -101,15 +101,17 @@ impl FrameComposer {
             }
             if let Some(webcam) = &input.webcam {
                 self.encode_webcam(
-                    res,
                     encoder,
                     view,
                     width,
                     height,
                     input.canvas,
                     input.zoom,
+                    format,
                     video,
                     webcam,
+                    input.camera_video.as_ref(),
+                    input.camera_matte.as_ref(),
                 )?;
             }
             if !input.annotations.is_empty() {

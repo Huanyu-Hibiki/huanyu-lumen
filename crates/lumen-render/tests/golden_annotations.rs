@@ -158,6 +158,8 @@ fn annotation_pass_renders_all_four_kinds_and_matches_nv12_export() {
         zoom: ZoomState::default(),
         cursor: None,
         webcam: None,
+        camera_video: None,
+        camera_matte: None,
         annotations: &[],
         subtitle: None,
     };
@@ -178,6 +180,8 @@ fn annotation_pass_renders_all_four_kinds_and_matches_nv12_export() {
         zoom: ZoomState::default(),
         cursor: None,
         webcam: None,
+        camera_video: None,
+        camera_matte: None,
         annotations: &annotations,
         subtitle: None,
     };

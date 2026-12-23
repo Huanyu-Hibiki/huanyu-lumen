@@ -19,6 +19,7 @@ mod command_validate;
 pub mod context;
 pub mod error;
 pub mod eval;
+mod eval_extras;
 pub mod fingerprint;
 pub mod framing;
 pub mod model;

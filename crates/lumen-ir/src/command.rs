@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use crate::command_media::is_valid_speed;
 use crate::command_media::{
-    move_segment, segment_or_unknown, set_camera_layout, set_speed, split_main_at,
+    move_segment, segment_or_unknown, set_camera_cutout, set_camera_layout, set_speed,
+    split_main_at,
 };
 use crate::error::IrError;
 use crate::model::{ProjectIr, Segment, TrackKind};
@@ -53,6 +54,8 @@ pub enum Command {
     SetSpeed { segment_id: String, speed: f64 },
     /// Switches the layout mode of a camera segment (one of [`VALID_CAMERA_LAYOUTS`]).
     SetCameraLayout { segment_id: String, layout: String },
+    /// Enables or disables AI portrait cutout on a camera segment.
+    SetCameraCutout { segment_id: String, cutout: bool },
     /// Replaces the entire subtitle track and updates `ir.transcript.{engine, model}`.
     ReplaceSubtitles {
         engine: String,
@@ -106,6 +109,7 @@ impl Command {
             Command::MoveSegment { .. } => "move_segment",
             Command::SetSpeed { .. } => "set_speed",
             Command::SetCameraLayout { .. } => "set_camera_layout",
+            Command::SetCameraCutout { .. } => "set_camera_cutout",
             Command::ReplaceSubtitles { .. } => "replace_subtitles",
             Command::SetSubtitleRange { .. } => "set_subtitle_range",
             Command::SplitSubtitle { .. } => "split_subtitle",
@@ -247,6 +251,9 @@ pub(crate) fn apply(ir: &mut ProjectIr, cmd: &Command) -> Result<(), IrError> {
         Command::SetSpeed { segment_id, speed } => set_speed(ir, segment_id, *speed),
         Command::SetCameraLayout { segment_id, layout } => {
             set_camera_layout(ir, segment_id, layout)
+        }
+        Command::SetCameraCutout { segment_id, cutout } => {
+            set_camera_cutout(ir, segment_id, *cutout)
         }
         Command::RippleDeleteRange { timeline_range } => {
             crate::command_ripple::ripple_delete_range(ir, *timeline_range)

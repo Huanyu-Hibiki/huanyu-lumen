@@ -96,6 +96,8 @@ fn win_preview_host_creates_child_presents_and_rejects_readback() {
         zoom: Default::default(),
         cursor: None,
         webcam: None,
+        camera_video: None,
+        camera_matte: None,
         annotations: &[],
         subtitle: None,
     };

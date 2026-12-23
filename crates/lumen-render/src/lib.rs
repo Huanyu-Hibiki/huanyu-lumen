@@ -87,6 +87,13 @@ impl Default for ZoomState {
     }
 }
 
+/// 8-bit single-channel alpha matte for webcam AI cutout (§6.2 pass 4).
+pub struct AlphaMatteFrame<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub alpha: &'a [u8],
+}
+
 /// Everything one composed frame needs (§6.2 pass sequence inputs).
 pub struct FrameInput<'a> {
     pub canvas: &'a Canvas,
@@ -97,6 +104,10 @@ pub struct FrameInput<'a> {
     pub cursor: Option<CursorOverlay>,
     /// Webcam PiP (§6.2 pass 4); corner resolved via `lumen-ir` avoidance.
     pub webcam: Option<WebcamOverlay>,
+    /// Real camera NV12 frame; when `None`, draws placeholder colour.
+    pub camera_video: Option<Nv12Frame<'a>>,
+    /// Optional foreground alpha matte applied over `camera_video`.
+    pub camera_matte: Option<AlphaMatteFrame<'a>>,
     /// Tier 2 local redaction / highlight / arrow annotations (§6.2 pass 5).
     pub annotations: &'a [AnnotationOverlay],
     /// Burned-in subtitle cue + active word highlight (§6.2 pass 6).
@@ -122,6 +133,8 @@ pub struct WebcamOverlay {
     /// How long the preferred corner has been obstructed (µs).
     pub dwell_us: TimeUs,
     pub layout: PipLayout,
+    pub mirror: bool,
+    pub circular: bool,
 }
 
 /// Platform surface binding seam (§4): surface creation, resize sync and —

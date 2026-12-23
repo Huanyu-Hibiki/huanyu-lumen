@@ -234,6 +234,7 @@ pub fn build_ir() -> ProjectIr {
                         mirror: false,
                         size: 0.20,
                         margin: 0.03,
+                        cutout: false,
                     },
                 )],
             ),

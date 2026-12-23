@@ -12,6 +12,8 @@ pub mod export_diag;
 pub mod export_project;
 pub mod export_service;
 pub mod playback;
+#[cfg(windows)]
+mod playback_camera;
 pub mod preview_layout;
 pub mod review_cmds;
 pub mod text_cmds;
@@ -131,6 +133,7 @@ pub fn run() {
                 text_cmds::timeline_ripple_delete_range,
                 text_cmds::timeline_delete_transcript_words,
                 text_cmds::timeline_add_annotation,
+                text_cmds::timeline_set_camera_cutout,
                 review_cmds::timeline_pending_proposal,
                 review_cmds::timeline_accept_proposal,
                 review_cmds::timeline_reject_proposal,

@@ -2,7 +2,7 @@
 //! against the lock-free `AudioClock` through the shared composer, borrowing
 //! live IR state without per-frame full IR cloning.
 
-use lumen_ir::{Background, BackgroundKind, Canvas, MaterialKind};
+use lumen_ir::MaterialKind;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -127,23 +127,6 @@ impl PlaybackSession {
     }
 }
 
-fn placeholder_canvas() -> Canvas {
-    Canvas {
-        width: 1920,
-        height: 1080,
-        fps: 60,
-        aspect: "16:9".into(),
-        background: Background {
-            kind: BackgroundKind::Gradient,
-            angle_deg: 135,
-            stops: vec!["#131b2e".into(), "#090d17".into()],
-        },
-        padding_ratio: 0.06,
-        corner_radius_px: 16.0,
-        shadow_intensity: 0.35,
-    }
-}
-
 #[cfg(windows)]
 pub(crate) fn render_loop(
     mut host: lumen_render::WinPreviewSurfaceHost,
@@ -178,9 +161,10 @@ pub(crate) fn render_loop(
             return;
         }
     };
-    let fallback_canvas = placeholder_canvas();
+    let fallback_canvas = crate::playback_camera::placeholder_canvas();
     let mut last_video: Option<Arc<lumen_media::DecodedFrame>> = None;
     let mut last_generation = 0_u64;
+    let mut cam_state = crate::playback_camera::LiveCameraState::default();
     let mut last_present_at: Option<std::time::Instant> = None;
     let mut last_playhead_emit = std::time::Instant::now() - std::time::Duration::from_millis(200);
 
@@ -202,64 +186,79 @@ pub(crate) fn render_loop(
         }
 
         // Borrow `&ProjectIr` inside `try_lock` (never clone the whole IR at 60 Hz).
-        let (canvas, source_us, zoom, webcam, annotations, subtitle) = if let Ok(guard) =
+        let (canvas, source_us, zoom, eval_cam, cam_path, annotations, subtitle) = if let Ok(guard) =
             timeline.try_lock()
+            && let Some(session) = guard.as_ref()
         {
-            if let Some(session) = guard.as_ref() {
-                let ir = session.session_ir();
-                let screen_id = ir
-                    .materials
-                    .iter()
-                    .find(|(_, m)| m.kind == lumen_ir::MaterialKind::ScreenVideo)
-                    .map(|(id, _)| id.as_str())
-                    .unwrap_or("m_screen");
-                let tl_dur = lumen_ir::timeline_duration(ir).0.max(1);
-                let tl_us = clock_pos.max(0).min(tl_dur);
-                let src_us =
-                    lumen_ir::project_timeline_to_source(ir, screen_id, lumen_ir::TimeUs(tl_us))
-                        .map_or(tl_us, |t| t.0);
-                let z = lumen_ir::eval_zoom(ir, screen_id, lumen_ir::TimeUs(src_us));
-                let c = lumen_ir::eval_camera(ir, lumen_ir::TimeUs(tl_us)).map(|cam| {
-                    lumen_render::WebcamOverlay {
-                        preferred: cam.preferred,
-                        dwell_us: cam.dwell_us,
-                        layout: cam.layout,
-                    }
-                });
-                let sub = lumen_ir::eval_subtitle(ir, lumen_ir::TimeUs(tl_us));
-                let anns = lumen_ir::eval_annotations(ir, screen_id, lumen_ir::TimeUs(src_us));
-                (
-                    ir.canvas.clone(),
-                    src_us,
-                    ZoomState {
-                        center_x: z.center_x,
-                        center_y: z.center_y,
-                        scale: z.scale,
-                    },
-                    c,
-                    anns,
-                    sub,
-                )
-            } else {
-                (
-                    fallback_canvas.clone(),
-                    clock_pos.max(0),
-                    ZoomState::default(),
-                    None,
-                    Vec::new(),
-                    None,
-                )
-            }
+            let ir = session.session_ir();
+            let screen_id = ir
+                .materials
+                .iter()
+                .find(|(_, m)| m.kind == lumen_ir::MaterialKind::ScreenVideo)
+                .map(|(id, _)| id.as_str())
+                .unwrap_or("m_screen");
+            let cam_path = ir
+                .materials
+                .values()
+                .find(|m| m.kind == lumen_ir::MaterialKind::CameraVideo)
+                .map(|m| session.root().join(&m.rel_path));
+            let tl_dur = lumen_ir::timeline_duration(ir).0.max(1);
+            let tl_us = clock_pos.max(0).min(tl_dur);
+            let src_us =
+                lumen_ir::project_timeline_to_source(ir, screen_id, lumen_ir::TimeUs(tl_us))
+                    .map_or(tl_us, |t| t.0);
+            let z = lumen_ir::eval_zoom(ir, screen_id, lumen_ir::TimeUs(src_us));
+            let c = lumen_ir::eval_camera(ir, lumen_ir::TimeUs(tl_us));
+            let sub = lumen_ir::eval_subtitle(ir, lumen_ir::TimeUs(tl_us));
+            let anns = lumen_ir::eval_annotations(ir, screen_id, lumen_ir::TimeUs(src_us));
+            (
+                ir.canvas.clone(),
+                src_us,
+                ZoomState {
+                    center_x: z.center_x,
+                    center_y: z.center_y,
+                    scale: z.scale,
+                },
+                c,
+                cam_path,
+                anns,
+                sub,
+            )
         } else {
             (
                 fallback_canvas.clone(),
                 clock_pos.max(0),
                 ZoomState::default(),
                 None,
+                None,
                 Vec::new(),
                 None,
             )
         };
+        cam_state.sync_project(current_gen, cam_path);
+        let webcam = eval_cam.map(|c| lumen_render::WebcamOverlay {
+            preferred: c.preferred,
+            dwell_us: c.dwell_us,
+            layout: c.layout,
+            mirror: c.mirror,
+            circular: c.circular,
+        });
+        let (cam_frame, cam_matte) = eval_cam
+            .map(|c| cam_state.sample(c.source_us.0, c.cutout))
+            .unwrap_or((None, None));
+        let camera_video = cam_frame.map(|f| lumen_render::Nv12Frame {
+            width: f.width,
+            height: f.height,
+            y: &f.y,
+            y_stride: f.y_stride,
+            uv: &f.uv,
+            uv_stride: f.uv_stride,
+        });
+        let camera_matte = cam_matte.map(|m| lumen_render::AlphaMatteFrame {
+            width: m.width,
+            height: m.height,
+            alpha: &m.alpha,
+        });
 
         let video = {
             let mut guard = playback.lock().expect("playback lock");
@@ -342,6 +341,8 @@ pub(crate) fn render_loop(
                 zoom,
                 cursor: None,
                 webcam,
+                camera_video,
+                camera_matte,
                 annotations: &annotations,
                 subtitle,
             };
@@ -353,6 +354,8 @@ pub(crate) fn render_loop(
                 zoom: ZoomState::default(),
                 cursor: None,
                 webcam: None,
+                camera_video: None,
+                camera_matte: None,
                 annotations: &[],
                 subtitle,
             };

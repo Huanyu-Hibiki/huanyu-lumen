@@ -237,4 +237,18 @@ impl TimelineSession {
         self.commit(Command::UpsertAnnotation { segment })?;
         Ok(self.state())
     }
+
+    pub fn set_camera_cutout(
+        &mut self,
+        cutout: bool,
+    ) -> Result<TimelineState, TimelineSessionError> {
+        let segment_id = self
+            .session_ir()
+            .track(lumen_ir::TrackKind::Camera)
+            .and_then(|t| t.segments.first())
+            .map(|s| s.id.clone())
+            .ok_or_else(|| TimelineSessionError::Rejected("no camera track segment".into()))?;
+        self.commit(Command::SetCameraCutout { segment_id, cutout })?;
+        Ok(self.state())
+    }
 }

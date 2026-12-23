@@ -96,6 +96,8 @@ fn gpu_nv12_matches_offscreen_rgba_bt709_within_one_lsb() {
         zoom: ZoomState::default(),
         cursor: None,
         webcam: None,
+        camera_video: None,
+        camera_matte: None,
         annotations: &[],
         subtitle: None,
     };
@@ -169,6 +171,8 @@ fn ring_pipeline_preserves_fifo_order_across_more_than_ring_depth_frames() {
             zoom: ZoomState::default(),
             cursor: None,
             webcam: None,
+            camera_video: None,
+            camera_matte: None,
             annotations: &[],
             subtitle: None,
         };
@@ -231,6 +235,8 @@ fn limited_range_black_and_white_survive_compose_nv12_roundtrip() {
             zoom: ZoomState::default(),
             cursor: None,
             webcam: None,
+            camera_video: None,
+            camera_matte: None,
             annotations: &[],
             subtitle: None,
         };

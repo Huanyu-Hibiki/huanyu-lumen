@@ -39,6 +39,19 @@ pub(crate) struct SubtitleUniforms {
     pub(crate) rect: [f32; 4],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct WebcamUniforms {
+    // xy: target px, z: corner radius px, w: unused
+    pub(crate) frame: [f32; 4],
+    // xy: pip origin uv, zw: pip size uv
+    pub(crate) pip: [f32; 4],
+    // xyz: placeholder linear rgb, w: has_video (0/1)
+    pub(crate) fill: [f32; 4],
+    // x: mirror (0/1), y: circular (0/1), z: has_matte (0/1), w: unused
+    pub(crate) flags: [f32; 4],
+}
+
 pub(crate) const MAX_ANNOTATIONS: usize = 32;
 pub(crate) const ANNOTATION_STRIDE: u64 = 256;
 

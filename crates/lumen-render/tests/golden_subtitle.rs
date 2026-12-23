@@ -74,6 +74,8 @@ fn renders_bilingual_two_line_subtitle_with_active_word_highlight_deterministica
         zoom: ZoomState::default(),
         cursor: None,
         webcam: None,
+        camera_video: None,
+        camera_matte: None,
         annotations: &[],
         subtitle: None,
     };
@@ -107,6 +109,8 @@ fn renders_bilingual_two_line_subtitle_with_active_word_highlight_deterministica
         zoom: ZoomState::default(),
         cursor: None,
         webcam: None,
+        camera_video: None,
+        camera_matte: None,
         annotations: &[],
         subtitle: Some(sub_w0),
     };
@@ -129,6 +133,8 @@ fn renders_bilingual_two_line_subtitle_with_active_word_highlight_deterministica
         zoom: ZoomState::default(),
         cursor: None,
         webcam: None,
+        camera_video: None,
+        camera_matte: None,
         annotations: &[],
         subtitle: Some(sub_w3),
     };
@@ -176,6 +182,8 @@ fn renders_bilingual_two_line_subtitle_with_active_word_highlight_deterministica
         zoom: ZoomState::default(),
         cursor: None,
         webcam: None,
+        camera_video: None,
+        camera_matte: None,
         annotations: &[],
         subtitle: Some(long_sub),
     };

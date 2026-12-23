@@ -41,6 +41,10 @@ fn default_annotation_strength() -> f32 {
     0.5
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 /// Type payload of a segment, discriminated by `"type"` (architecture §5.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -52,6 +56,9 @@ pub enum Payload {
         mirror: bool,
         size: f32,
         margin: f32,
+        /// Enables AI portrait background cutout (DirectML ONNX / fallback oval matte).
+        #[serde(default, skip_serializing_if = "is_false")]
+        cutout: bool,
     },
     Audio {
         gain_db: f32,

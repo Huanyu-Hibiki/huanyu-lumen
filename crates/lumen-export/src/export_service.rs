@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
 
-use lumen_ir::{Background, BackgroundKind, Canvas};
+use lumen_ir::Canvas;
 use lumen_media::{DecodedFrame, EncoderConfig, VideoEncoder, WinMfEncoder};
 use lumen_render::{
     FrameComposer, FrameInput, Nv12Frame, OffscreenNv12Pipeline, WebcamOverlay, ZoomState,
@@ -59,6 +59,8 @@ pub(crate) struct ExportFrameSpec {
     pub(crate) source_us: i64,
     pub(crate) zoom: ZoomState,
     pub(crate) webcam: Option<WebcamOverlay>,
+    pub(crate) camera_source_us: Option<i64>,
+    pub(crate) camera_cutout: bool,
     pub(crate) annotations: Vec<lumen_render::AnnotationOverlay>,
     pub(crate) subtitle: Option<lumen_render::SubtitleOverlay>,
 }
@@ -66,6 +68,8 @@ pub(crate) struct ExportFrameSpec {
 struct ScheduledFrame {
     spec: ExportFrameSpec,
     frame: DecodedFrame,
+    cam_frame: Option<DecodedFrame>,
+    cam_matte: Option<lumen_media::AlphaMatte>,
 }
 
 struct Nv12Out {
@@ -82,23 +86,6 @@ struct EncodeOutcome {
     encode_active_secs: f64,
     finalize_secs: f64,
     ssim_secs: f64,
-}
-
-fn export_canvas(width: u32, height: u32) -> Canvas {
-    Canvas {
-        width,
-        height,
-        fps: 60,
-        aspect: "16:9".into(),
-        background: Background {
-            kind: BackgroundKind::Gradient,
-            angle_deg: 135,
-            stops: vec!["#131b2e".into(), "#090d17".into()],
-        },
-        padding_ratio: 0.06,
-        corner_radius_px: 16.0,
-        shadow_intensity: 0.35,
-    }
 }
 
 /// Exports the first `config.seconds` of `source` (identity zoom) via the
@@ -119,6 +106,8 @@ pub fn export_segment(
                 source_us: pts_us,
                 zoom: ZoomState::default(),
                 webcam: None,
+                camera_source_us: None,
+                camera_cutout: false,
                 annotations: Vec::new(),
                 subtitle: None,
             }
@@ -126,12 +115,13 @@ pub fn export_segment(
         .collect();
     run_export_pipeline(
         source.to_path_buf(),
+        None,
         out,
         config.width,
         config.height,
         fps,
         config.bitrate_bps,
-        export_canvas(config.width, config.height),
+        crate::export_camera::default_export_canvas(config.width, config.height),
         schedule,
     )
 }
@@ -139,6 +129,7 @@ pub fn export_segment(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_export_pipeline(
     screen_path: PathBuf,
+    camera_path: Option<PathBuf>,
     out: &Path,
     width: u32,
     height: u32,
@@ -161,6 +152,8 @@ pub(crate) fn run_export_pipeline(
         let res = (|| -> Result<f64, String> {
             let mut cursor = crate::export_project::DecodeCursor::open(&screen_path, fps)
                 .map_err(|e| e.to_string())?;
+            let mut cam_state =
+                camera_path.and_then(|p| crate::export_camera::CameraExportState::open(&p, fps));
             let mut active = 0.0_f64;
             for spec in schedule {
                 let t0 = Instant::now();
@@ -168,8 +161,20 @@ pub(crate) fn run_export_pipeline(
                 else {
                     break;
                 };
+                let (cam_frame, cam_matte) = match (spec.camera_source_us, cam_state.as_mut()) {
+                    (Some(cs), Some(st)) => st.sample(cs, spec.camera_cutout),
+                    _ => (None, None),
+                };
                 active += t0.elapsed().as_secs_f64();
-                if frame_tx.send(ScheduledFrame { spec, frame }).is_err() {
+                if frame_tx
+                    .send(ScheduledFrame {
+                        spec,
+                        frame,
+                        cam_frame,
+                        cam_matte,
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -199,12 +204,30 @@ pub(crate) fn run_export_pipeline(
                     uv: &item.frame.uv,
                     uv_stride: item.frame.uv_stride,
                 };
+                let camera_video = item.cam_frame.as_ref().map(|f| Nv12Frame {
+                    width: f.width,
+                    height: f.height,
+                    y: &f.y,
+                    y_stride: f.y_stride,
+                    uv: &f.uv,
+                    uv_stride: f.uv_stride,
+                });
+                let camera_matte = item
+                    .cam_matte
+                    .as_ref()
+                    .map(|m| lumen_render::AlphaMatteFrame {
+                        width: m.width,
+                        height: m.height,
+                        alpha: &m.alpha,
+                    });
                 let input = FrameInput {
                     canvas: &canvas,
                     video: Some(nv12),
                     zoom: item.spec.zoom,
                     cursor: None,
                     webcam: item.spec.webcam,
+                    camera_video,
+                    camera_matte,
                     annotations: &item.spec.annotations,
                     subtitle: item.spec.subtitle,
                 };
@@ -318,7 +341,10 @@ pub(crate) fn run_export_pipeline(
         let finalize_secs = t_fin.elapsed().as_secs_f64();
 
         let t_ssim = Instant::now();
-        let ssim_frame0 = match (ref_y, decoded_frame0_luma(&out_buf, width, height)) {
+        let ssim_frame0 = match (
+            ref_y,
+            crate::export_camera::decoded_frame0_luma(&out_buf, width, height),
+        ) {
             (Some(r), Some(e)) => {
                 let rf: Vec<f32> = r.iter().map(|&b| b as f32).collect();
                 let ef: Vec<f32> = e.iter().map(|&b| b as f32).collect();
@@ -371,20 +397,4 @@ pub(crate) fn run_export_pipeline(
             ssim_secs: enc.ssim_secs,
         },
     })
-}
-
-pub(crate) fn decoded_frame0_luma(path: &Path, width: u32, height: u32) -> Option<Vec<u8>> {
-    let mut decoder = lumen_media::open_decoder(path).ok()?;
-    let frame = decoder.read_sequential().ok()??;
-    if frame.width != width || frame.height != height {
-        return None;
-    }
-    let stride = frame.y_stride as usize;
-    let w = width as usize;
-    let mut compact = Vec::with_capacity(w * height as usize);
-    for row in 0..height as usize {
-        let start = row * stride;
-        compact.extend_from_slice(frame.y.get(start..start + w)?);
-    }
-    Some(compact)
 }

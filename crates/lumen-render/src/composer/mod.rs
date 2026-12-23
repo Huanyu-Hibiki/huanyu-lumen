@@ -9,10 +9,12 @@ mod annotation_pass;
 mod overlays;
 mod passes;
 mod subtitle_pass;
+mod webcam_pass;
 
 use crate::RenderError;
 use crate::uniforms::{
-    ANNOTATION_STRIDE, BgUniforms, CardUniforms, MAX_ANNOTATIONS, OverlayUniforms, SubtitleUniforms,
+    ANNOTATION_STRIDE, BgUniforms, CardUniforms, MAX_ANNOTATIONS, OverlayUniforms,
+    SubtitleUniforms, WebcamUniforms,
 };
 use passes::VideoPlanes;
 use std::collections::HashMap;
@@ -26,6 +28,7 @@ pub struct FrameComposer {
     video_planes: Option<VideoPlanes>,
     cursor_uniform: wgpu::Buffer,
     webcam_uniform: wgpu::Buffer,
+    webcam_state: webcam_pass::WebcamGpuState,
     annotation_uniform: wgpu::Buffer,
     annotation_state: annotation_pass::AnnotationGpuState,
     subtitle_uniform: wgpu::Buffer,
@@ -43,7 +46,6 @@ pub(super) struct FormatResources {
     cursor_pipeline: wgpu::RenderPipeline,
     cursor_bind: wgpu::BindGroup,
     webcam_pipeline: wgpu::RenderPipeline,
-    webcam_bind: wgpu::BindGroup,
     annotation_pipeline: wgpu::RenderPipeline,
     subtitle_pipeline: wgpu::RenderPipeline,
 }
@@ -101,7 +103,7 @@ impl FrameComposer {
         );
         let webcam_uniform = uniform_buffer(
             "lumen-render.webcam.uniforms",
-            std::mem::size_of::<OverlayUniforms>() as u64,
+            std::mem::size_of::<WebcamUniforms>() as u64,
         );
         let annotation_uniform = uniform_buffer(
             "lumen-render.annotation.uniforms",
@@ -127,6 +129,7 @@ impl FrameComposer {
             video_planes: None,
             cursor_uniform,
             webcam_uniform,
+            webcam_state: webcam_pass::WebcamGpuState::default(),
             annotation_uniform,
             annotation_state: annotation_pass::AnnotationGpuState::default(),
             subtitle_uniform,
@@ -179,12 +182,6 @@ impl FrameComposer {
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("lumen-render.cursor"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("../cursor.wgsl").into()),
-            });
-        let webcam_shader = self
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("lumen-render.webcam"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("../webcam.wgsl").into()),
             });
         let subtitle_shader = self
             .device
@@ -265,15 +262,7 @@ impl FrameComposer {
             premultiplied,
             format,
         );
-        let webcam_pipeline = Self::pipeline(
-            &self.device,
-            &webcam_shader,
-            "vs_main",
-            "fs_main",
-            &pipeline_layout(&self.device, &[&overlay_bgl]),
-            premultiplied,
-            format,
-        );
+        let webcam_pipeline = webcam_pass::create_pipeline(&self.device, format);
         let subtitle_pipeline = Self::pipeline(
             &self.device,
             &subtitle_shader,
@@ -300,14 +289,6 @@ impl FrameComposer {
                 resource: self.cursor_uniform.as_entire_binding(),
             }],
         });
-        let webcam_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("lumen-render.webcam.bind"),
-            layout: &webcam_pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: self.webcam_uniform.as_entire_binding(),
-            }],
-        });
         let annotation_pipeline = annotation_pass::create_pipeline(&self.device, format);
 
         self.pass_resources.insert(
@@ -319,7 +300,6 @@ impl FrameComposer {
                 cursor_pipeline,
                 cursor_bind,
                 webcam_pipeline,
-                webcam_bind,
                 annotation_pipeline,
                 subtitle_pipeline,
             },
