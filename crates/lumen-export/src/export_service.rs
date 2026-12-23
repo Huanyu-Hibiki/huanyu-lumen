@@ -27,6 +27,7 @@ pub(crate) struct ExportFrameSpec {
     pub(crate) pts_us: i64,
     pub(crate) source_us: i64,
     pub(crate) zoom: ZoomState,
+    pub(crate) cursor: Option<lumen_render::CursorOverlay>,
     pub(crate) webcam: Option<WebcamOverlay>,
     pub(crate) camera_source_us: Option<i64>,
     pub(crate) camera_cutout: bool,
@@ -74,6 +75,7 @@ pub fn export_segment(
                 pts_us,
                 source_us: pts_us,
                 zoom: ZoomState::default(),
+                cursor: None,
                 webcam: None,
                 camera_source_us: None,
                 camera_cutout: false,
@@ -195,7 +197,7 @@ pub(crate) fn run_export_pipeline(
                     canvas: &canvas,
                     video: Some(nv12),
                     zoom: item.spec.zoom,
-                    cursor: None,
+                    cursor: item.spec.cursor,
                     webcam: item.spec.webcam,
                     camera_video,
                     camera_matte,
@@ -292,7 +294,7 @@ pub(crate) fn run_export_pipeline(
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             if item.index == 0 {
-                ref_y = Some(item.nv12[..y_bytes].to_vec());
+                ref_y = item.nv12.get(..y_bytes).map(|s| s.to_vec());
             }
             let t0 = Instant::now();
             if let Err(e) = encoder.write_frame(item.pts_us, &item.nv12) {
@@ -330,9 +332,10 @@ pub(crate) fn run_export_pipeline(
         }
 
         let t_fin = Instant::now();
-        Box::new(encoder)
-            .finalize()
-            .map_err(|e| format!("encoder finalize: {e}"))?;
+        if let Err(e) = Box::new(encoder).finalize() {
+            let _ = std::fs::remove_file(&out_buf);
+            return Err(format!("encoder finalize: {e}"));
+        }
         let finalize_secs = t_fin.elapsed().as_secs_f64();
 
         let t_ssim = Instant::now();

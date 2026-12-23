@@ -52,11 +52,22 @@ pub(crate) fn teleprompter_toggle(app: tauri::AppHandle) -> Result<TeleprompterS
     .transparent(true)
     .always_on_top(true)
     .skip_taskbar(true)
+    .visible(false)
     .build()
     .map_err(|e| e.to_string())?;
-    let hwnd = win.hwnd().map_err(|e| e.to_string())?.0 as isize;
-    lumen_capture::set_window_capture_excluded(hwnd, true).map_err(|e| e.to_string())?;
+    let hwnd = match win.hwnd() {
+        Ok(h) => h.0 as isize,
+        Err(e) => {
+            let _ = win.close();
+            return Err(e.to_string());
+        }
+    };
+    if let Err(e) = lumen_capture::set_window_capture_excluded(hwnd, true) {
+        let _ = win.close();
+        return Err(e.to_string());
+    }
     let capture_excluded = lumen_capture::is_window_capture_excluded(hwnd).unwrap_or(false);
+    win.show().map_err(|e| e.to_string())?;
     Ok(TeleprompterStatus {
         open: true,
         capture_excluded,

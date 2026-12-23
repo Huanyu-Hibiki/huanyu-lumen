@@ -175,7 +175,20 @@ pub(crate) fn timeline_add_annotation(
                 .filter(|&end| end > src_start)
                 .unwrap_or_else(|| (src_start + 3_000_000).min(mat_dur));
         let safe_end = src_end.max((src_start + 1).min(mat_dur));
-        session.add_annotation(src_start, safe_end, ann_kind, rect, &color, strength)
+        let zoom = lumen_ir::eval_zoom(ir, &screen_id, lumen_ir::TimeUs(src_start));
+        let video_aspect = ir
+            .materials
+            .get(&screen_id)
+            .and_then(|m| Some(m.width? as f32 / m.height?.max(1) as f32))
+            .unwrap_or(16.0 / 9.0);
+        let mapped = crate::preview_layout::slot_rect_to_source_uv(
+            &ir.canvas,
+            video_aspect,
+            zoom,
+            rect,
+            ann_kind == lumen_ir::AnnotationKind::Arrow,
+        );
+        session.add_annotation(src_start, safe_end, ann_kind, mapped, &color, strength)
     })
 }
 

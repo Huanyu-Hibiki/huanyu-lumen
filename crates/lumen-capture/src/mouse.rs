@@ -18,9 +18,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, MSLLHOOKSTRUCT, PostThreadMessageW,
-    SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
+    PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP,
 };
 
 use crate::CaptureError;
@@ -92,6 +93,12 @@ impl MouseTracker {
                     return;
                 }
             };
+            // Force thread message queue creation before signaling ready so an
+            // immediate `PostThreadMessageW(WM_QUIT)` can never be dropped.
+            let mut init_msg = MSG::default();
+            unsafe {
+                let _ = PeekMessageW(&mut init_msg, None, 0, 0, PM_NOREMOVE);
+            }
             // SAFETY: GetCurrentThreadId is a plain syscall.
             let tid = unsafe { GetCurrentThreadId() };
             let _ = ready_tx.send(Ok(tid));
@@ -230,10 +237,9 @@ fn run_message_pump(hook: HHOOK) -> Result<(), String> {
     loop {
         // SAFETY: GetMessageW with a valid MSG pointer.
         let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
-        if ret.as_bool() {
-            continue;
+        if ret.0 <= 0 {
+            break;
         }
-        break;
     }
     // SAFETY: no callbacks can be in flight once the hook is unhooked.
     unsafe {

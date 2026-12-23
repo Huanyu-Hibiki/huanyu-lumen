@@ -52,12 +52,20 @@ pub(super) fn validate_nv12(video: &Nv12Frame) -> Result<(), RenderError> {
             "chroma stride smaller than frame width".into(),
         ));
     }
-    if video.y.len() < (video.y_stride * video.height) as usize {
+    let y_need = usize::try_from(video.y_stride)
+        .ok()
+        .and_then(|s| s.checked_mul(video.height as usize))
+        .ok_or_else(|| RenderError::InvalidVideo("luma buffer size overflow".into()))?;
+    if video.y.len() < y_need {
         return Err(RenderError::InvalidVideo(
             "luma plane smaller than stride × height".into(),
         ));
     }
-    if video.uv.len() < (video.uv_stride * (video.height / 2)) as usize {
+    let uv_need = usize::try_from(video.uv_stride)
+        .ok()
+        .and_then(|s| s.checked_mul((video.height / 2) as usize))
+        .ok_or_else(|| RenderError::InvalidVideo("chroma buffer size overflow".into()))?;
+    if video.uv.len() < uv_need {
         return Err(RenderError::InvalidVideo(
             "chroma plane smaller than stride × height/2".into(),
         ));

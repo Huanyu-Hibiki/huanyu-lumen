@@ -6,14 +6,14 @@
 use std::path::{Path, PathBuf};
 
 use lumen_ir::{
-    MaterialKind, ProjectIr, TimeUs, eval_camera, eval_zoom, project_timeline_to_source,
-    timeline_duration,
+    CursorTrack, MaterialKind, ProjectIr, TimeUs, eval_camera, eval_zoom,
+    project_timeline_to_source, timeline_duration,
 };
 use lumen_media::color::rgba_to_nv12;
 use lumen_media::{DecodedFrame, FrameDecoder, open_decoder};
 use lumen_render::{
-    FrameComposer, FrameInput, Nv12Frame, OffscreenHeadlessHost, SurfaceHost, WebcamOverlay,
-    ZoomState,
+    CursorOverlay, FrameComposer, FrameInput, Nv12Frame, OffscreenHeadlessHost, SurfaceHost,
+    WebcamOverlay, ZoomState,
 };
 
 use crate::export_service::{ExportError, ExportResult, run_export_pipeline};
@@ -56,8 +56,14 @@ impl DecodeCursor {
             if prev.pts_us >= source_us - self.half_frame_us {
                 break;
             }
+            let prev_pts = prev.pts_us;
             match self.decoder.read_sequential() {
-                Ok(Some(next)) => self.last = Some(next),
+                Ok(Some(next)) => {
+                    if next.pts_us <= prev_pts {
+                        break;
+                    }
+                    self.last = Some(next);
+                }
                 Ok(None) => return Ok(None),
                 Err(e) => return Err(ExportError::Failed(format!("read {source_us}: {e}"))),
             }
@@ -94,6 +100,35 @@ fn to_webcam_overlay(c: lumen_ir::EvaluatedCamera) -> WebcamOverlay {
         mirror: c.mirror,
         circular: c.circular,
     }
+}
+
+fn load_cursor_track(project_root: &Path, ir: &ProjectIr) -> CursorTrack {
+    std::fs::read(project_root.join(&ir.telemetry.input))
+        .map(|b| CursorTrack::parse_jsonl(&b))
+        .unwrap_or_default()
+}
+
+fn origin_us_for(ir: &ProjectIr, kind: MaterialKind) -> i64 {
+    ir.materials
+        .values()
+        .find(|m| m.kind == kind)
+        .map_or(0_i64, |m| m.origin_us.0)
+}
+
+fn sample_cursor_overlay(
+    track: &CursorTrack,
+    ir: &ProjectIr,
+    screen_origin_us: i64,
+    source_us: i64,
+) -> Option<CursorOverlay> {
+    track
+        .sample_at(source_us.saturating_add(screen_origin_us), &ir.cursor)
+        .map(|c| CursorOverlay {
+            u: c.u,
+            v: c.v,
+            style: ir.cursor,
+            ripple: c.ripple,
+        })
 }
 
 /// Renders one composed RGBA frame at `timeline_us` through the same decode
@@ -142,8 +177,23 @@ pub fn render_frame_rgba_at(
         crate::export_camera::camera_material_path(project_root, ir)
             .and_then(|p| crate::export_camera::CameraExportState::open(&p, ir.canvas.fps.max(1))),
     ) {
-        (Some(c), Some(mut state)) => state.sample(c.source_us.0, c.cutout),
+        (Some(c), Some(mut state)) => {
+            let delta = origin_us_for(ir, MaterialKind::ScreenVideo)
+                .saturating_sub(origin_us_for(ir, MaterialKind::CameraVideo));
+            state.sample(c.source_us.0.saturating_add(delta).max(0), c.cutout)
+        }
         _ => (None, None),
+    };
+    let cursor_track = load_cursor_track(project_root, ir);
+    let cursor_overlay = if apply_edits {
+        sample_cursor_overlay(
+            &cursor_track,
+            ir,
+            origin_us_for(ir, MaterialKind::ScreenVideo),
+            source_us,
+        )
+    } else {
+        None
     };
     let camera_video = cam_frame.as_ref().map(|f| Nv12Frame {
         width: f.width,
@@ -172,7 +222,7 @@ pub fn render_frame_rgba_at(
         canvas: &ir.canvas,
         video: Some(nv12),
         zoom,
-        cursor: None,
+        cursor: cursor_overlay,
         webcam,
         camera_video,
         camera_matte,
@@ -212,6 +262,10 @@ pub fn export_project(
     let (screen_id, screen_path) =
         primary_screen_material(project_root, ir).map_err(ExportError::Failed)?;
 
+    let screen_origin_us = origin_us_for(ir, MaterialKind::ScreenVideo);
+    let cam_origin_delta =
+        screen_origin_us.saturating_sub(origin_us_for(ir, MaterialKind::CameraVideo));
+    let cursor_track = load_cursor_track(project_root, ir);
     let mut schedule = Vec::with_capacity(total_frames);
     for index in 0..total_frames {
         let timeline_us = (index as i64 * 1_000_000) / i64::from(fps);
@@ -224,13 +278,16 @@ pub fn export_project(
         let webcam = eval_cam.map(to_webcam_overlay);
         let annotations = lumen_ir::eval_annotations(ir, &screen_id, source_us);
         let subtitle = lumen_ir::eval_subtitle(ir, TimeUs(timeline_us));
+        let cursor = sample_cursor_overlay(&cursor_track, ir, screen_origin_us, source_us.0);
         schedule.push(crate::export_service::ExportFrameSpec {
             index,
             pts_us: timeline_us,
             source_us: source_us.0,
             zoom,
+            cursor,
             webcam,
-            camera_source_us: eval_cam.map(|c| c.source_us.0),
+            camera_source_us: eval_cam
+                .map(|c| c.source_us.0.saturating_add(cam_origin_delta).max(0)),
             camera_cutout: eval_cam.is_some_and(|c| c.cutout),
             annotations,
             subtitle,
@@ -273,12 +330,22 @@ pub fn export_project_gif(
         std::fs::create_dir_all(parent)
             .map_err(|e| ExportError::Failed(format!("create GIF output dir: {e}")))?;
     }
-    let tmp_mp4 = out_gif.with_file_name(format!(".lumen-gif-src-{}.mp4", std::process::id()));
+    struct RemoveOnDrop(PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    static GIF_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = GIF_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_mp4 =
+        out_gif.with_file_name(format!(".lumen-gif-src-{}-{seq}.mp4", std::process::id()));
+    let _cleanup = RemoveOnDrop(tmp_mp4.clone());
     let mut mp4_res = export_project(project_root, ir, &tmp_mp4, 24_000_000)?;
     let exporter = lumen_media::LgplFfmpegGifExporter::new(ffmpeg);
-    let gif_res = exporter.export_gif(&tmp_mp4, out_gif, cfg);
-    let _ = std::fs::remove_file(&tmp_mp4);
-    gif_res.map_err(|e| ExportError::Failed(format!("GIF encode: {e}")))?;
+    exporter
+        .export_gif(&tmp_mp4, out_gif, cfg)
+        .map_err(|e| ExportError::Failed(format!("GIF encode: {e}")))?;
     mp4_res.path = out_gif.to_path_buf();
     mp4_res.has_audio = false;
     Ok(mp4_res)

@@ -146,10 +146,20 @@ fn dx12_zero_copy_shared_nv12_matches_cpu_upload_pixels() {
         .expect("cpu upload frame");
     let cpu_rgba = host.readback_rgba().expect("cpu readback");
 
-    // 2. Zero-copy DX12 NT shared-handle import (video: None).
-    let shared = composer
-        .import_dx12_shared_nv12(W, H, y_handle.0 as isize, uv_handle.0 as isize)
-        .expect("import_dx12_shared_nv12 on DX12 adapter");
+    // 2. Mismatched dimensions must be rejected by GetDesc() validation.
+    let mismatch = unsafe {
+        composer.import_dx12_shared_nv12(W + 2, H, y_handle.0 as isize, uv_handle.0 as isize)
+    };
+    assert!(
+        matches!(mismatch, Err(lumen_render::RenderError::InvalidVideo(_))),
+        "expected InvalidVideo on mismatched shared handle dimensions"
+    );
+
+    // 3. Zero-copy DX12 NT shared-handle import (video: None).
+    let shared = unsafe {
+        composer.import_dx12_shared_nv12(W, H, y_handle.0 as isize, uv_handle.0 as isize)
+    }
+    .expect("import_dx12_shared_nv12 on DX12 adapter");
     composer.set_zero_copy_nv12(Some(shared));
     assert!(composer.zero_copy_active());
 

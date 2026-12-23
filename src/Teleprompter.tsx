@@ -6,9 +6,14 @@ const STORAGE_KEY = "lumen.teleprompter.script";
 
 export function Teleprompter() {
   const [lang] = useState<Lang>(detectLang());
-  const [script, setScript] = useState(
-    () => localStorage.getItem(STORAGE_KEY) || t(lang, "teleprompterPlaceholder"),
-  );
+  const [script, setScript] = useState(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEY) || t(lang, "teleprompterPlaceholder");
+    } catch {
+      return t(lang, "teleprompterPlaceholder");
+    }
+  });
+  const [captureExcluded, setCaptureExcluded] = useState(false);
   const [editing, setEditing] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(48);
@@ -18,7 +23,20 @@ export function Teleprompter() {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, script);
+    invoke<{ open: boolean; capture_excluded: boolean }>("teleprompter_status")
+      .then((s) => setCaptureExcluded(s.capture_excluded))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEY, script);
+      } catch {
+        // Storage may be unavailable or full in restricted WebView2 profiles.
+      }
+    }, 200);
+    return () => window.clearTimeout(timer);
   }, [script]);
 
   useEffect(() => {
@@ -51,7 +69,9 @@ export function Teleprompter() {
         <span className="teleprompter-title" data-tauri-drag-region>
           {t(lang, "teleprompterTitle")}
         </span>
-        <span className="teleprompter-badge">{t(lang, "teleprompterInvisibleBadge")}</span>
+        {captureExcluded && (
+          <span className="teleprompter-badge">{t(lang, "teleprompterInvisibleBadge")}</span>
+        )}
         <button
           className="teleprompter-close"
           onClick={() => void invoke("teleprompter_close").catch(() => {})}

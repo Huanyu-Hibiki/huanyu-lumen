@@ -163,10 +163,15 @@ impl WinMfDecoder {
                 .map_err(err("frame size"))?;
             let width = (packed >> 32) as u32;
             let height = packed as u32;
-            let y_stride = actual
+            let raw_stride = actual
                 .GetUINT32(&MF_MT_DEFAULT_STRIDE)
-                .map_err(err("default stride"))?
-                .max(width);
+                .map_err(err("default stride"))? as i32;
+            if raw_stride < 0 {
+                return Err(DecoderError::Unsupported(format!(
+                    "negative (bottom-up) video stride {raw_stride} is unsupported"
+                )));
+            }
+            let y_stride = (raw_stride as u32).max(width);
             let dur_var = reader
                 .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
                 .map_err(err("duration"))?;
@@ -284,7 +289,7 @@ impl FrameDecoder for WinMfDecoder {
         // the keyframe itself, so `ReadSample` returns after decoding exactly
         // one frame. Sequential playback (the P0 DAG's refinement step)
         // decodes forward from here for exact frames.
-        let gop_start = t_us.div_euclid(SEEK_GOP_US) * SEEK_GOP_US;
+        let gop_start = t_us.max(0).div_euclid(SEEK_GOP_US) * SEEK_GOP_US;
         // Media Foundation counts 100ns units; the position PROPVARIANT is
         // constructed by hand (windows-rs ships no From<i64> for PROPVARIANT).
         let mut inner = PROPVARIANT_0_0 {

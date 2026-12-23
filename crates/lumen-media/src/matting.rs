@@ -266,10 +266,11 @@ mod winml {
                 .map_err(|e| MattingError::Inference(format!("GetAsVectorView: {e}")))?;
             let expected = (self.width * self.height) as usize;
             let count = (view.Size().unwrap_or(0) as usize).min(expected);
+            let mut raw_floats = vec![0.0_f32; count];
+            let copied = view.GetMany(0, &mut raw_floats).unwrap_or(0) as usize;
             let mut alpha = vec![0_u8; expected];
-            for (i, slot) in alpha.iter_mut().take(count).enumerate() {
-                let v = view.GetAt(i as u32).unwrap_or(0.0).clamp(0.0, 1.0);
-                *slot = (v * 255.0).round() as u8;
+            for (slot, &v) in alpha.iter_mut().zip(raw_floats.iter().take(copied)) {
+                *slot = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
             }
             Ok(AlphaMatte {
                 width: self.width,

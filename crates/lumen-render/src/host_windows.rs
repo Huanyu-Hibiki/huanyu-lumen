@@ -174,7 +174,7 @@ pub fn place_child_slot(
 
 impl WinPreviewSurfaceHost {
     /// Creates the child preview window under `parent_hwnd` and prepares the
-    /// wgpu surface. Slot positioning (CSS px 脳 DPI 鈫?physical px) is the
+    /// wgpu surface. Slot positioning (CSS px × DPI → physical px) is the
     /// caller's job via [`SurfaceHost::resize`].
     pub fn new(parent_hwnd: isize) -> Result<Self, RenderError> {
         let child = create_child(HWND(parent_hwnd as *mut _), 320, 180)?;

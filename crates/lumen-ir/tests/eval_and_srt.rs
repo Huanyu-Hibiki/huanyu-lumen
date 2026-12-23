@@ -10,8 +10,8 @@
 use lumen_ir::{
     AnchorKind, ApplyPolicy, Command, EditorSession, IrError, NormRect, Payload, PipCorner,
     ProjectIr, Segment, SegmentAnchor, SourceAnchor, TimeUs, TrackKind, Transaction,
-    VALID_CAMERA_LAYOUTS, WEBCAM_DWELL_HYSTERESIS_US, WordSpan, ZoomOrigin, eval_camera,
-    eval_subtitle, eval_zoom, export_srt, manual_zoom_from_rect,
+    VALID_CAMERA_LAYOUTS, WordSpan, ZoomOrigin, eval_camera, eval_subtitle, eval_zoom, export_srt,
+    manual_zoom_from_rect,
 };
 
 fn golden() -> ProjectIr {
@@ -169,7 +169,7 @@ fn eval_camera_maps_all_four_layouts() {
 
     let auto = eval_camera(session.ir(), TimeUs(0)).expect("pip_auto_avoid visible");
     assert_eq!(auto.preferred, PipCorner::BottomRight);
-    assert_eq!(auto.dwell_us, TimeUs(WEBCAM_DWELL_HYSTERESIS_US));
+    assert_eq!(auto.dwell_us, TimeUs(0));
 
     commit(
         &mut session,

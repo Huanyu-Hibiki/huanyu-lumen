@@ -73,8 +73,13 @@ pub fn mix_project_audio(
         return None;
     }
 
+    let screen_origin_us = ir
+        .materials
+        .values()
+        .find(|m| m.kind == lumen_ir::MaterialKind::ScreenVideo)
+        .map_or(0_i64, |m| m.origin_us.0);
     let mut mix_mono = vec![0.0_f32; total_frames];
-    let mut wav_cache: HashMap<String, Option<PcmMono>> = HashMap::new();
+    let mut wav_cache: HashMap<String, Option<(i64, PcmMono)>> = HashMap::new();
     let mut any_audible = false;
 
     for track in &ir.tracks {
@@ -104,9 +109,9 @@ pub fn mix_project_audio(
             let pcm_opt = wav_cache.entry(material_id.clone()).or_insert_with(|| {
                 let mat = ir.materials.get(material_id)?;
                 let bytes = std::fs::read(project_root.join(&mat.rel_path)).ok()?;
-                parse_pcm_mono(&bytes).ok()
+                Some((mat.origin_us.0, parse_pcm_mono(&bytes).ok()?))
             });
-            let Some(pcm) = pcm_opt.as_ref() else {
+            let Some((mat_origin_us, pcm)) = pcm_opt.as_ref() else {
                 continue;
             };
             if pcm.sample_rate == 0 || pcm.samples.is_empty() {
@@ -124,7 +129,8 @@ pub fn mix_project_audio(
             }
 
             let gain = 10.0_f32.powf(*gain_db / 20.0);
-            let src_start_sec = source[0].0 as f64 / 1_000_000.0;
+            let origin_delta_us = screen_origin_us.saturating_sub(*mat_origin_us);
+            let src_start_sec = source[0].0.saturating_add(origin_delta_us) as f64 / 1_000_000.0;
             let src_rate = pcm.sample_rate as f64;
             let inv_out_rate = 1.0 / f64::from(EXPORT_AUDIO_SAMPLE_RATE);
             let max_idx = (pcm.samples.len() - 1) as f64;

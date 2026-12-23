@@ -127,6 +127,10 @@ pub fn luma_to_full_range_gray8(frame: &DecodedFrame) -> Vec<u8> {
     let mut out = Vec::with_capacity(w * h);
     for row in 0..h {
         let start = row * stride;
+        if start >= frame.y.len() {
+            out.resize(out.len() + w, 0);
+            continue;
+        }
         let end = (start + w).min(frame.y.len());
         for &y in &frame.y[start..end] {
             let scaled = (u32::from(y.saturating_sub(16)) * 255) / 219;
@@ -277,5 +281,21 @@ mod tests {
         assert!(ts.contains(&800_000));
         assert!(ts.contains(&6_000_000));
         assert!(ts.len() <= 4);
+    }
+
+    #[test]
+    fn luma_to_full_range_gray8_handles_truncated_buffer_without_panic() {
+        let frame = DecodedFrame {
+            width: 8,
+            height: 4,
+            y: vec![100_u8; 10],
+            y_stride: 16,
+            uv: Vec::new(),
+            uv_stride: 16,
+            pts_us: 0,
+        };
+        let gray = luma_to_full_range_gray8(&frame);
+        assert_eq!(gray.len(), 32);
+        assert!(gray[16..].iter().all(|&v| v == 0));
     }
 }

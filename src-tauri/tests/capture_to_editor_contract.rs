@@ -13,7 +13,7 @@ use lumen_capture::{
     CaptureError, FinalizeInput, OcrEngineSeam, SEGMENTS_SUBDIR, SegmentWriterConfig,
     SegmentedScreenWriter, enrich_package_with_ocr, finalize_recording, mf_encoder_factory,
 };
-use lumen_ir::{DirProjectStore, ProjectPackage};
+use lumen_ir::{DirProjectStore, ProjectPackage, ProjectStore};
 use lumen_media::{EncoderConfig, MfStreamCopyRemuxer};
 
 struct FakeOcrEngine;
@@ -140,4 +140,49 @@ fn finalized_recording_opens_in_editor_with_smart_zoom_and_ocr_calibration() {
     }
     ProjectPackage::open_and_verify(&DirProjectStore::open(&pkg.root))
         .expect("package remains valid after ocr enrichment");
+
+    // GUI persistence & non-blocking CLI pending proposal test.
+    let fp_before = ProjectPackage::open_and_verify(&DirProjectStore::open(&pkg.root))
+        .unwrap()
+        .project
+        .ir
+        .project_fingerprint();
+    let tx = lumen_ir::Transaction {
+        policy: lumen_ir::ApplyPolicy::Proposal,
+        expected_project: Some(fp_before.clone()),
+        expected_context: None,
+        summary: "agent proposal".into(),
+        commands: vec![lumen_ir::Command::SetStepTitle {
+            step_id: "p1".into(),
+            new_title: "From Agent".into(),
+        }],
+    };
+    let pending = lumen_ir::PendingProposal::new(tx, "0.1.0".into(), 1, fp_before.as_str());
+    DirProjectStore::open(&pkg.root)
+        .write_pending_proposal(&pending)
+        .expect("write pending proposal");
+    {
+        let mut guard = timeline.lock().unwrap();
+        let session = guard.as_mut().unwrap();
+        session.stage_pending_from_store().expect("stage pending");
+        // Direct GUI edit must NOT be blocked by the staged CLI proposal,
+        // and must persist atomically to `project.json`.
+        session
+            .set_step_title("p1", "From GUI")
+            .expect("GUI edit succeeds despite pending proposal");
+    }
+    let reopened = TimelineSession::open_package(&pkg.root).expect("reopen persisted package");
+    let p1_label = reopened
+        .state()
+        .tracks
+        .iter()
+        .find(|t| t.kind == "step")
+        .unwrap()
+        .segments
+        .iter()
+        .find(|s| s.id == "p1")
+        .unwrap()
+        .label
+        .clone();
+    assert_eq!(p1_label, "From GUI");
 }

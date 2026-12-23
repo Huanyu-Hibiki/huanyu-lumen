@@ -1,8 +1,9 @@
 //! Cross-platform local ASR service coordinating `ModelStore`, `P2AsrWorker`,
 //! and `.lumenproj` manifest persistence (ADR-0004: zero LLM BYOK).
 
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use lumen_asr::{
     AsrEngine, AsrError, AsrJobStatus, CancelToken, LanguageHint, ModelStatus, ModelStore,
@@ -66,44 +67,77 @@ pub struct AsrPollResult {
 /// Owns the local Whisper model store and preemptible P2 transcription worker.
 pub struct AsrService {
     model_store: ModelStore,
-    engine: Arc<dyn AsrEngine>,
-    worker: P2AsrWorker,
+    lazy_engine: bool,
+    engine: OnceLock<Arc<dyn AsrEngine>>,
+    worker: OnceLock<P2AsrWorker>,
     applied_job_id: Mutex<Option<u64>>,
+    submitted_root: Mutex<Option<(u64, PathBuf)>>,
     download: Arc<Mutex<DownloadSnapshot>>,
     download_cancel: Mutex<Option<CancelToken>>,
+    download_gen: Arc<AtomicU64>,
 }
 
 impl AsrService {
     pub fn new(model_store: ModelStore, engine: Arc<dyn AsrEngine>) -> Self {
         let worker = P2AsrWorker::new(Arc::clone(&engine));
+        let engine_cell = OnceLock::new();
+        let _ = engine_cell.set(engine);
+        let worker_cell = OnceLock::new();
+        let _ = worker_cell.set(worker);
         Self {
             model_store,
-            engine,
-            worker,
+            lazy_engine: false,
+            engine: engine_cell,
+            worker: worker_cell,
             applied_job_id: Mutex::new(None),
+            submitted_root: Mutex::new(None),
             download: Arc::new(Mutex::new(DownloadSnapshot::default())),
             download_cancel: Mutex::new(None),
+            download_gen: Arc::new(AtomicU64::new(0)),
         }
     }
 
+    /// Defers `whisper-cli` PATH scanning until first ASR command so desktop
+    /// cold start stays fast.
     pub fn default_runtime() -> Self {
-        let engine: Arc<dyn AsrEngine> =
-            if std::env::var("LUMEN_ASR_MOCK").ok().as_deref() == Some("1") {
+        Self {
+            model_store: ModelStore::new(ModelStore::default_models_dir()),
+            lazy_engine: true,
+            engine: OnceLock::new(),
+            worker: OnceLock::new(),
+            applied_job_id: Mutex::new(None),
+            submitted_root: Mutex::new(None),
+            download: Arc::new(Mutex::new(DownloadSnapshot::default())),
+            download_cancel: Mutex::new(None),
+            download_gen: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    fn resolve_engine(&self) -> &Arc<dyn AsrEngine> {
+        self.engine.get_or_init(|| {
+            if self.lazy_engine && std::env::var("LUMEN_ASR_MOCK").ok().as_deref() == Some("1") {
                 Arc::new(lumen_asr::MockAsrEngine::from_vad_bilingual())
             } else {
                 lumen_asr::detect_best_engine()
-            };
-        Self::new(ModelStore::new(ModelStore::default_models_dir()), engine)
+            }
+        })
+    }
+
+    fn resolve_worker(&self) -> &P2AsrWorker {
+        self.worker
+            .get_or_init(|| P2AsrWorker::new(Arc::clone(self.resolve_engine())))
     }
 
     pub fn overview(&self) -> AsrOverview {
+        let engine = self.resolve_engine();
+        let worker = self.resolve_worker();
         let download = self.download.lock().map(|d| d.clone()).unwrap_or_default();
         AsrOverview {
-            backend: self.engine.backend_id().to_owned(),
-            engine_available: self.engine.is_available(),
+            backend: engine.backend_id().to_owned(),
+            engine_available: engine.is_available(),
             models_dir: self.model_store.dir().display().to_string(),
             models: self.model_store.list_statuses(),
-            job: self.worker.status(),
+            job: worker.status(),
             download,
         }
     }
@@ -145,16 +179,24 @@ impl AsrService {
         drop(dl);
         *self.download_cancel.lock().map_err(|e| e.to_string())? = Some(cancel.clone());
 
+        let my_gen = self.download_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let dl_gen = Arc::clone(&self.download_gen);
         let store = self.model_store.clone();
         let dl_state = Arc::clone(&self.download);
         let id = model_id.to_owned();
         std::thread::spawn(move || {
             let result = store.download(&id, &SystemCurlDownloader, &cancel, &mut |progress| {
+                if dl_gen.load(Ordering::Acquire) != my_gen {
+                    return;
+                }
                 if let Ok(mut snap) = dl_state.lock() {
                     snap.downloaded_bytes = progress.downloaded_bytes;
                     snap.total_bytes = progress.total_bytes;
                 }
             });
+            if dl_gen.load(Ordering::Acquire) != my_gen {
+                return;
+            }
             if let Ok(mut snap) = dl_state.lock() {
                 match result {
                     Ok(_) | Err(AsrError::Cancelled) => *snap = DownloadSnapshot::default(),
@@ -177,6 +219,11 @@ impl AsrService {
     }
 
     pub fn remove_model(&self, model_id: &str) -> Result<(), String> {
+        let dl = self.download.lock().map_err(|e| e.to_string())?;
+        if dl.state == DownloadState::Downloading && dl.model_id.as_deref() == Some(model_id) {
+            return Err("cannot remove model while a download is active".into());
+        }
+        drop(dl);
         self.model_store.remove(model_id).map_err(|e| e.to_string())
     }
 
@@ -193,13 +240,14 @@ impl AsrService {
             .find(|(_, m)| m.kind == MaterialKind::MicAudio)
             .ok_or_else(|| "project has no mic_audio material".to_owned())?;
         let wav_path = project_root.join(&mic.rel_path);
-        let model_path = if self.engine.backend_id() == "mock" {
+        let engine = self.resolve_engine();
+        let model_path = if engine.backend_id() == "mock" {
             None
         } else {
-            if !self.engine.is_available() {
+            if !engine.is_available() {
                 return Err(format!(
                     "ASR engine `{}` unavailable: install whisper-cli or set LUMEN_WHISPER_CLI",
-                    self.engine.backend_id()
+                    engine.backend_id()
                 ));
             }
             Some(
@@ -208,13 +256,22 @@ impl AsrService {
                     .map_err(|e| e.to_string())?,
             )
         };
-        Ok(self
-            .worker
-            .submit_wav_file(wav_path, model_id.to_owned(), model_path, language, None))
+        let job_id = self.resolve_worker().submit_wav_file(
+            wav_path,
+            model_id.to_owned(),
+            model_path,
+            language,
+            None,
+        );
+        *self.submitted_root.lock().map_err(|e| e.to_string())? =
+            Some((job_id, project_root.to_path_buf()));
+        Ok(job_id)
     }
 
     pub fn cancel_transcription(&self) {
-        self.worker.cancel();
+        if let Some(worker) = self.worker.get() {
+            worker.cancel();
+        }
     }
 
     pub fn poll_and_apply(
@@ -222,7 +279,14 @@ impl AsrService {
         project_root: &Path,
         timeline: &mut TimelineSession,
     ) -> Result<AsrPollResult, String> {
-        let job = self.worker.status();
+        let Some(worker) = self.worker.get() else {
+            return Ok(AsrPollResult {
+                job: AsrJobStatus::Idle,
+                applied: false,
+                timeline_state: None,
+            });
+        };
+        let job = worker.status();
         let AsrJobStatus::Completed {
             job_id,
             ref document,
@@ -237,6 +301,20 @@ impl AsrService {
 
         let mut applied = self.applied_job_id.lock().map_err(|e| e.to_string())?;
         if *applied == Some(job_id) {
+            return Ok(AsrPollResult {
+                job,
+                applied: false,
+                timeline_state: None,
+            });
+        }
+        let owner_matches = self
+            .submitted_root
+            .lock()
+            .map_err(|e| e.to_string())?
+            .as_ref()
+            .is_some_and(|(id, root)| *id == job_id && root == project_root);
+        if !owner_matches {
+            *applied = Some(job_id);
             return Ok(AsrPollResult {
                 job,
                 applied: false,
@@ -282,6 +360,8 @@ impl AsrService {
     }
 
     pub fn wait_idle(&self) -> AsrJobStatus {
-        self.worker.wait_idle()
+        self.worker
+            .get()
+            .map_or(AsrJobStatus::Idle, P2AsrWorker::wait_idle)
     }
 }

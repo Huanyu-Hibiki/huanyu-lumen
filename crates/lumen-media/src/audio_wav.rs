@@ -75,6 +75,18 @@ impl WavStreamWriter {
     }
 
     pub fn write_i16(&mut self, samples: &[i16]) -> std::io::Result<()> {
+        if samples.is_empty() {
+            return Ok(());
+        }
+        #[cfg(target_endian = "little")]
+        {
+            // SAFETY: i16 slice memory on little-endian targets is already LE PCM bytes.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(samples.as_ptr() as *const u8, samples.len() * 2)
+            };
+            self.inner.write_all(bytes)?;
+        }
+        #[cfg(not(target_endian = "little"))]
         for &s in samples {
             self.inner.write_all(&s.to_le_bytes())?;
         }

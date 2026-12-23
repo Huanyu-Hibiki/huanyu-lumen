@@ -233,10 +233,6 @@ impl ModelStore {
         let (actual_hash, actual_size) = hash_and_size(tmp.path())?;
         verify_digest_and_size(spec, &actual_hash, actual_size)?;
         let dest = self.dir.join(spec.filename);
-        #[cfg(windows)]
-        if dest.exists() {
-            fs::remove_file(&dest)?;
-        }
         fs::rename(tmp.path(), &dest)?;
         tmp.commit();
         Ok(dest)
@@ -278,10 +274,6 @@ impl ModelStore {
         let (actual_hash, actual_size) = copy_and_hash(source, tmp.path())?;
         verify_digest_and_size(spec, &actual_hash, actual_size)?;
         let dest = self.dir.join(spec.filename);
-        #[cfg(windows)]
-        if dest.exists() {
-            fs::remove_file(&dest)?;
-        }
         fs::rename(tmp.path(), &dest)?;
         tmp.commit();
         Ok(dest)

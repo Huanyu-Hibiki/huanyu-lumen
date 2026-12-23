@@ -5,12 +5,12 @@
 use std::path::{Path, PathBuf};
 
 use lumen_ir::{
-    ApplyPolicy, Command, CommitReceipt, DirProjectStore, EditorSession, ProjectPackage,
-    ProjectStore, TimeUs, Transaction, project_source_to_timeline,
+    ApplyPolicy, Command, DirProjectStore, EditorSession, ProjectPackage, ProjectStore, TimeUs,
+    Transaction, project_source_to_timeline,
 };
-use serde::Serialize;
 use thiserror::Error;
 
+pub use crate::timeline_review::PendingSummary;
 pub use crate::timeline_view::{SegmentView, TimelineState, TrackView};
 
 #[derive(Debug, Error)]
@@ -23,21 +23,12 @@ pub enum TimelineSessionError {
     Rejected(String),
 }
 
-/// Review-bar summary of the proposal staged by a headless `lumen plan submit`
-/// (M2-4). The package's `proposal/pending.json` file is the source of truth.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct PendingSummary {
-    pub proposal_id: String,
-    pub summary: String,
-    pub command_count: usize,
-    pub staged_at_unix_ms: i64,
-}
-
 pub struct TimelineSession {
     pub(crate) session: EditorSession,
     /// The `.lumenproj` root this session was opened from; proposal staging and
     /// persistence round-trip through it.
-    root: PathBuf,
+    pub(crate) root: PathBuf,
+    persist_on_commit: bool,
 }
 
 impl TimelineSession {
@@ -54,9 +45,22 @@ impl TimelineSession {
         project_source_to_timeline(self.session.ir(), material_id, TimeUs(source_us)).map(|t| t.0)
     }
 
-    /// Opens and verifies the `.lumenproj` directory at `root` through the
-    /// M0-3 [`ProjectPackage::open_and_verify`] gate and seeds `context_fingerprint`.
+    /// Opens and verifies the `.lumenproj` directory at `root` in memory
+    /// (does not overwrite `project.json` on commits — safe for shared fixtures).
     pub fn open_package(root: &Path) -> Result<Self, TimelineSessionError> {
+        Self::open_package_inner(root, false)
+    }
+
+    /// Opens and verifies a `.lumenproj` and atomically persists every GUI
+    /// edit, ASR transcript, undo, and redo back to `project.json`.
+    pub fn open_package_persisting(root: &Path) -> Result<Self, TimelineSessionError> {
+        Self::open_package_inner(root, true)
+    }
+
+    fn open_package_inner(
+        root: &Path,
+        persist_on_commit: bool,
+    ) -> Result<Self, TimelineSessionError> {
         let store = DirProjectStore::open(root);
         let pkg = ProjectPackage::open_and_verify(&store)
             .map_err(|e| TimelineSessionError::Package(e.to_string()))?;
@@ -66,108 +70,23 @@ impl TimelineSession {
         Ok(Self {
             session,
             root: root.to_path_buf(),
+            persist_on_commit,
         })
+    }
+
+    pub(crate) fn persist_if_enabled(&self) -> Result<(), TimelineSessionError> {
+        if !self.persist_on_commit {
+            return Ok(());
+        }
+        let mut store = DirProjectStore::open(&self.root);
+        store
+            .save(self.session.ir())
+            .map_err(|e| TimelineSessionError::Package(e.to_string()))
     }
 
     /// The `.lumenproj` root this session edits.
     pub fn root(&self) -> &Path {
         &self.root
-    }
-
-    /// Stages the package's pending proposal (M2-4 review-bar handoff) into
-    /// this session. Idempotent and self-healing: a proposal whose staging file
-    /// disappeared is dropped from the session so no ghost proposal can land.
-    /// Returns whether it staged now.
-    pub fn stage_pending_from_store(&mut self) -> Result<bool, TimelineSessionError> {
-        let store = DirProjectStore::open(&self.root);
-        let stored = store
-            .read_pending_proposal()
-            .map_err(|e| TimelineSessionError::Package(e.to_string()))?;
-        match stored {
-            None => {
-                if self.session.pending_proposal().is_some() {
-                    self.session
-                        .reject_proposal()
-                        .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
-                }
-                Ok(false)
-            }
-            Some(proposal) => {
-                if self.session.pending_proposal().is_some() {
-                    return Ok(false);
-                }
-                if proposal.transaction.policy != ApplyPolicy::Proposal {
-                    return Err(TimelineSessionError::Package(format!(
-                        "staged proposal {} is not a Proposal transaction",
-                        proposal.proposal_id
-                    )));
-                }
-                self.session
-                    .commit(proposal.transaction)
-                    .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
-                Ok(true)
-            }
-        }
-    }
-    /// Review-bar summary of the currently staged proposal, or `None`. The
-    /// staging file, not the in-memory session, is authoritative.
-    pub fn pending_summary(&self) -> Result<Option<PendingSummary>, TimelineSessionError> {
-        let store = DirProjectStore::open(&self.root);
-        let stored = store
-            .read_pending_proposal()
-            .map_err(|e| TimelineSessionError::Package(e.to_string()))?;
-        Ok(stored.map(|p| PendingSummary {
-            proposal_id: p.proposal_id,
-            summary: p.transaction.summary,
-            command_count: p.transaction.commands.len(),
-            staged_at_unix_ms: p.staged_at_unix_ms,
-        }))
-    }
-
-    /// Accepts the pending proposal as exactly one undo step, persists the IR
-    /// to the package and clears the staging file. The staging file is only
-    /// cleared after the IR is durably saved, so a crash in between re-stages
-    /// the same proposal instead of losing the acceptance.
-    pub fn accept_pending(
-        &mut self,
-    ) -> Result<(CommitReceipt, TimelineState), TimelineSessionError> {
-        self.stage_pending_from_store()?;
-        let receipt = self
-            .session
-            .accept_proposal()
-            .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
-        let ir = self.session.ir().clone();
-        let mut store = DirProjectStore::open(&self.root);
-        store
-            .save(&ir)
-            .map_err(|e| TimelineSessionError::Package(e.to_string()))?;
-        store
-            .delete_pending_proposal()
-            .map_err(|e| TimelineSessionError::Package(e.to_string()))?;
-        Ok((receipt, self.state()))
-    }
-
-    /// Rejects the pending proposal: drops the staged transaction and removes
-    /// the staging file. The IR is untouched.
-    pub fn reject_pending(&mut self) -> Result<TimelineState, TimelineSessionError> {
-        let mut store = DirProjectStore::open(&self.root);
-        let file_pending = store
-            .read_pending_proposal()
-            .map_err(|e| TimelineSessionError::Package(e.to_string()))?;
-        if file_pending.is_some() {
-            self.stage_pending_from_store()?;
-            self.session
-                .reject_proposal()
-                .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
-            store
-                .delete_pending_proposal()
-                .map_err(|e| TimelineSessionError::Package(e.to_string()))?;
-        } else if self.session.pending_proposal().is_some() {
-            self.session
-                .reject_proposal()
-                .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
-        }
-        Ok(self.state())
     }
 
     /// Current state snapshot for the frontend.
@@ -176,6 +95,11 @@ impl TimelineSession {
     }
 
     pub(crate) fn commit(&mut self, command: Command) -> Result<(), TimelineSessionError> {
+        // Drop only any transient in-memory staged CLI proposal so pending
+        // `proposal/pending.json` on disk never blocks direct GUI editing.
+        if self.session.pending_proposal().is_some() {
+            let _ = self.session.reject_proposal();
+        }
         self.session
             .commit(Transaction {
                 policy: ApplyPolicy::Proposal,
@@ -188,6 +112,7 @@ impl TimelineSession {
         self.session
             .accept_proposal()
             .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
+        self.persist_if_enabled()?;
         Ok(())
     }
 
@@ -382,6 +307,7 @@ impl TimelineSession {
         self.session
             .undo()
             .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
+        self.persist_if_enabled()?;
         Ok(self.state())
     }
 
@@ -389,6 +315,7 @@ impl TimelineSession {
         self.session
             .redo()
             .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
+        self.persist_if_enabled()?;
         Ok(self.state())
     }
 }

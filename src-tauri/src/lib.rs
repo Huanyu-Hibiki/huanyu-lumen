@@ -20,6 +20,7 @@ pub mod review_cmds;
 pub mod teleprompter_cmds;
 pub mod text_cmds;
 pub mod timeline;
+mod timeline_review;
 pub mod timeline_session;
 mod timeline_text;
 mod timeline_view;

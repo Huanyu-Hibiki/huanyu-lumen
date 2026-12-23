@@ -32,7 +32,9 @@ fn parse_rect(val: Option<&Value>) -> Option<NormRect> {
 pub(crate) fn load_clicks_and_windows(
     input_path: &Path,
     semantic_path: &Path,
+    screen_origin_us: i64,
 ) -> Result<(Vec<ClickEvent>, Vec<i64>), CaptureError> {
+    let origin = screen_origin_us.max(0);
     let mut by_id: BTreeMap<String, (ProbeResult, Option<String>)> = BTreeMap::new();
     let mut by_time: BTreeMap<i64, (ProbeResult, Option<String>)> = BTreeMap::new();
     for line in std::fs::read_to_string(semantic_path)?.lines() {
@@ -70,7 +72,7 @@ pub(crate) fn load_clicks_and_windows(
         match v.get("kind").and_then(Value::as_str) {
             Some("window") => {
                 if let Some(t) = v.get("t_us").and_then(Value::as_i64) {
-                    windows.push(t);
+                    windows.push((t - origin).max(0));
                 }
             }
             Some("down") => {
@@ -92,8 +94,10 @@ pub(crate) fn load_clicks_and_windows(
                     .or_else(|| by_time.get(&t))
                     .cloned()
                     .unwrap_or_default();
+                let src_t = (t - origin).max(0);
                 clicks.push(
-                    ClickEvent::new(&id, t, u as f32, vv as f32, name.as_deref()).with_probe(probe),
+                    ClickEvent::new(&id, src_t, u as f32, vv as f32, name.as_deref())
+                        .with_probe(probe),
                 );
             }
             _ => {}

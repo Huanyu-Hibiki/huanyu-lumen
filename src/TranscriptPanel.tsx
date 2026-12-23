@@ -110,7 +110,12 @@ export function TranscriptPanel({
   const runEdit = useCallback(
     async (action: () => Promise<unknown>) => {
       setBusy(true);
-      await action().catch(() => {});
+      try {
+        await action();
+        setCalNote("");
+      } catch (e) {
+        setCalNote(String(e));
+      }
       setWordSel(null);
       await refresh();
       setBusy(false);

@@ -6,6 +6,7 @@
 #![cfg(windows)]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -74,6 +75,7 @@ struct ActiveCapture {
 pub struct CaptureState {
     active: Mutex<Option<ActiveCapture>>,
     snapshot: Arc<Mutex<CaptureSnapshot>>,
+    ocr_gen: Arc<AtomicU64>,
 }
 
 impl Default for CaptureState {
@@ -81,6 +83,7 @@ impl Default for CaptureState {
         Self {
             active: Mutex::new(None),
             snapshot: Arc::new(Mutex::new(CaptureSnapshot::default())),
+            ocr_gen: Arc::new(AtomicU64::new(0)),
         }
     }
 }
@@ -106,11 +109,13 @@ pub fn default_recordings_dir() -> PathBuf {
 }
 
 fn new_recording_target(base_dir: &Path) -> (PathBuf, String) {
+    static REC_SEQ: AtomicU64 = AtomicU64::new(0);
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let project_id = format!("rec-{ms}");
+    let seq = REC_SEQ.fetch_add(1, Ordering::Relaxed);
+    let project_id = format!("rec-{ms}-{seq}");
     let project_dir = base_dir.join(format!("{project_id}.lumenproj"));
     (project_dir, project_id)
 }
@@ -122,7 +127,8 @@ pub fn open_project_into_editor(
     playback: &Arc<Mutex<Option<PlaybackSession>>>,
     muted: bool,
 ) -> Result<TimelineState, String> {
-    let session = TimelineSession::open_package(project_root).map_err(|e| e.to_string())?;
+    let session =
+        TimelineSession::open_package_persisting(project_root).map_err(|e| e.to_string())?;
     let ir = session.ir_snapshot();
     let state = session.state();
 
@@ -150,11 +156,14 @@ pub fn spawn_idle_ocr_enrichment(
     project_root: PathBuf,
     timeline: Arc<Mutex<Option<TimelineSession>>>,
     snapshot: Arc<Mutex<CaptureSnapshot>>,
+    ocr_gen: Arc<AtomicU64>,
 ) {
+    let my_gen = ocr_gen.fetch_add(1, Ordering::AcqRel) + 1;
     if let Ok(mut snap) = snapshot.lock() {
         snap.ocr_running = true;
     }
     let snap_worker = Arc::clone(&snapshot);
+    let gen_worker = Arc::clone(&ocr_gen);
     let spawned = std::thread::Builder::new()
         .name("lumen-ocr-idle".into())
         .spawn(move || {
@@ -169,14 +178,18 @@ pub fn spawn_idle_ocr_enrichment(
                     {
                         session.set_context_fingerprint(report.context_fingerprint);
                     }
-                    if let Ok(mut snap) = snap_worker.lock() {
+                    if gen_worker.load(Ordering::Acquire) == my_gen
+                        && let Ok(mut snap) = snap_worker.lock()
+                    {
                         snap.ocr_running = false;
                         snap.ocr_terms_added = report.terms_added;
                     }
                 }
                 Err(e) => {
                     eprintln!("[lumen-capture] idle OCR skipped: {e}");
-                    if let Ok(mut snap) = snap_worker.lock() {
+                    if gen_worker.load(Ordering::Acquire) == my_gen
+                        && let Ok(mut snap) = snap_worker.lock()
+                    {
                         snap.ocr_running = false;
                         snap.last_error = Some(format!("ocr: {e}"));
                     }
@@ -184,6 +197,7 @@ pub fn spawn_idle_ocr_enrichment(
             }
         });
     if let Err(e) = spawned
+        && ocr_gen.load(Ordering::Acquire) == my_gen
         && let Ok(mut snap) = snapshot.lock()
     {
         snap.ocr_running = false;
@@ -321,6 +335,9 @@ pub(crate) async fn capture_stop(
         .track(TrackKind::Step)
         .map_or(0, |t| t.segments.len());
 
+    // Preempt any in-flight ASR job targeting the previous project before
+    // swapping `state.timeline` to the newly recorded package.
+    state.asr.cancel_transcription();
     let timeline_state = match open_project_into_editor(
         &pkg.root,
         &state.timeline,
@@ -352,6 +369,7 @@ pub(crate) async fn capture_stop(
         pkg.root,
         Arc::clone(&state.timeline),
         Arc::clone(&state.capture.snapshot),
+        Arc::clone(&state.capture.ocr_gen),
     );
     Ok(CaptureStopResult {
         snapshot: next_snapshot,

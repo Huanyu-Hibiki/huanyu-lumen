@@ -259,7 +259,9 @@ fn capture_session(
         let handler: TypedEventHandler<Direct3D11CaptureFramePool, IInspectable> =
             TypedEventHandler::new(
                 move |pool: Ref<Direct3D11CaptureFramePool>, _args: Ref<IInspectable>| {
-                    drain_frames(pool.unwrap(), &handler_state);
+                    if let Some(pool) = pool.as_ref() {
+                        drain_frames(pool, &handler_state);
+                    }
                     Ok(())
                 },
             );

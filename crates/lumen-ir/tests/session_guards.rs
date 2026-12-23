@@ -5,7 +5,10 @@
 mod common;
 
 use common::*;
-use lumen_ir::{Command, CommitStatus, IrError, ZoomOrigin};
+use lumen_ir::{
+    AnchorKind, Command, CommitStatus, EditorSession, IrError, Payload, Segment, SegmentAnchor,
+    SourceAnchor, TimeUs, TrackKind, ZoomOrigin,
+};
 
 #[test]
 fn stale_project_fingerprint_is_rejected_and_reports_latest_state() {
@@ -144,6 +147,50 @@ fn subtitle_text_compare_and_swap_rejects_moved_text_with_actual_value() {
             segment_id: "nope".into()
         }
     );
+}
+
+#[test]
+fn set_subtitle_text_clears_stale_words_when_text_diverges() {
+    let mut ir = golden();
+    ir.track_mut(TrackKind::Subtitle)
+        .unwrap()
+        .segments
+        .push(Segment {
+            id: "u_words".into(),
+            anchor: SegmentAnchor::Derived {
+                anchor: SourceAnchor {
+                    kind: AnchorKind::Source,
+                    material_id: "m_screen".into(),
+                    source: [TimeUs(0), TimeUs(1_000_000)],
+                },
+            },
+            payload: Payload::Subtitle {
+                text: "旧文本".into(),
+                words: vec![lumen_ir::WordSpan {
+                    word: "旧文本".into(),
+                    source: [TimeUs(0), TimeUs(1_000_000)],
+                    confidence: 0.9,
+                    corrected_from: None,
+                }],
+            },
+        });
+    let mut s = EditorSession::new(ir);
+    s.commit(immediate(Command::SetSubtitleText {
+        cue_id: "u_words".into(),
+        expected_text: Some("旧文本".into()),
+        new_text: "新文本".into(),
+    }))
+    .unwrap();
+    match &s.ir().segment("u_words").unwrap().payload {
+        Payload::Subtitle { text, words } => {
+            assert_eq!(text, "新文本");
+            assert!(
+                words.is_empty(),
+                "stale words must be cleared on diverging text edit"
+            );
+        }
+        other => panic!("expected subtitle payload, got {other:?}"),
+    }
 }
 
 #[test]

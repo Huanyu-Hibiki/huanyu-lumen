@@ -172,7 +172,7 @@ pub(crate) fn apply(ir: &mut ProjectIr, cmd: &Command) -> Result<(), IrError> {
         } => {
             let seg = segment_or_unknown(ir, cue_id)?;
             match &mut seg.payload {
-                Payload::Subtitle { text, .. } => {
+                Payload::Subtitle { text, words } => {
                     if let Some(expected) = expected_text {
                         if text != expected {
                             return Err(IrError::StaleText {
@@ -183,6 +183,9 @@ pub(crate) fn apply(ir: &mut ProjectIr, cmd: &Command) -> Result<(), IrError> {
                         }
                     }
                     *text = new_text.clone();
+                    if !words.is_empty() && crate::calibrate::join_subtitle_words(words) != *text {
+                        words.clear();
+                    }
                 }
                 _ => {
                     return Err(IrError::WrongSegmentKind {
@@ -194,7 +197,7 @@ pub(crate) fn apply(ir: &mut ProjectIr, cmd: &Command) -> Result<(), IrError> {
             Ok(())
         }
         Command::UpsertZoom { segment } => {
-            crate::command_validate::validate_zoom(segment)?;
+            crate::command_validate::validate_zoom(ir, segment)?;
             let track = ir
                 .track_mut(TrackKind::Zoom)
                 .ok_or_else(|| IrError::UnknownSegment {

@@ -42,16 +42,59 @@ pub struct OcrEnrichReport {
 }
 
 /// Real Windows WinRT `OcrEngine` adapter (zero new external crates).
+/// Caches the recognizer on a dedicated MTA worker thread so STA callers never
+/// risk apartment mismatches or unbounded blocking.
+#[cfg(windows)]
+pub struct WinRtOcrEngine {
+    tx: std::sync::mpsc::SyncSender<OcrRequest>,
+}
+
+#[cfg(not(windows))]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WinRtOcrEngine;
 
 #[cfg(windows)]
+struct OcrRequest {
+    width: u32,
+    height: u32,
+    gray: Vec<u8>,
+    reply: std::sync::mpsc::SyncSender<Result<Vec<String>, CaptureError>>,
+}
+
+#[cfg(windows)]
+const OCR_FRAME_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[cfg(windows)]
 impl WinRtOcrEngine {
-    /// Verifies that at least one WinRT OCR recognizer language is available.
+    /// Verifies that at least one WinRT OCR recognizer language is available
+    /// and caches the engine on a dedicated MTA worker thread.
     pub fn new() -> Result<Self, CaptureError> {
-        ensure_winrt_mta()?;
-        let _ = try_create_ocr_engine()?;
-        Ok(Self)
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), CaptureError>>(1);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<OcrRequest>(2);
+        std::thread::Builder::new()
+            .name("lumen-winrt-ocr".into())
+            .spawn(move || {
+                let engine = match ensure_winrt_mta().and_then(|()| try_create_ocr_engine()) {
+                    Ok(e) => {
+                        let _ = ready_tx.send(Ok(()));
+                        e
+                    }
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(err));
+                        return;
+                    }
+                };
+                while let Ok(req) = rx.recv() {
+                    let res =
+                        recognize_gray8_with_engine(&engine, req.width, req.height, &req.gray);
+                    let _ = req.reply.send(res);
+                }
+            })
+            .map_err(|e| CaptureError::Os(format!("spawn WinRT OCR thread: {e}")))?;
+        ready_rx
+            .recv()
+            .map_err(|_| CaptureError::Os("WinRT OCR worker exited before ready".into()))??;
+        Ok(Self { tx })
     }
 }
 
@@ -106,9 +149,6 @@ impl OcrEngineSeam for WinRtOcrEngine {
         height: u32,
         gray: &[u8],
     ) -> Result<Vec<String>, CaptureError> {
-        use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
-        use windows::Media::Ocr::OcrEngine;
-        use windows::Storage::Streams::DataWriter;
         let expected = (width as usize).saturating_mul(height as usize);
         if width == 0 || height == 0 || gray.len() != expected {
             return Err(CaptureError::Os(format!(
@@ -118,62 +158,80 @@ impl OcrEngineSeam for WinRtOcrEngine {
                 gray.len()
             )));
         }
-        ensure_winrt_mta()?;
-        let engine = try_create_ocr_engine()?;
-        let max_dim = OcrEngine::MaxImageDimension().unwrap_or(4096);
-        let (mut w, mut h, mut owned) = (width, height, None::<Vec<u8>>);
-        while w.max(h) > max_dim {
-            let src = owned.as_deref().unwrap_or(gray);
-            let (nw, nh, next) = downsample_2x_gray8(w, h, src);
-            w = nw;
-            h = nh;
-            owned = Some(next);
-        }
-        let bytes = owned.as_deref().unwrap_or(gray);
-        let writer = DataWriter::new().map_err(|e| CaptureError::Os(format!("DataWriter: {e}")))?;
-        writer
-            .WriteBytes(bytes)
-            .map_err(|e| CaptureError::Os(format!("WriteBytes: {e}")))?;
-        let ibuf = writer
-            .DetachBuffer()
-            .map_err(|e| CaptureError::Os(format!("DetachBuffer: {e}")))?;
-        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
-            &ibuf,
-            BitmapPixelFormat::Gray8,
-            w as i32,
-            h as i32,
-        )
-        .map_err(|e| CaptureError::Os(format!("CreateCopyFromBuffer: {e}")))?;
-        let result = match engine.RecognizeAsync(&bitmap).and_then(|op| op.join()) {
-            Ok(res) => res,
-            Err(_) => {
-                let bgra = SoftwareBitmap::Convert(&bitmap, BitmapPixelFormat::Bgra8)
-                    .map_err(|e| CaptureError::Os(format!("SoftwareBitmap::Convert: {e}")))?;
-                engine
-                    .RecognizeAsync(&bgra)
-                    .and_then(|op| op.join())
-                    .map_err(|e| CaptureError::Os(format!("RecognizeAsync: {e}")))?
-            }
-        };
-        let lines = result
-            .Lines()
-            .map_err(|e| CaptureError::Os(format!("OcrResult::Lines: {e}")))?;
-        let count = lines.Size().unwrap_or(0);
-        let mut out = Vec::with_capacity(count as usize);
-        for i in 0..count {
-            let line = lines
-                .GetAt(i)
-                .map_err(|e| CaptureError::Os(format!("Lines[{i}]: {e}")))?;
-            let text = line
-                .Text()
-                .map_err(|e| CaptureError::Os(format!("OcrLine::Text: {e}")))?;
-            let s = text.to_string_lossy();
-            if !s.trim().is_empty() {
-                out.push(s);
-            }
-        }
-        Ok(out)
+        let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+        self.tx
+            .send(OcrRequest {
+                width,
+                height,
+                gray: gray.to_vec(),
+                reply: reply_tx,
+            })
+            .map_err(|_| CaptureError::Os("WinRT OCR worker channel closed".into()))?;
+        reply_rx
+            .recv_timeout(OCR_FRAME_TIMEOUT)
+            .map_err(|e| CaptureError::Os(format!("WinRT OCR timeout/closed: {e}")))?
     }
+}
+
+#[cfg(windows)]
+fn recognize_gray8_with_engine(
+    engine: &windows::Media::Ocr::OcrEngine,
+    width: u32,
+    height: u32,
+    gray: &[u8],
+) -> Result<Vec<String>, CaptureError> {
+    use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+    use windows::Media::Ocr::OcrEngine;
+    use windows::Storage::Streams::DataWriter;
+    let max_dim = OcrEngine::MaxImageDimension().unwrap_or(4096);
+    let (mut w, mut h, mut owned) = (width, height, None::<Vec<u8>>);
+    while w.max(h) > max_dim {
+        let src = owned.as_deref().unwrap_or(gray);
+        let (nw, nh, next) = downsample_2x_gray8(w, h, src);
+        w = nw;
+        h = nh;
+        owned = Some(next);
+    }
+    let bytes = owned.as_deref().unwrap_or(gray);
+    let writer = DataWriter::new().map_err(|e| CaptureError::Os(format!("DataWriter: {e}")))?;
+    writer
+        .WriteBytes(bytes)
+        .map_err(|e| CaptureError::Os(format!("WriteBytes: {e}")))?;
+    let ibuf = writer
+        .DetachBuffer()
+        .map_err(|e| CaptureError::Os(format!("DetachBuffer: {e}")))?;
+    let bitmap =
+        SoftwareBitmap::CreateCopyFromBuffer(&ibuf, BitmapPixelFormat::Gray8, w as i32, h as i32)
+            .map_err(|e| CaptureError::Os(format!("CreateCopyFromBuffer: {e}")))?;
+    let result = match engine.RecognizeAsync(&bitmap).and_then(|op| op.join()) {
+        Ok(res) => res,
+        Err(_) => {
+            let bgra = SoftwareBitmap::Convert(&bitmap, BitmapPixelFormat::Bgra8)
+                .map_err(|e| CaptureError::Os(format!("SoftwareBitmap::Convert: {e}")))?;
+            engine
+                .RecognizeAsync(&bgra)
+                .and_then(|op| op.join())
+                .map_err(|e| CaptureError::Os(format!("RecognizeAsync: {e}")))?
+        }
+    };
+    let lines = result
+        .Lines()
+        .map_err(|e| CaptureError::Os(format!("OcrResult::Lines: {e}")))?;
+    let count = lines.Size().unwrap_or(0);
+    let mut out = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let line = lines
+            .GetAt(i)
+            .map_err(|e| CaptureError::Os(format!("Lines[{i}]: {e}")))?;
+        let text = line
+            .Text()
+            .map_err(|e| CaptureError::Os(format!("OcrLine::Text: {e}")))?;
+        let s = text.to_string_lossy();
+        if !s.trim().is_empty() {
+            out.push(s);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(not(windows))]
@@ -225,7 +283,13 @@ pub fn enrich_package_with_ocr(
         };
         frames_sampled += 1;
         let gray = luma_to_full_range_gray8(&frame);
-        let text_lines = engine.recognize_gray8(frame.width, frame.height, &gray)?;
+        let text_lines = match engine.recognize_gray8(frame.width, frame.height, &gray) {
+            Ok(lines) => lines,
+            Err(err) => {
+                eprintln!("[lumen-capture] OCR frame @ {t_us}us skipped: {err}");
+                continue;
+            }
+        };
         let vocab = extract_ocr_vocabulary(&text_lines);
         if !vocab.is_empty() {
             terms_added += vocab.len();

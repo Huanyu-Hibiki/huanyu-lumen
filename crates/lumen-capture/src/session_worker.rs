@@ -57,14 +57,25 @@ pub(crate) fn run_probe_worker(
     flush_every: Duration,
     rx: Receiver<ProbeReq>,
 ) {
-    let Ok(mut probe) = SemanticProbe::new(map) else {
-        return;
+    let mut probe = match SemanticProbe::new(map) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("[lumen-capture] semantic probe unavailable: {e}");
+            return;
+        }
     };
     for pid in disabled_pids {
         probe.disable_process(pid);
     }
-    let Ok(file) = File::create(semantic_path) else {
-        return;
+    let file = match File::create(&semantic_path) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!(
+                "[lumen-capture] failed to create {}: {e}",
+                semantic_path.display()
+            );
+            return;
+        }
     };
     let mut writer = BufWriter::new(file);
     let mut last_flush = Instant::now();
@@ -80,17 +91,64 @@ pub(crate) fn run_probe_worker(
             }
             SemanticOutcome::Throttled => None,
         };
-        if let Some(line) = line {
-            let _ = writeln!(writer, "{line}");
+        if let Some(line) = line
+            && let Err(e) = writeln!(writer, "{line}")
+        {
+            eprintln!("[lumen-capture] semantic write error: {e}");
         }
         if last_flush.elapsed() >= flush_every {
-            let _ = writer.flush();
-            let _ = writer.get_ref().sync_all();
+            if let Err(e) = writer.flush().and_then(|()| writer.get_ref().sync_all()) {
+                eprintln!("[lumen-capture] semantic flush error: {e}");
+            }
             last_flush = Instant::now();
         }
     }
-    let _ = writer.flush();
-    let _ = writer.get_ref().sync_all();
+    if let Err(e) = writer.flush().and_then(|()| writer.get_ref().sync_all()) {
+        eprintln!("[lumen-capture] semantic final flush error: {e}");
+    }
+}
+
+const SCENE_GRID_W: usize = 32;
+const SCENE_GRID_H: usize = 18;
+const SCENE_CHECK_US: i64 = 300_000;
+const SCENE_DIFF_THRESH: u8 = 16;
+const SCENE_CUT_RATIO: f32 = 0.55;
+
+fn sample_luma_grid(nv12: &[u8], width: usize, height: usize) -> [u8; SCENE_GRID_W * SCENE_GRID_H] {
+    let mut grid = [0_u8; SCENE_GRID_W * SCENE_GRID_H];
+    if width == 0 || height == 0 || nv12.len() < width * height {
+        return grid;
+    }
+    for gy in 0..SCENE_GRID_H {
+        let sy = (gy * height) / SCENE_GRID_H;
+        for gx in 0..SCENE_GRID_W {
+            let sx = (gx * width) / SCENE_GRID_W;
+            grid[gy * SCENE_GRID_W + gx] = nv12[sy * width + sx];
+        }
+    }
+    grid
+}
+
+fn luma_grid_diff_ratio(
+    prev: &[u8; SCENE_GRID_W * SCENE_GRID_H],
+    curr: &[u8; SCENE_GRID_W * SCENE_GRID_H],
+) -> f32 {
+    let changed = prev
+        .iter()
+        .zip(curr.iter())
+        .filter(|(a, b)| a.abs_diff(**b) > SCENE_DIFF_THRESH)
+        .count();
+    changed as f32 / (SCENE_GRID_W * SCENE_GRID_H) as f32
+}
+
+#[cfg(windows)]
+fn foreground_hwnd() -> isize {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize }
+}
+
+#[cfg(not(windows))]
+fn foreground_hwnd() -> isize {
+    0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -104,6 +162,8 @@ pub(crate) fn run_recorder_loop(
     probe_tx: Option<SyncSender<ProbeReq>>,
     input_path: PathBuf,
     segments_dir: PathBuf,
+    mic_origin_us: Option<i64>,
+    system_origin_us: Option<i64>,
     stop: &AtomicBool,
     abort: &AtomicBool,
 ) -> Result<SessionOutcome, CaptureError> {
@@ -120,6 +180,10 @@ pub(crate) fn run_recorder_loop(
     let mut video_anchor_us: Option<i64> = None;
     let mut frames_encoded = 0_usize;
     let mut frames_captured = 0_u64;
+    let mut last_fg_hwnd = foreground_hwnd();
+    let mut last_fg_check = Instant::now();
+    let mut window_seq = 0_u32;
+    let mut prev_luma_grid: Option<(i64, [u8; SCENE_GRID_W * SCENE_GRID_H])> = None;
 
     let loop_res = (|| -> Result<(), CaptureError> {
         while !stop.load(Ordering::Acquire) {
@@ -129,6 +193,19 @@ pub(crate) fn run_recorder_loop(
                 &mut telemetry,
                 &mut click_seq,
             )?;
+            if last_fg_check.elapsed() >= Duration::from_millis(100) {
+                let fg = foreground_hwnd();
+                if fg != 0 && fg != last_fg_hwnd {
+                    last_fg_hwnd = fg;
+                    window_seq = window_seq.wrapping_add(1);
+                    telemetry.push(TelemetryEvent::Window {
+                        t_us: clock.since_us(&origin),
+                        name: format!("hwnd:{fg:#x}"),
+                        page: window_seq,
+                    })?;
+                }
+                last_fg_check = Instant::now();
+            }
             if last_flush.elapsed() >= config.telemetry_flush_interval {
                 telemetry.flush()?;
                 last_flush = Instant::now();
@@ -167,7 +244,27 @@ pub(crate) fn run_recorder_loop(
                     writer = Some(w);
                 }
                 if frame.width == width && frame.height == height {
-                    latest_nv12 = Some(bgra_to_nv12(&frame.bgra, width as usize, height as usize));
+                    let nv12 = bgra_to_nv12(&frame.bgra, width as usize, height as usize);
+                    let now_t = frame.t_us.max(0);
+                    let should_check = prev_luma_grid
+                        .as_ref()
+                        .is_none_or(|(prev_t, _)| now_t - *prev_t >= SCENE_CHECK_US);
+                    if should_check {
+                        let grid = sample_luma_grid(&nv12, width as usize, height as usize);
+                        if let Some((_, prev)) = &prev_luma_grid {
+                            let ratio = luma_grid_diff_ratio(prev, &grid);
+                            if ratio > SCENE_CUT_RATIO {
+                                window_seq = window_seq.wrapping_add(1);
+                                telemetry.push(TelemetryEvent::Window {
+                                    t_us: now_t,
+                                    name: format!("scene_cut:{ratio:.2}"),
+                                    page: window_seq,
+                                })?;
+                            }
+                        }
+                        prev_luma_grid = Some((now_t, grid));
+                    }
+                    latest_nv12 = Some(nv12);
                 }
             }
             let anchor = video_anchor_us.unwrap_or_else(|| clock.since_us(&origin));
@@ -190,8 +287,8 @@ pub(crate) fn run_recorder_loop(
                             height,
                             screen_origin_us,
                             encoder_backend: label.to_owned(),
-                            mic_origin_us: None,
-                            system_origin_us: None,
+                            mic_origin_us,
+                            system_origin_us,
                         },
                     );
                 }

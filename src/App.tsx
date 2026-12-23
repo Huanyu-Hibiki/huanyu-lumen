@@ -79,6 +79,7 @@ export function App() {
     const started = Date.now();
     const timer = window.setInterval(() => {
       if (Date.now() - started > 30_000) {
+        setCapture((prev) => ({ ...prev, ocr_running: false }));
         window.clearInterval(timer);
         return;
       }
@@ -142,15 +143,27 @@ export function App() {
   };
 
   const onLayoutChange = async (layout: string) => {
+    const prev = cameraLayout;
     setCameraLayout(layout);
-    await invoke("timeline_set_camera_layout", { layout }).catch(() => {});
-    setRev((r) => r + 1);
+    try {
+      await invoke("timeline_set_camera_layout", { layout });
+      setRev((r) => r + 1);
+    } catch (e) {
+      setCameraLayout(prev);
+      setExportStatus(String(e));
+    }
   };
 
   const onCutoutChange = async (cutout: boolean) => {
+    const prev = cameraCutout;
     setCameraCutout(cutout);
-    await invoke("timeline_set_camera_cutout", { cutout }).catch(() => {});
-    setRev((r) => r + 1);
+    try {
+      await invoke("timeline_set_camera_cutout", { cutout });
+      setRev((r) => r + 1);
+    } catch (e) {
+      setCameraCutout(prev);
+      setExportStatus(String(e));
+    }
   };
 
   const onExportMp4 = async () => {

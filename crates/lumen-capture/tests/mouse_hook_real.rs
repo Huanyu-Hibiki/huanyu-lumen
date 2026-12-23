@@ -112,3 +112,15 @@ fn hook_receives_a_synthetic_click_as_down_up_pair_and_uninstalls_cleanly() {
         origin.y * 65535 / h.max(1),
     );
 }
+
+#[test]
+fn rapid_start_and_immediate_stop_never_deadlocks() {
+    let map = lumen_capture::primary_monitor_map().expect("primary monitor");
+    let clock = QpcClock::new();
+    for _ in 0..10 {
+        let origin_ts = clock.recording_origin();
+        let (tx, _rx) = mpsc::channel::<lumen_capture::TelemetryEvent>();
+        let tracker = MouseTracker::start(clock, origin_ts, map, tx).expect("hook");
+        tracker.stop();
+    }
+}

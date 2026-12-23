@@ -225,9 +225,21 @@ impl MfCameraSource {
             return Err(CameraError::NoDevice);
         };
         let (source, reader, info, y_stride) = unsafe {
+            struct SourceGuard(Option<IMFMediaSource>);
+            impl Drop for SourceGuard {
+                fn drop(&mut self) {
+                    if let Some(s) = self.0.take() {
+                        unsafe {
+                            let _ = s.Shutdown();
+                        }
+                    }
+                }
+            }
             let source: IMFMediaSource = activate
                 .ActivateObject()
                 .map_err(mf_cam_err("ActivateObject"))?;
+            let mut guard = SourceGuard(Some(source));
+            let source_ref = guard.0.as_ref().expect("source guard live");
             let mut attrs: Option<IMFAttributes> = None;
             MFCreateAttributes(&mut attrs, 1).map_err(mf_cam_err("MFCreateAttributes"))?;
             let attrs = attrs.ok_or_else(|| {
@@ -236,7 +248,7 @@ impl MfCameraSource {
             attrs
                 .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
                 .map_err(mf_cam_err("enable video processing"))?;
-            let reader = MFCreateSourceReaderFromMediaSource(&source, Some(&attrs))
+            let reader = MFCreateSourceReaderFromMediaSource(source_ref, Some(&attrs))
                 .map_err(mf_cam_err("MFCreateSourceReaderFromMediaSource"))?;
             reader
                 .SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)
@@ -262,10 +274,13 @@ impl MfCameraSource {
                 .map_err(mf_cam_err("frame size"))?;
             let width = ((packed >> 32) as u32) & !1;
             let height = (packed as u32) & !1;
-            let y_stride = actual
-                .GetUINT32(&MF_MT_DEFAULT_STRIDE)
-                .unwrap_or(width)
-                .max(width);
+            let raw_stride = actual.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(width) as i32;
+            if raw_stride < 0 {
+                return Err(CameraError::MediaFoundation(format!(
+                    "negative camera stride {raw_stride} is unsupported"
+                )));
+            }
+            let y_stride = (raw_stride as u32).max(width);
             let fps = actual
                 .GetUINT64(&MF_MT_FRAME_RATE)
                 .ok()
@@ -274,6 +289,7 @@ impl MfCameraSource {
                     (n > 0 && d > 0).then(|| (n / d).max(1))
                 })
                 .unwrap_or(30);
+            let source = guard.0.take().expect("source guard live");
             (source, reader, CameraInfo { width, height, fps }, y_stride)
         };
         Ok(Self {
@@ -297,7 +313,8 @@ impl CameraSource for MfCameraSource {
         let Some(reader) = self.reader.as_ref() else {
             return Ok(None);
         };
-        for _ in 0..8 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        loop {
             let mut stream_idx = 0_u32;
             let mut flags = 0_u32;
             let mut ts = 0_i64;
@@ -317,7 +334,13 @@ impl CameraSource for MfCameraSource {
             if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
                 return Ok(None);
             }
-            let Some(sample) = sample else { continue };
+            let Some(sample) = sample else {
+                if std::time::Instant::now() >= deadline {
+                    return Ok(None);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            };
             let (w, h, stride) = (
                 self.info.width as usize,
                 self.info.height as usize,
@@ -357,7 +380,6 @@ impl CameraSource for MfCameraSource {
                 }));
             }
         }
-        Ok(None)
     }
 }
 

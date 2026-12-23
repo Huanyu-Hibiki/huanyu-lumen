@@ -30,13 +30,10 @@ pub(crate) struct SubtitleRasterizer {
 struct GlyphDraw {
     x: i32,
     y: i32,
-    w: u32,
-    h: u32,
     cache_key: cosmic_text::CacheKey,
 }
 
 struct LineSpec {
-    line_y: f32,
     glyphs: Vec<GlyphDraw>,
     hl_bounds: Option<(f32, f32)>,
 }
@@ -44,7 +41,9 @@ struct LineSpec {
 impl SubtitleRasterizer {
     pub(crate) fn new() -> Self {
         let mut db = fontdb::Database::new();
-        db.load_font_data(NOTO_SANS_SC_MEDIUM.to_vec());
+        db.load_font_source(fontdb::Source::Binary(std::sync::Arc::new(
+            NOTO_SANS_SC_MEDIUM,
+        )));
         let family_name = db
             .faces()
             .next()
@@ -68,6 +67,9 @@ impl SubtitleRasterizer {
         frame_h: u32,
     ) -> Option<RasterizedSubtitle> {
         if frame_w == 0 || frame_h == 0 {
+            return None;
+        }
+        if frame_w < 2 || frame_h < 2 {
             return None;
         }
         let (display_text, hl_range) = build_display_and_highlight(sub);
@@ -139,8 +141,6 @@ impl SubtitleRasterizer {
                 glyphs.push(GlyphDraw {
                     x: phys.x,
                     y: phys.y,
-                    w: g.w.ceil() as u32,
-                    h: line_height as u32,
                     cache_key: phys.cache_key,
                 });
             }
@@ -149,11 +149,7 @@ impl SubtitleRasterizer {
             } else {
                 None
             };
-            lines.push(LineSpec {
-                line_y,
-                glyphs,
-                hl_bounds,
-            });
+            lines.push(LineSpec { glyphs, hl_bounds });
         }
         if !min_x.is_finite() || !max_x.is_finite() {
             return None;
@@ -217,9 +213,7 @@ impl SubtitleRasterizer {
                 &[(0, 0)]
             };
             for line in &lines {
-                let _ = line.line_y;
                 for g in &line.glyphs {
-                    let _ = (g.w, g.h);
                     let Some(image) = self
                         .swash_cache
                         .get_image(&mut self.font_system, g.cache_key)
@@ -271,7 +265,7 @@ impl SubtitleRasterizer {
             rgba.push((a * 255.0).round() as u8);
         }
 
-        let pos_x = ((frame_w - band_w) / 2) as f32;
+        let pos_x = (frame_w.saturating_sub(band_w) / 2) as f32;
         let bottom_margin = (frame_h as f32 * 0.055).round();
         let pos_y = (frame_h as f32 - bottom_margin - band_h as f32).max(0.0);
         Some(RasterizedSubtitle {
@@ -314,6 +308,9 @@ fn build_display_and_highlight(sub: &SubtitleOverlay) -> (String, Option<(usize,
         if sub.active_word_index == Some(i) {
             hl = Some((start, end));
         }
+    }
+    if !sub.text.is_empty() && out != sub.text {
+        return (sub.text.clone(), None);
     }
     (out, hl)
 }
@@ -363,5 +360,36 @@ fn draw_rounded_rect(
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rasterize_returns_none_for_degenerate_1px_frame() {
+        let mut r = SubtitleRasterizer::new();
+        let sub = SubtitleOverlay {
+            cue_id: "c1".into(),
+            text: "Hi".into(),
+            words: vec!["Hi".into()],
+            active_word_index: Some(0),
+        };
+        assert!(r.rasterize(&sub, 1, 1080).is_none());
+        assert!(r.rasterize(&sub, 1920, 1).is_none());
+    }
+
+    #[test]
+    fn diverged_text_overrides_stale_words_without_highlight() {
+        let sub = SubtitleOverlay {
+            cue_id: "c1".into(),
+            text: "new text".into(),
+            words: vec!["old".into(), "text".into()],
+            active_word_index: Some(0),
+        };
+        let (display, hl) = build_display_and_highlight(&sub);
+        assert_eq!(display, "new text");
+        assert!(hl.is_none());
     }
 }

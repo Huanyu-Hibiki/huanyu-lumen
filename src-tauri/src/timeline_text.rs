@@ -79,6 +79,7 @@ impl TimelineSession {
                 }],
             })
             .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
+        self.persist_if_enabled()?;
         Ok(self.state())
     }
 
@@ -123,6 +124,7 @@ impl TimelineSession {
                 }],
             })
             .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
+        self.persist_if_enabled()?;
         Ok(self.state())
     }
 

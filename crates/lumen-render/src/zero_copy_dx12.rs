@@ -16,7 +16,7 @@ pub struct SharedNv12Textures {
 }
 
 #[cfg(windows)]
-fn import_plane_tex(
+unsafe fn import_plane_tex(
     device: &wgpu::Device,
     label: &'static str,
     width: u32,
@@ -25,15 +25,20 @@ fn import_plane_tex(
     nt_handle: isize,
 ) -> Result<wgpu::Texture, RenderError> {
     use windows_dx12::Win32::Foundation::HANDLE;
-    use windows_dx12::Win32::Graphics::Direct3D12::ID3D12Resource;
+    use windows_dx12::Win32::Graphics::Direct3D12::{
+        D3D12_RESOURCE_DIMENSION_TEXTURE2D, ID3D12Resource,
+    };
+    use windows_dx12::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT_R8_TYPELESS, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_TYPELESS,
+        DXGI_FORMAT_R8G8_UNORM,
+    };
 
     let size = wgpu::Extent3d {
         width,
         height,
         depth_or_array_layers: 1,
     };
-    // SAFETY: caller supplies a live DXGI NT shared handle created with
-    // `DXGI_SHARED_RESOURCE_READ` on a compatible GPU adapter.
+    // SAFETY: caller satisfies the `import_dx12_shared_nv12` safety contract.
     let hal_tex = unsafe {
         device.as_hal::<wgpu::hal::api::Dx12, _, _>(|opt_dev| {
             let Some(hal_dev) = opt_dev else {
@@ -49,6 +54,34 @@ fn import_plane_tex(
             let resource = resource.ok_or_else(|| {
                 RenderError::Gpu(format!("OpenSharedHandle({label}) returned null"))
             })?;
+            let rdesc = resource.GetDesc();
+            let format_ok = match format {
+                wgpu::TextureFormat::R8Unorm => {
+                    rdesc.Format == DXGI_FORMAT_R8_UNORM || rdesc.Format == DXGI_FORMAT_R8_TYPELESS
+                }
+                wgpu::TextureFormat::Rg8Unorm => {
+                    rdesc.Format == DXGI_FORMAT_R8G8_UNORM
+                        || rdesc.Format == DXGI_FORMAT_R8G8_TYPELESS
+                }
+                _ => false,
+            };
+            if rdesc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                || rdesc.Width != u64::from(width)
+                || rdesc.Height != height
+                || rdesc.DepthOrArraySize != 1
+                || rdesc.MipLevels != 1
+                || !format_ok
+            {
+                return Err(RenderError::InvalidVideo(format!(
+                    "{label}: shared resource mismatch (dim={}, {}x{}, depth={}, mips={}, fmt={})",
+                    rdesc.Dimension.0,
+                    rdesc.Width,
+                    rdesc.Height,
+                    rdesc.DepthOrArraySize,
+                    rdesc.MipLevels,
+                    rdesc.Format.0
+                )));
+            }
             Ok(wgpu::hal::dx12::Device::texture_from_raw(
                 resource,
                 format,
@@ -70,15 +103,21 @@ fn import_plane_tex(
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     };
-    // SAFETY: `hal_tex` was just opened on this exact DX12 device with matching
-    // format, extent, mip count, and sample count.
+    // SAFETY: `hal_tex` was validated against `format`, extent, mip count=1,
+    // and array layers=1 on this exact DX12 device above.
     Ok(unsafe { device.create_texture_from_hal::<wgpu::hal::api::Dx12>(hal_tex, &desc) })
 }
 
 impl FrameComposer {
     /// Imports D3D11/DX12 NT shared handles for NV12 Y (`R8Unorm`) and UV
     /// (`Rg8Unorm`) planes directly onto the compositor's DX12 device.
-    pub fn import_dx12_shared_nv12(
+    ///
+    /// # Safety
+    /// The caller must guarantee that `y_nt_handle` and `uv_nt_handle` are
+    /// valid, live DXGI NT shared handles created with
+    /// `DXGI_SHARED_RESOURCE_READ` on a compatible GPU adapter, and that both
+    /// handles remain valid for the duration of this call.
+    pub unsafe fn import_dx12_shared_nv12(
         &self,
         width: u32,
         height: u32,
@@ -97,22 +136,26 @@ impl FrameComposer {
         }
         #[cfg(windows)]
         {
-            let y_tex = import_plane_tex(
-                self.device(),
-                "lumen-render.video.y.shared",
-                width,
-                height,
-                wgpu::TextureFormat::R8Unorm,
-                y_nt_handle,
-            )?;
-            let uv_tex = import_plane_tex(
-                self.device(),
-                "lumen-render.video.uv.shared",
-                width / 2,
-                height / 2,
-                wgpu::TextureFormat::Rg8Unorm,
-                uv_nt_handle,
-            )?;
+            let y_tex = unsafe {
+                import_plane_tex(
+                    self.device(),
+                    "lumen-render.video.y.shared",
+                    width,
+                    height,
+                    wgpu::TextureFormat::R8Unorm,
+                    y_nt_handle,
+                )?
+            };
+            let uv_tex = unsafe {
+                import_plane_tex(
+                    self.device(),
+                    "lumen-render.video.uv.shared",
+                    width / 2,
+                    height / 2,
+                    wgpu::TextureFormat::Rg8Unorm,
+                    uv_nt_handle,
+                )?
+            };
             Ok(SharedNv12Textures {
                 width,
                 height,

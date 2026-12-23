@@ -1,10 +1,12 @@
 //! Camera and annotation evaluation helpers split from [`crate::eval`] to
 //! keep every source file under 400 lines.
 
-use crate::framing::{PipCorner, PipLayout, WEBCAM_DWELL_HYSTERESIS_US};
+use crate::framing::{
+    NormRect, PipCorner, PipLayout, WEBCAM_DWELL_HYSTERESIS_US, solve_webcam_corner,
+};
 use crate::model::{AnchorKind, ProjectIr, Segment, SegmentAnchor, SourceAnchor, TrackKind};
 use crate::payload::{AnnotationKind, Payload};
-use crate::projection::segment_timeline_length;
+use crate::projection::{project_source_to_timeline, segment_timeline_length};
 use crate::time::TimeUs;
 
 const SUBTITLE_SAFE_BOTTOM: f32 = 0.85;
@@ -111,6 +113,112 @@ pub fn annotation_from_rect(
     }
 }
 
+fn zoom_focus_rect_at(ir: &ProjectIr, screen_id: &str, timeline_us: i64) -> NormRect {
+    let Some(src) =
+        crate::projection::project_timeline_to_source(ir, screen_id, TimeUs(timeline_us))
+    else {
+        return NormRect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+        };
+    };
+    let z = crate::eval::eval_zoom(ir, screen_id, src);
+    if z.scale <= 1.0 + 1e-4 {
+        NormRect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+        }
+    } else {
+        let s = z.scale.max(1e-6);
+        NormRect {
+            x: z.center_x - 0.5 / s,
+            y: z.center_y - 0.5 / s,
+            w: 1.0 / s,
+            h: 1.0 / s,
+        }
+    }
+}
+
+/// Deterministic O(cues) 400 ms temporal hysteresis for `pip_auto_avoid`.
+/// Walks constant-cue intervals across `[0, timeline_us]` so live preview and
+/// offscreen export pick the exact same corner on every frame.
+pub fn resolve_pip_auto_corner(
+    ir: &ProjectIr,
+    timeline_us: TimeUs,
+    layout: PipLayout,
+) -> PipCorner {
+    let end_us = timeline_us.0.max(0);
+    let Some(screen_id) = ir
+        .materials
+        .iter()
+        .find(|(_, m)| m.kind == crate::model::MaterialKind::ScreenVideo)
+        .map(|(id, _)| id.as_str())
+    else {
+        return PipCorner::BottomRight;
+    };
+    let mut bounds = vec![0_i64, end_us];
+    if let Some(zoom_track) = ir.track(TrackKind::Zoom) {
+        for seg in &zoom_track.segments {
+            if let SegmentAnchor::Derived { anchor } = &seg.anchor
+                && anchor.material_id == screen_id
+            {
+                for src in anchor.source {
+                    if let Some(tl) = project_source_to_timeline(ir, screen_id, src)
+                        && tl.0 > 0
+                        && tl.0 < end_us
+                    {
+                        bounds.push(tl.0);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(sub_track) = ir.track(TrackKind::Subtitle) {
+        for seg in &sub_track.segments {
+            if let SegmentAnchor::Derived { anchor } = &seg.anchor {
+                for src in anchor.source {
+                    if let Some(tl) = project_source_to_timeline(ir, &anchor.material_id, src)
+                        && tl.0 > 0
+                        && tl.0 < end_us
+                    {
+                        bounds.push(tl.0);
+                    }
+                }
+            }
+        }
+    }
+    bounds.sort_unstable();
+    bounds.dedup();
+
+    let mut corner = PipCorner::BottomRight;
+    let mut obstructed_since: Option<i64> = None;
+    for pair in bounds.windows(2) {
+        let (t0, t1) = (pair[0], pair[1]);
+        if t1 <= t0 {
+            continue;
+        }
+        let mid = t0 + (t1 - t0) / 2;
+        let focus = zoom_focus_rect_at(ir, screen_id, mid);
+        // Subtitle safe zone is handled directly by solve_webcam_corner.
+        let desired =
+            solve_webcam_corner(focus, &layout, corner, TimeUs(WEBCAM_DWELL_HYSTERESIS_US));
+        if desired != corner {
+            let since = *obstructed_since.get_or_insert(t0);
+            if t1 - since >= WEBCAM_DWELL_HYSTERESIS_US {
+                corner = desired;
+                obstructed_since = None;
+            }
+        } else {
+            obstructed_since = None;
+        }
+    }
+    corner
+}
+
 /// Evaluates the active webcam overlay on `TrackKind::Camera` at `timeline_us`.
 pub fn eval_camera(ir: &ProjectIr, timeline_us: TimeUs) -> Option<EvaluatedCamera> {
     if timeline_us.0 < 0 {
@@ -150,19 +258,23 @@ pub fn eval_camera(ir: &ProjectIr, timeline_us: TimeUs) -> Option<EvaluatedCamer
             let circular = shape == "circle";
             return match layout.as_str() {
                 "hidden" => None,
-                "pip_auto_avoid" => Some(EvaluatedCamera {
-                    preferred: PipCorner::BottomRight,
-                    dwell_us: TimeUs(WEBCAM_DWELL_HYSTERESIS_US),
-                    layout: PipLayout {
+                "pip_auto_avoid" => {
+                    let pip_layout = PipLayout {
                         size: *size,
                         margin: *margin,
                         subtitle_safe_bottom: SUBTITLE_SAFE_BOTTOM,
-                    },
-                    mirror: *mirror,
-                    circular,
-                    cutout: *cutout,
-                    source_us,
-                }),
+                    };
+                    let preferred = resolve_pip_auto_corner(ir, timeline_us, pip_layout);
+                    Some(EvaluatedCamera {
+                        preferred,
+                        dwell_us: TimeUs(0),
+                        layout: pip_layout,
+                        mirror: *mirror,
+                        circular,
+                        cutout: *cutout,
+                        source_us,
+                    })
+                }
                 "pip_fixed" => Some(EvaluatedCamera {
                     preferred: PipCorner::BottomRight,
                     dwell_us: TimeUs(0),

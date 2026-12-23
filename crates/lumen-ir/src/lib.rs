@@ -17,6 +17,7 @@ mod command_steps;
 mod command_subtitles;
 mod command_validate;
 pub mod context;
+pub mod cursor_track;
 pub mod error;
 pub mod eval;
 mod eval_extras;
@@ -40,6 +41,7 @@ pub use calibrate::{
 pub use command::{ApplyPolicy, Command, Transaction, VALID_CAMERA_LAYOUTS};
 pub use command_ripple::{DEFAULT_MIN_PAUSE_US, TranscriptPause, detect_transcript_pauses};
 pub use context::{ContextItem, ContextQuery, ProjectContext};
+pub use cursor_track::{CursorPoint, CursorTrack, EvaluatedCursor};
 pub use error::IrError;
 pub use eval::{
     EvaluatedAnnotation, EvaluatedCamera, EvaluatedSubtitle, EvaluatedZoom, annotation_from_rect,

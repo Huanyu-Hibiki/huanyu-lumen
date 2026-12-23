@@ -41,9 +41,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let radius = min(size_px.x, size_px.y) * 0.5;
         shape_d = length(in.pos.xy - centre_px) - radius;
     } else {
-        let half_inner = (size_px - vec2<f32>(2.0 * u.frame.z)) * 0.5;
+        let r = min(u.frame.z, min(size_px.x, size_px.y) * 0.5);
+        let half_inner = max((size_px - vec2<f32>(2.0 * r)) * 0.5, vec2<f32>(0.0));
         let q = abs(in.pos.xy - centre_px) - half_inner;
-        shape_d = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - u.frame.z;
+        shape_d = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
     }
     let shape_alpha = saturate(0.5 - shape_d);
     if (shape_alpha <= 0.0) {

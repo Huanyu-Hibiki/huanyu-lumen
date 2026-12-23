@@ -21,6 +21,102 @@ pub fn fit_stage(
     (w.floor(), h.floor())
 }
 
+/// Converts a drag rect reported in raw `PreviewSlot` UV coords (`0..=1`) into
+/// source-video UV coords by inverting card padding, letterboxing, and zoom.
+#[allow(dead_code)]
+pub(crate) fn slot_rect_to_source_uv(
+    canvas: &lumen_ir::Canvas,
+    video_aspect: f32,
+    zoom: lumen_ir::EvaluatedZoom,
+    rect: [f32; 4],
+    is_arrow: bool,
+) -> [f32; 4] {
+    let cw = canvas.width.max(1) as f32;
+    let ch = canvas.height.max(1) as f32;
+    let aspect = if video_aspect.is_finite() && video_aspect > 0.0 {
+        video_aspect
+    } else {
+        cw / ch
+    };
+    let box_x = canvas.padding_ratio * cw;
+    let box_y = canvas.padding_ratio * ch;
+    let box_w = ((1.0 - 2.0 * canvas.padding_ratio) * cw).max(1.0);
+    let box_h = ((1.0 - 2.0 * canvas.padding_ratio) * ch).max(1.0);
+    let (w, h) = if aspect >= box_w / box_h {
+        (box_w, box_w / aspect)
+    } else {
+        (box_h * aspect, box_h)
+    };
+    let origin_x = (box_x + (box_w - w) * 0.5) / cw;
+    let origin_y = (box_y + (box_h - h) * 0.5) / ch;
+    let size_w = (w / cw).max(1e-4);
+    let size_h = (h / ch).max(1e-4);
+    let scale = zoom.scale.max(1.0);
+    let map_pt = |u: f32, v: f32| -> (f32, f32) {
+        let cu = (u - origin_x) / size_w;
+        let cv = (v - origin_y) / size_h;
+        let su = zoom.center_x + (cu - 0.5) / scale;
+        let sv = zoom.center_y + (cv - 0.5) / scale;
+        (su.clamp(0.0, 1.0), sv.clamp(0.0, 1.0))
+    };
+    if is_arrow {
+        let (x0, y0) = map_pt(rect[0], rect[1]);
+        let (x1, y1) = map_pt(rect[2], rect[3]);
+        [x0, y0, x1, y1]
+    } else {
+        let (x0, y0) = map_pt(rect[0], rect[1]);
+        let (x1, y1) = map_pt(rect[0] + rect[2], rect[1] + rect[3]);
+        let rw = (x1 - x0).max(0.01).min(1.0 - x0);
+        let rh = (y1 - y0).max(0.01).min(1.0 - y0);
+        [x0, y0, rw, rh]
+    }
+}
+
+#[cfg(test)]
+mod coord_tests {
+    use super::slot_rect_to_source_uv;
+
+    #[test]
+    fn inverts_padding_and_active_zoom() {
+        let canvas = lumen_ir::Canvas {
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            aspect: "16:9".into(),
+            background: lumen_ir::Background {
+                kind: lumen_ir::BackgroundKind::Gradient,
+                angle_deg: 0,
+                stops: vec!["#000".into(), "#000".into()],
+            },
+            padding_ratio: 0.06,
+            corner_radius_px: 16.0,
+            shadow_intensity: 0.0,
+        };
+        let mapped = slot_rect_to_source_uv(
+            &canvas,
+            16.0 / 9.0,
+            lumen_ir::EvaluatedZoom::IDENTITY,
+            [0.06, 0.06, 0.88, 0.88],
+            false,
+        );
+        assert!(mapped[0].abs() < 1e-4 && mapped[1].abs() < 1e-4);
+        assert!((mapped[2] - 1.0).abs() < 1e-4 && (mapped[3] - 1.0).abs() < 1e-4);
+
+        let zoomed = slot_rect_to_source_uv(
+            &canvas,
+            16.0 / 9.0,
+            lumen_ir::EvaluatedZoom {
+                center_x: 0.5,
+                center_y: 0.5,
+                scale: 2.0,
+            },
+            [0.06, 0.06, 0.88, 0.88],
+            false,
+        );
+        assert!((zoomed[0] - 0.25).abs() < 1e-4 && (zoomed[2] - 0.5).abs() < 1e-4);
+    }
+}
+
 #[cfg(test)]
 mod golden {
     use super::fit_stage;

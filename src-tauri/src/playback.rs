@@ -73,7 +73,7 @@ impl PlaybackSession {
             .join()
             .map_err(|_| "open_decoder thread panicked".to_string())?
             .map_err(|e| e.to_string())?;
-        let duration_us = dec.info().duration_us.max(screen.duration_us.0).max(1);
+        let duration_us = lumen_ir::timeline_duration(ir).0.max(1);
         let engine = lumen_media::PlaybackEngine::new(dec);
         let audio_mat = ir
             .materials
@@ -186,22 +186,34 @@ pub(crate) fn render_loop(
         }
 
         // Borrow `&ProjectIr` inside `try_lock` (never clone the whole IR at 60 Hz).
-        let (canvas, source_us, zoom, eval_cam, cam_path, annotations, subtitle) = if let Ok(guard) =
-            timeline.try_lock()
+        let (
+            canvas,
+            source_us,
+            screen_origin_us,
+            cam_origin_delta,
+            cursor_style,
+            cursor_path,
+            zoom,
+            eval_cam,
+            cam_path,
+            annotations,
+            subtitle,
+        ) = if let Ok(guard) = timeline.try_lock()
             && let Some(session) = guard.as_ref()
         {
             let ir = session.session_ir();
-            let screen_id = ir
+            let screen_mat = ir
                 .materials
                 .iter()
-                .find(|(_, m)| m.kind == lumen_ir::MaterialKind::ScreenVideo)
-                .map(|(id, _)| id.as_str())
-                .unwrap_or("m_screen");
-            let cam_path = ir
+                .find(|(_, m)| m.kind == lumen_ir::MaterialKind::ScreenVideo);
+            let screen_id = screen_mat.map(|(id, _)| id.as_str()).unwrap_or("m_screen");
+            let scr_origin = screen_mat.map_or(0_i64, |(_, m)| m.origin_us.0);
+            let cam_mat = ir
                 .materials
                 .values()
-                .find(|m| m.kind == lumen_ir::MaterialKind::CameraVideo)
-                .map(|m| session.root().join(&m.rel_path));
+                .find(|m| m.kind == lumen_ir::MaterialKind::CameraVideo);
+            let cam_path = cam_mat.map(|m| session.root().join(&m.rel_path));
+            let cam_delta = scr_origin.saturating_sub(cam_mat.map_or(0_i64, |m| m.origin_us.0));
             let tl_dur = lumen_ir::timeline_duration(ir).0.max(1);
             let tl_us = clock_pos.max(0).min(tl_dur);
             let src_us =
@@ -214,6 +226,10 @@ pub(crate) fn render_loop(
             (
                 ir.canvas.clone(),
                 src_us,
+                scr_origin,
+                cam_delta,
+                ir.cursor,
+                Some(session.root().join(&ir.telemetry.input)),
                 ZoomState {
                     center_x: z.center_x,
                     center_y: z.center_y,
@@ -228,6 +244,15 @@ pub(crate) fn render_loop(
             (
                 fallback_canvas.clone(),
                 clock_pos.max(0),
+                0,
+                0,
+                lumen_ir::CursorStyle {
+                    visible: false,
+                    smoothing: 0.0,
+                    size_scale: 1.0,
+                    click_ripple: false,
+                },
+                None,
                 ZoomState::default(),
                 None,
                 None,
@@ -236,6 +261,9 @@ pub(crate) fn render_loop(
             )
         };
         cam_state.sync_project(current_gen, cam_path);
+        cam_state.sync_cursor_path(cursor_path);
+        let cursor =
+            cam_state.sample_cursor(source_us.saturating_add(screen_origin_us), cursor_style);
         let webcam = eval_cam.map(|c| lumen_render::WebcamOverlay {
             preferred: c.preferred,
             dwell_us: c.dwell_us,
@@ -244,7 +272,12 @@ pub(crate) fn render_loop(
             circular: c.circular,
         });
         let (cam_frame, cam_matte) = eval_cam
-            .map(|c| cam_state.sample(c.source_us.0, c.cutout))
+            .map(|c| {
+                cam_state.sample(
+                    c.source_us.0.saturating_add(cam_origin_delta).max(0),
+                    c.cutout,
+                )
+            })
             .unwrap_or((None, None));
         let camera_video = cam_frame.map(|f| lumen_render::Nv12Frame {
             width: f.width,
@@ -275,55 +308,14 @@ pub(crate) fn render_loop(
             let _ = handle.emit("playhead", clock_pos);
         }
 
-        if let Some(pd) = crate::diag::playback_diag() {
-            if pd.started.elapsed() < pd.duration {
-                let frame_pts = video.as_ref().map(|f| f.pts_us).unwrap_or(-1);
-                let now = std::time::Instant::now();
-                let interval_ms = last_present_at
-                    .map(|p| (now - p).as_secs_f64() * 1000.0)
-                    .unwrap_or(16.7);
-                last_present_at = Some(now);
-                pd.samples.lock().expect("playback samples lock").push((
-                    clock_pos,
-                    frame_pts,
-                    interval_ms,
-                ));
-            } else if !pd.reported.swap(true, AtomicOrdering::SeqCst) {
-                let samples = pd.samples.lock().expect("playback samples lock");
-                let errors: Vec<i64> = samples.iter().map(|(audio, pts, _)| pts - audio).collect();
-                let intervals: Vec<f64> = samples.iter().map(|(_, _, ms)| *ms).collect();
-                let frames = intervals.len();
-                let elapsed_secs = pd.started.elapsed().as_secs_f64();
-                let fps = frames as f64 / elapsed_secs.max(1e-9);
-                drop(samples);
-                let report = serde_json::json!({
-                    "protocol": "LUMEN_DIAG_PLAYBACK=1 (muted clock, self-exiting)",
-                    "gates": {
-                        "fps_ge_55": fps >= 55.0,
-                        "av_p95_within_16ms": crate::diag::av_error_block(&errors)["gate_p95_pass_16ms"],
-                        "pass": fps >= 55.0
-                            && crate::diag::av_error_block(&errors)["gate_p95_pass_16ms"]
-                                == serde_json::Value::Bool(true),
-                    },
-                    "fps_block": crate::diag::fps_block(&intervals, elapsed_secs, (0, 0)),
-                    "av_errors": crate::diag::av_error_block(&errors),
-                    "fps": fps,
-                });
-                let out_dir = std::path::Path::new(".scratch/diag");
-                let _ = std::fs::create_dir_all(out_dir);
-                let path = out_dir.join("playback-report.json");
-                let written = std::fs::write(
-                    &path,
-                    serde_json::to_string_pretty(&report).unwrap_or_default(),
-                );
-                eprintln!(
-                    "[lumen-diag] playback gates pass={} fps={fps} report={:?} ({written:?})",
-                    report["gates"]["pass"],
-                    path.display()
-                );
-                handle.exit(0);
-                return;
-            }
+        let frame_pts = video.as_ref().map(|f| f.pts_us).unwrap_or(-1);
+        if crate::playback_camera::maybe_record_playback_diag(
+            &handle,
+            clock_pos,
+            frame_pts,
+            &mut last_present_at,
+        ) {
+            return;
         }
 
         let present_frame = video.as_deref().or(last_video.as_deref());
@@ -339,7 +331,7 @@ pub(crate) fn render_loop(
                     uv_stride: frame.uv_stride,
                 }),
                 zoom,
-                cursor: None,
+                cursor,
                 webcam,
                 camera_video,
                 camera_matte,

@@ -174,6 +174,7 @@ impl RecordingSession {
         } else {
             None
         };
+        let mic_origin_us = mic.as_ref().map(|_| clock.since_us(&origin).max(0));
         let system_audio = if config.enable_system_audio {
             start_audio_optional(
                 AudioTrackKind::SystemLoopback,
@@ -184,6 +185,9 @@ impl RecordingSession {
         } else {
             None
         };
+        let system_origin_us = system_audio
+            .as_ref()
+            .map(|_| clock.since_us(&origin).max(0));
 
         let (mouse, mouse_rx, probe_tx, probe_join) = if config.enable_input_telemetry {
             let map = primary_monitor_map()?;
@@ -251,6 +255,8 @@ impl RecordingSession {
                     probe_tx,
                     input_path,
                     segments_dir,
+                    mic_origin_us,
+                    system_origin_us,
                     &rec_stop,
                     &rec_abort,
                 )
@@ -275,12 +281,16 @@ impl RecordingSession {
             m.stop();
         }
         self.stop.store(true, Ordering::Release);
-        let mic_report = self.mic.take().map(WasapiAudioCapture::stop).transpose()?;
-        let sys_report = self
-            .system_audio
-            .take()
-            .map(WasapiAudioCapture::stop)
-            .transpose()?;
+        let mic_report = self.mic.take().and_then(|c| {
+            c.stop()
+                .map_err(|e| eprintln!("[lumen-capture] mic stop failed: {e}"))
+                .ok()
+        });
+        let sys_report = self.system_audio.take().and_then(|c| {
+            c.stop()
+                .map_err(|e| eprintln!("[lumen-capture] system audio stop failed: {e}"))
+                .ok()
+        });
         let outcome = self
             .recorder_join
             .take()

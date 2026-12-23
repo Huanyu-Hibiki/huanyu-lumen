@@ -162,15 +162,17 @@ impl FrameComposer {
             self.webcam_state.video_dims = (target_vw, target_vh);
             self.webcam_state.binds.clear();
         }
-        let (target_mw, target_mh) = match camera_matte {
-            Some(m)
-                if m.width > 0
-                    && m.height > 0
-                    && m.alpha.len() >= (m.width * m.height) as usize =>
-            {
-                (m.width, m.height)
+        let valid_matte = camera_matte.and_then(|m| {
+            let need = (m.width as usize).checked_mul(m.height as usize)?;
+            if m.width > 0 && m.height > 0 && need > 0 {
+                m.alpha.get(..need).map(|bytes| (m.width, m.height, bytes))
+            } else {
+                None
             }
-            _ => (1, 1),
+        });
+        let (target_mw, target_mh) = match valid_matte {
+            Some((w, h, _)) => (w, h),
+            None => (1, 1),
         };
         if self.webcam_state.matte_dims != (target_mw, target_mh)
             || self.webcam_state.cam_matte.is_none()
@@ -218,11 +220,7 @@ impl FrameComposer {
                 },
             );
         }
-        let has_matte = if let Some(m) = camera_matte
-            && m.width > 0
-            && m.height > 0
-            && m.alpha.len() >= (m.width * m.height) as usize
-        {
+        let has_matte = if let Some((mw, mh, bytes)) = valid_matte {
             let m_tex = self
                 .webcam_state
                 .cam_matte
@@ -230,15 +228,15 @@ impl FrameComposer {
                 .expect("cam_matte ensured");
             self.queue.write_texture(
                 m_tex.as_image_copy(),
-                &m.alpha[..(m.width * m.height) as usize],
+                bytes,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(m.width),
-                    rows_per_image: Some(m.height),
+                    bytes_per_row: Some(mw),
+                    rows_per_image: Some(mh),
                 },
                 wgpu::Extent3d {
-                    width: m.width,
-                    height: m.height,
+                    width: mw,
+                    height: mh,
                     depth_or_array_layers: 1,
                 },
             );
@@ -319,22 +317,31 @@ impl FrameComposer {
                 h: 1.0 / s,
             }
         };
-        let corner = solve_webcam_corner(focus, &webcam.layout, webcam.preferred, webcam.dwell_us);
-        let rect = webcam.layout.corner_rect(corner);
-        let (origin, size) = card_rect_uv(
-            width,
-            height,
-            canvas.padding_ratio,
-            video.width as f32 / video.height as f32,
-        );
-        let pip_uv = [
-            origin[0] + rect.x * size[0],
-            origin[1] + rect.y * size[1],
-            rect.w * size[0],
-            rect.h * size[1],
-        ];
+        let is_fullscreen = webcam.layout.size >= 0.999 && webcam.layout.margin <= 0.001;
+        let (pip_uv, corner_radius) = if is_fullscreen {
+            ([0.0, 0.0, 1.0, 1.0], 0.0)
+        } else {
+            let corner =
+                solve_webcam_corner(focus, &webcam.layout, webcam.preferred, webcam.dwell_us);
+            let rect = webcam.layout.corner_rect(corner);
+            let (origin, size) = card_rect_uv(
+                width,
+                height,
+                canvas.padding_ratio,
+                video.width as f32 / video.height as f32,
+            );
+            (
+                [
+                    origin[0] + rect.x * size[0],
+                    origin[1] + rect.y * size[1],
+                    rect.w * size[0],
+                    rect.h * size[1],
+                ],
+                canvas.corner_radius_px,
+            )
+        };
         let uniform = WebcamUniforms {
-            frame: [width as f32, height as f32, canvas.corner_radius_px, 0.0],
+            frame: [width as f32, height as f32, corner_radius, 0.0],
             pip: pip_uv,
             fill: [
                 srgb_to_linear(f32::from(WEBCAM_PLACEHOLDER_SRGB[0]) / 255.0),

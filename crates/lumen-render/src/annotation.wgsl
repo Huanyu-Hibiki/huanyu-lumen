@@ -82,9 +82,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
     }
 
-    let uv = in.pos.xy / u.frame.xy;
-    let uv_card = (uv - u.card.xy) / u.card.zw;
-    let uv_src = u.zoom.xy + (uv_card - vec2<f32>(0.5, 0.5)) / u.zoom.z;
+    let uv = in.pos.xy / max(u.frame.xy, vec2<f32>(1.0));
+    let uv_card = (uv - u.card.xy) / max(u.card.zw, vec2<f32>(1e-4));
+    let uv_src = u.zoom.xy + (uv_card - vec2<f32>(0.5, 0.5)) / max(u.zoom.z, 1e-4);
     let kind = u32(round(u.frame.w));
 
     if (kind == 0u || kind == 1u || kind == 2u) {

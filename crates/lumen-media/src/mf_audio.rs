@@ -168,7 +168,11 @@ pub(crate) fn write_mf_pcm_sample(
         buffer
             .Lock(&mut data, None, None)
             .map_err(mf_err("audio buffer lock"))?;
-        // Little-endian x86/ARM target: copy i16 bytes directly in LE order.
+        #[cfg(target_endian = "little")]
+        {
+            std::ptr::copy_nonoverlapping(pcm_s16.as_ptr() as *const u8, data, byte_len);
+        }
+        #[cfg(not(target_endian = "little"))]
         for (idx, sample) in pcm_s16.iter().enumerate() {
             let le = sample.to_le_bytes();
             std::ptr::copy_nonoverlapping(le.as_ptr(), data.add(idx * 2), 2);

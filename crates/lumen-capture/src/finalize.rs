@@ -119,7 +119,10 @@ pub fn sanitize_jsonl_file(path: &Path) -> Result<(), CaptureError> {
             std::process::id()
         ));
         std::fs::write(&tmp, out.as_bytes())?;
-        std::fs::rename(&tmp, path)?;
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
     }
     Ok(())
 }
@@ -180,7 +183,8 @@ pub fn finalize_recording(
     sanitize_jsonl_file(&input_path)?;
     sanitize_jsonl_file(&semantic_path)?;
 
-    let (clicks, window_times) = load_clicks_and_windows(&input_path, &semantic_path)?;
+    let (clicks, window_times) =
+        load_clicks_and_windows(&input_path, &semantic_path, input.screen_origin_us)?;
     let zoom_segs = build_zoom_segments(&clicks, &window_times, duration_us);
     let step_segs = build_step_segments(&clicks, duration_us);
 
@@ -307,6 +311,21 @@ pub fn recover_recording(
         "media/system.wav",
         meta.system_origin_us.unwrap_or(0),
     );
+    let camera = {
+        let cam_path = project_root.join("media/camera.mp4");
+        cam_path.is_file().then_some(cam_path).and_then(|p| {
+            let dec = open_decoder(&p).ok()?;
+            let info = dec.info();
+            (info.duration_us > 0).then(|| RecordedCameraTrack {
+                rel_path: "media/camera.mp4".into(),
+                width: info.width,
+                height: info.height,
+                fps: 30,
+                duration_us: info.duration_us,
+                origin_us: 0,
+            })
+        })
+    };
     finalize_recording(
         &FinalizeInput {
             project_root: project_root.to_path_buf(),
@@ -317,7 +336,7 @@ pub fn recover_recording(
             screen_origin_us: meta.screen_origin_us,
             encoder_backend: meta.encoder_backend,
             segments: readable,
-            camera: None,
+            camera,
             mic,
             system_audio,
         },
