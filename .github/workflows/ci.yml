@@ -43,7 +43,7 @@ jobs:
       - name: Clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Repository guardrails (AGENTS.md size, 400-line hint, LGPL FFmpeg)
+      - name: Repository guardrails (AGENTS.md size, 400-line hint, LGPL FFmpeg, CI lockfile, bundle paths, IR purity, i18n parity)
         run: cargo run -p xtask -- check-guardrails
 
       - name: License & advisory gate

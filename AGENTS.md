@@ -9,16 +9,15 @@
 - 决策：`docs/designs/2026-12-21-decision-alignment-final.md`（P/L/T/I 四表）
 - 架构：`docs/designs/2026-12-21-architecture-design-final.md`（§3 七条接缝 · §5 IR v2 · §6 渲染 · §7 语义/字幕/CLI）
 - 计划：`docs/plans/2026-12-21-implementation-plan-final.md`（L3 切片 DAG；每片全新上下文按 `tdd`）
-- 术语：`GLOSSARY.md` · 决策记录：`docs/adr/0001–0008`
+- 规范与守卫对照表：`docs/CODING_STANDARDS.md`（`Rule -> Enforcer` 表 + 轴 B 高危清单）
+- 术语：`GLOSSARY.md` · 决策记录：`docs/adr/0001–0009`
 
-## 硬约束
-- **许可**：产品 `AGPL-3.0-only` + CLA/DCO；第三方依赖仅限 MIT/Apache/BSD/Zlib/ISC/OFL 白名单 + MPL-2.0 定向例外（仅 tauri 硬依赖 5 crate，ADR-0009）（`cargo deny check` 门禁）；FFmpeg 仅限严格 LGPL 动态库（`xtask` 校验零 `--enable-gpl|--enable-nonfree|libx264|libx265`）。
+## 硬约束（机械项见 `docs/CODING_STANDARDS.md`）
+- **许可与依赖**：产品 `AGPL-3.0-only` + CLA/DCO；许可白名单与 LGPL FFmpeg 由 `cargo deny check` + `xtask check-guardrails` 强守。
 - **洁净室**：不抄 OBS / Recordly / Cap / 闭源产品的源码、着色器与资源。
-- **时间铁律**：全链路时间字段一律 `i64` 微秒；衍生轨（zoom/subtitle/step/annotation/markers）持久化 `SourceAnchor`，绝不存成片 `target` 坐标。
-- **依赖方向**：一切依赖只指向 `lumen-ir`；`lumen-ir` 零 OS/GPU/异步运行时依赖。
+- **领域铁律**：全链路 `TimeUs(i64)` 微秒；衍生轨持久化 `SourceAnchor`（禁存成片 `target` 坐标）；`lumen-ir` 纯度由 `xtask` 强守。
 - **零 LLM BYOK**：应用内不设 LLM API Key；深度校对/翻译经 `lumen` CLI + `SKILL.md` 走外部 Agent。
-- **i18n**：UI 文案首日走 `zh-CN`/`en`，不硬编码。
-- 实验原型只进 `experiments/` 或 `.scratch/worktrees/`（独立 target，不进产品构建）。
+- **i18n 与实验隔离**：UI 文案走 `src/i18n.ts`（`zh-CN`/`en` 对称由 `xtask` 强守）；原型只进 `experiments/` 或 `.scratch/worktrees/`。
 
 ## 命令
 - 快测：`cargo test --workspace`

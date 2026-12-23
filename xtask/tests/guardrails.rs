@@ -96,3 +96,167 @@ fn ffmpeg_build_config_that_disables_gpl_components_is_clean() {
     write_ffmpeg_config(&root, "--disable-gpl\n--disable-libx264\n--enable-shared\n");
     assert!(rule(check_guardrails(root.path()), "ffmpeg-lgpl-only").is_empty());
 }
+
+fn write_file(root: &TempDir, rel: &str, body: &str) {
+    let path = root.path().join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+}
+
+#[test]
+fn ci_npm_lockfile_missing_is_rejected() {
+    let root = fixture("ci-npm-missing");
+    write_file(
+        &root,
+        ".github/workflows/ci.yml",
+        "steps:\n  - uses: actions/setup-node@v4\n    with:\n      cache: npm\n  - run: npm ci\n",
+    );
+    let hits = rule(check_guardrails(root.path()), "ci-npm-lockfile");
+    assert_eq!(
+        hits.len(),
+        1,
+        "expected one ci-npm-lockfile error: {hits:?}"
+    );
+    assert_eq!(hits[0].severity, Severity::Error);
+    assert_eq!(hits[0].path, PathBuf::from(".github/workflows/ci.yml"));
+}
+
+#[test]
+fn ci_npm_lockfile_present_passes() {
+    let root = fixture("ci-npm-ok");
+    write_file(
+        &root,
+        ".github/workflows/ci.yml",
+        "steps:\n  - uses: actions/setup-node@v4\n    with:\n      cache: npm\n  - run: npm ci\n",
+    );
+    write_file(&root, "package-lock.json", "{}\n");
+    assert!(rule(check_guardrails(root.path()), "ci-npm-lockfile").is_empty());
+}
+
+#[test]
+fn tauri_bundle_missing_paths_are_rejected() {
+    let root = fixture("tauri-bundle-missing");
+    write_file(
+        &root,
+        "src-tauri/tauri.conf.json",
+        r#"{
+  "bundle": {
+    "active": true,
+    "licenseFile": "../LICENSE",
+    "icon": ["icons/icon.ico"],
+    "resources": {
+      "../THIRD_PARTY_NOTICES": "notices/THIRD_PARTY_NOTICES"
+    }
+  }
+}"#,
+    );
+    let hits = rule(check_guardrails(root.path()), "tauri-bundle-paths");
+    assert_eq!(hits.len(), 3, "expected 3 missing path errors: {hits:?}");
+    assert!(hits.iter().all(|f| f.severity == Severity::Error));
+}
+
+#[test]
+fn tauri_bundle_existing_paths_pass() {
+    let root = fixture("tauri-bundle-ok");
+    write_file(
+        &root,
+        "src-tauri/tauri.conf.json",
+        r#"{
+  "bundle": {
+    "active": true,
+    "licenseFile": "../LICENSE",
+    "icon": ["icons/icon.ico"],
+    "resources": {
+      "../THIRD_PARTY_NOTICES": "notices/THIRD_PARTY_NOTICES"
+    }
+  }
+}"#,
+    );
+    write_file(&root, "LICENSE", "AGPL\n");
+    write_file(&root, "THIRD_PARTY_NOTICES", "notices\n");
+    write_file(&root, "src-tauri/icons/icon.ico", "ico");
+    assert!(rule(check_guardrails(root.path()), "tauri-bundle-paths").is_empty());
+}
+
+#[test]
+fn lumen_ir_forbidden_runtime_dep_is_rejected() {
+    let forbidden = [
+        "wgpu",
+        "tokio",
+        "windows",
+        "objc2-foundation",
+        "lumen-media",
+    ];
+    for dep in forbidden {
+        let root = fixture("ir-dep-bad");
+        write_file(
+            &root,
+            "crates/lumen-ir/Cargo.toml",
+            &format!("[package]\nname = \"lumen-ir\"\n\n[dependencies]\n{dep} = \"1\"\n"),
+        );
+        let hits = rule(check_guardrails(root.path()), "lumen-ir-pure-deps");
+        assert_eq!(hits.len(), 1, "dep `{dep}` must be rejected: {hits:?}");
+        assert_eq!(hits[0].severity, Severity::Error);
+    }
+}
+
+#[test]
+fn lumen_ir_pure_deps_and_dev_deps_pass() {
+    let root = fixture("ir-dep-ok");
+    write_file(
+        &root,
+        "crates/lumen-ir/Cargo.toml",
+        "[package]\nname = \"lumen-ir\"\n\n[dependencies]\nserde = \"1\"\npinyin = \"0.10\"\nsha2 = \"0.10\"\nthiserror = \"2\"\n\n[dev-dependencies]\ntempfile = \"3\"\nproptest = \"1\"\n",
+    );
+    assert!(rule(check_guardrails(root.path()), "lumen-ir-pure-deps").is_empty());
+}
+
+#[test]
+fn i18n_asymmetric_keys_and_empty_values_are_rejected() {
+    let root = fixture("i18n-bad");
+    write_file(
+        &root,
+        "src/i18n.ts",
+        r#"const STRINGS = {
+  "zh-CN": {
+    onlyZh: "仅中文",
+    emptyKey: "",
+    shared: "共享",
+  },
+  en: {
+    onlyEn: "Only EN",
+    emptyKey: "ok",
+    shared: "Shared",
+  },
+} as const;
+"#,
+    );
+    let hits = rule(check_guardrails(root.path()), "i18n-key-parity");
+    assert_eq!(
+        hits.len(),
+        3,
+        "expected 3 i18n parity/empty errors: {hits:?}"
+    );
+    assert!(hits.iter().all(|f| f.severity == Severity::Error));
+}
+
+#[test]
+fn i18n_matching_zh_and_en_keys_pass() {
+    let root = fixture("i18n-ok");
+    write_file(
+        &root,
+        "src/i18n.ts",
+        r#"const STRINGS = {
+  "zh-CN": {
+    playBtn: "播放",
+    pauseBtn: "暂停",
+  },
+  en: {
+    playBtn: "Play",
+    pauseBtn: "Pause",
+  },
+} as const;
+"#,
+    );
+    assert!(rule(check_guardrails(root.path()), "i18n-key-parity").is_empty());
+}

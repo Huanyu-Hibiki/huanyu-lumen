@@ -24,7 +24,7 @@ pub enum TimelineSessionError {
 }
 
 pub struct TimelineSession {
-    pub(crate) session: EditorSession,
+    session: EditorSession,
     /// The `.lumenproj` root this session was opened from; proposal staging and
     /// persistence round-trip through it.
     pub(crate) root: PathBuf,
@@ -114,6 +114,51 @@ impl TimelineSession {
             .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
         self.persist_if_enabled()?;
         Ok(())
+    }
+
+    pub(crate) fn commit_immediate(
+        &mut self,
+        command: Command,
+    ) -> Result<(), TimelineSessionError> {
+        self.session
+            .commit(Transaction {
+                policy: ApplyPolicy::Immediate,
+                expected_project: None,
+                expected_context: None,
+                summary: command.name().into(),
+                commands: vec![command],
+            })
+            .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
+        self.persist_if_enabled()?;
+        Ok(())
+    }
+
+    pub(crate) fn has_pending_proposal(&self) -> bool {
+        self.session.pending_proposal().is_some()
+    }
+
+    pub(crate) fn stage_proposal_transaction(
+        &mut self,
+        tx: Transaction,
+    ) -> Result<(), TimelineSessionError> {
+        self.session
+            .commit(tx)
+            .map(|_| ())
+            .map_err(|e| TimelineSessionError::Rejected(e.to_string()))
+    }
+
+    pub(crate) fn accept_staged_proposal(
+        &mut self,
+    ) -> Result<lumen_ir::CommitReceipt, TimelineSessionError> {
+        self.session
+            .accept_proposal()
+            .map_err(|e| TimelineSessionError::Rejected(e.to_string()))
+    }
+
+    pub(crate) fn reject_staged_proposal(&mut self) -> Result<(), TimelineSessionError> {
+        self.session
+            .reject_proposal()
+            .map_err(|e| TimelineSessionError::Rejected(e.to_string()))
     }
 
     pub fn split(&mut self, t_us: i64) -> Result<TimelineState, TimelineSessionError> {

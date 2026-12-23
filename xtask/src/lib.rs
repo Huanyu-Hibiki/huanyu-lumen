@@ -3,6 +3,7 @@
 //! Single deep entry point: [`check_guardrails`] walks a repository root and
 //! returns every violation. The `xtask` binary is a thin exit-code wrapper.
 
+mod repo_checks;
 pub mod sample;
 
 use std::path::PathBuf;
@@ -43,6 +44,10 @@ pub fn check_guardrails(root: &std::path::Path) -> Vec<Finding> {
     check_agents_md_size(root, &mut findings);
     check_source_file_length(root, &mut findings);
     check_ffmpeg_lgpl_only(root, &mut findings);
+    repo_checks::check_ci_npm_lockfile(root, &mut findings);
+    repo_checks::check_tauri_bundle_paths(root, &mut findings);
+    repo_checks::check_lumen_ir_pure_deps(root, &mut findings);
+    repo_checks::check_i18n_key_parity(root, &mut findings);
     findings
 }
 
@@ -83,7 +88,7 @@ fn strip_disable_flags(line: &str) -> String {
     kept
 }
 
-fn rel(root: &std::path::Path, path: &std::path::Path) -> PathBuf {
+pub(crate) fn rel(root: &std::path::Path, path: &std::path::Path) -> PathBuf {
     let rel = path.strip_prefix(root).unwrap_or(path);
     PathBuf::from(rel.to_string_lossy().replace('\\', "/"))
 }

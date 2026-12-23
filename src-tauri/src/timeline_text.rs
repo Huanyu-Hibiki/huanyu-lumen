@@ -2,8 +2,7 @@
 //! split from [`crate::timeline_session`] to keep every source file under 400 lines.
 
 use lumen_ir::{
-    AnchorKind, ApplyPolicy, Command, MaterialKind, Payload, Segment, SegmentAnchor, SourceAnchor,
-    TimeUs, Transaction,
+    AnchorKind, Command, MaterialKind, Payload, Segment, SegmentAnchor, SourceAnchor, TimeUs,
 };
 
 use crate::timeline_session::{TimelineSession, TimelineSessionError, TimelineState};
@@ -66,20 +65,11 @@ impl TimelineSession {
         word_index: usize,
         accept: bool,
     ) -> Result<TimelineState, TimelineSessionError> {
-        self.session
-            .commit(Transaction {
-                policy: ApplyPolicy::Immediate,
-                expected_project: None,
-                expected_context: None,
-                summary: "resolve_subtitle_correction".into(),
-                commands: vec![Command::ResolveSubtitleCorrection {
-                    cue_id: cue_id.into(),
-                    word_index,
-                    accept,
-                }],
-            })
-            .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
-        self.persist_if_enabled()?;
+        self.commit_immediate(Command::ResolveSubtitleCorrection {
+            cue_id: cue_id.into(),
+            word_index,
+            accept,
+        })?;
         Ok(self.state())
     }
 
@@ -88,7 +78,7 @@ impl TimelineSession {
         &mut self,
         semantic_jsonl: &[u8],
     ) -> Result<(Vec<lumen_ir::CalibrationChange>, TimelineState), TimelineSessionError> {
-        let ir = self.session.ir();
+        let ir = self.session_ir();
         let current = ir
             .track(lumen_ir::TrackKind::Subtitle)
             .map(|t| t.segments.clone())
@@ -112,19 +102,10 @@ impl TimelineSession {
         step_id: &str,
         new_title: &str,
     ) -> Result<TimelineState, TimelineSessionError> {
-        self.session
-            .commit(Transaction {
-                policy: ApplyPolicy::Immediate,
-                expected_project: None,
-                expected_context: None,
-                summary: "set_step_title".into(),
-                commands: vec![Command::SetStepTitle {
-                    step_id: step_id.into(),
-                    new_title: new_title.into(),
-                }],
-            })
-            .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
-        self.persist_if_enabled()?;
+        self.commit_immediate(Command::SetStepTitle {
+            step_id: step_id.into(),
+            new_title: new_title.into(),
+        })?;
         Ok(self.state())
     }
 
@@ -134,7 +115,7 @@ impl TimelineSession {
         source_end_us: i64,
         title: &str,
     ) -> Result<TimelineState, TimelineSessionError> {
-        let ir = self.session.ir();
+        let ir = self.session_ir();
         let mat_id = ir
             .materials
             .iter()

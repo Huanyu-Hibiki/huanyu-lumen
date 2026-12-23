@@ -27,15 +27,13 @@ impl TimelineSession {
             .map_err(|e| TimelineSessionError::Package(e.to_string()))?;
         match stored {
             None => {
-                if self.session.pending_proposal().is_some() {
-                    self.session
-                        .reject_proposal()
-                        .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
+                if self.has_pending_proposal() {
+                    self.reject_staged_proposal()?;
                 }
                 Ok(false)
             }
             Some(proposal) => {
-                if self.session.pending_proposal().is_some() {
+                if self.has_pending_proposal() {
                     return Ok(false);
                 }
                 if proposal.transaction.policy != ApplyPolicy::Proposal {
@@ -44,9 +42,7 @@ impl TimelineSession {
                         proposal.proposal_id
                     )));
                 }
-                self.session
-                    .commit(proposal.transaction)
-                    .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
+                self.stage_proposal_transaction(proposal.transaction)?;
                 Ok(true)
             }
         }
@@ -72,11 +68,8 @@ impl TimelineSession {
         &mut self,
     ) -> Result<(CommitReceipt, TimelineState), TimelineSessionError> {
         self.stage_pending_from_store()?;
-        let receipt = self
-            .session
-            .accept_proposal()
-            .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
-        let ir = self.session.ir().clone();
+        let receipt = self.accept_staged_proposal()?;
+        let ir = self.session_ir().clone();
         let mut store = DirProjectStore::open(&self.root);
         store
             .save(&ir)
@@ -96,16 +89,12 @@ impl TimelineSession {
             .map_err(|e| TimelineSessionError::Package(e.to_string()))?;
         if file_pending.is_some() {
             self.stage_pending_from_store()?;
-            self.session
-                .reject_proposal()
-                .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
+            self.reject_staged_proposal()?;
             store
                 .delete_pending_proposal()
                 .map_err(|e| TimelineSessionError::Package(e.to_string()))?;
-        } else if self.session.pending_proposal().is_some() {
-            self.session
-                .reject_proposal()
-                .map_err(|e| TimelineSessionError::Rejected(e.to_string()))?;
+        } else if self.has_pending_proposal() {
+            self.reject_staged_proposal()?;
         }
         Ok(self.state())
     }
