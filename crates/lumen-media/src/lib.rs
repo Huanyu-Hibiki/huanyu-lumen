@@ -15,9 +15,12 @@ pub mod decoder;
 pub mod encoder;
 pub mod engine;
 pub mod engine_worker;
+pub mod gif_export;
 pub mod matting;
 #[cfg(windows)]
 pub mod mf;
+#[cfg(windows)]
+pub mod mf_audio;
 pub mod remux;
 pub mod ssim;
 pub mod wav;
@@ -37,6 +40,9 @@ pub use encoder::{EncoderConfig, EncoderError, NullEncoder, VideoEncoder};
 pub use engine::{
     CACHE_FRAMES, EngineError, EngineStats, FrameHandle, PlaybackEngine, SeekOutcome,
 };
+pub use gif_export::{
+    GifExportConfig, LgplFfmpegGifExporter, build_palette_gif_args, resolve_lgpl_ffmpeg_binary,
+};
 #[cfg(windows)]
 pub use matting::WinMlDirectMlMatting;
 pub use matting::{
@@ -45,6 +51,8 @@ pub use matting::{
 };
 #[cfg(windows)]
 pub use mf::{WinMfEncoder, mp4_duration_seconds, mp4_top_level_boxes};
+#[cfg(windows)]
+pub use mf_audio::{AudioEncoderConfig, mp4_has_audio_track};
 #[cfg(windows)]
 pub use remux::MfStreamCopyRemuxer;
 pub use remux::{LgplFfmpegRemuxer, Mp4Remuxer, RemuxError, RemuxReport, verify_lgpl_buildconf};

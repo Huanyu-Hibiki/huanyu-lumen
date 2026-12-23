@@ -58,7 +58,10 @@ pub use model::{
 };
 pub use package::{Generator, Manifest, PackageError, ProjectPackage};
 pub use payload::{AnnotationKind, Payload, WordSpan, ZoomOrigin};
-pub use projection::{project_source_to_timeline, project_timeline_to_source, timeline_duration};
+pub use projection::{
+    project_source_to_timeline, project_timeline_to_source, segment_timeline_length,
+    timeline_duration,
+};
 pub use proposal::{PENDING_PROPOSAL_PATH, PENDING_PROPOSAL_SCHEMA_VERSION, PendingProposal};
 pub use session::{CommitReceipt, CommitStatus, EditorSession, ValidationReport};
 pub use srt::export_srt;

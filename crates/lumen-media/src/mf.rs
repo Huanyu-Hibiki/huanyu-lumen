@@ -14,6 +14,8 @@ use windows::Win32::System::Variant::{VARIANT, VARIANT_0_0, VT_UI4};
 use windows::core::{GUID, Interface, PCWSTR};
 
 use crate::encoder::{EncoderConfig, EncoderError, VideoEncoder, check_frame};
+use crate::mf_audio::{AudioEncoderConfig, configure_mf_aac_stream, write_mf_pcm_sample};
+pub use crate::mf_audio::{mp4_duration_seconds, mp4_has_audio_track, mp4_top_level_boxes};
 
 pub(crate) fn decoder_err(
     context: &'static str,
@@ -68,10 +70,12 @@ impl Drop for MfSession {
     }
 }
 
-/// H.264 encoder writing an MP4 file through Media Foundation.
+/// H.264 (+ optional AAC-LC) encoder writing an MP4 file through Media Foundation.
 pub struct WinMfEncoder {
     writer: Option<IMFSinkWriter>,
     stream: u32,
+    audio_stream: Option<u32>,
+    audio_config: Option<AudioEncoderConfig>,
     config: EncoderConfig,
     frames: u64,
     last_pts_us: Option<i64>,
@@ -85,6 +89,16 @@ impl WinMfEncoder {
     /// Creates the container at `path` and configures the H.264 stream,
     /// preferring hardware MFTs and falling back to the software MFT on error.
     pub fn create(path: &Path, config: EncoderConfig) -> Result<Self, EncoderError> {
+        Self::create_with_audio(path, config, None)
+    }
+
+    /// Creates the container at `path` with an H.264 video stream and an
+    /// optional native AAC-LC audio stream fed via [`Self::write_audio_pcm_s16`].
+    pub fn create_with_audio(
+        path: &Path,
+        config: EncoderConfig,
+        audio: Option<AudioEncoderConfig>,
+    ) -> Result<Self, EncoderError> {
         if config.fps == 0
             || config.width == 0
             || config.height == 0
@@ -96,15 +110,36 @@ impl WinMfEncoder {
                 config.width, config.height, config.fps
             )));
         }
-        match Self::create_inner(path, config, true) {
+        if let Some(ac) = audio {
+            ac.validate()?;
+        }
+        match Self::create_inner(path, config, audio, true) {
             Ok(enc) => Ok(enc),
             Err(hw_err) => {
                 eprintln!(
                     "[lumen-media] MF hardware encoder failed ({hw_err}), falling back to software MFT"
                 );
-                Self::create_inner(path, config, false)
+                Self::create_inner(path, config, audio, false)
             }
         }
+    }
+
+    /// Writes interleaved 16-bit signed PCM samples into the optional AAC stream.
+    pub fn write_audio_pcm_s16(
+        &mut self,
+        pts_us: i64,
+        pcm_s16: &[i16],
+    ) -> Result<(), EncoderError> {
+        let (Some(stream), Some(cfg)) = (self.audio_stream, self.audio_config) else {
+            return Err(EncoderError::MediaFoundation(
+                "encoder was created without an audio stream".into(),
+            ));
+        };
+        let writer = self
+            .writer
+            .as_ref()
+            .ok_or_else(|| EncoderError::MediaFoundation("encoder already finalized".into()))?;
+        write_mf_pcm_sample(writer, stream, pts_us, cfg, pcm_s16)
     }
 
     pub fn is_hardware(&self) -> bool {
@@ -118,6 +153,7 @@ impl WinMfEncoder {
     fn create_inner(
         path: &Path,
         config: EncoderConfig,
+        audio: Option<AudioEncoderConfig>,
         enable_hardware: bool,
     ) -> Result<Self, EncoderError> {
         ensure_com().map_err(EncoderError::MediaFoundation)?;
@@ -197,12 +233,18 @@ impl WinMfEncoder {
                 .map_err(mf_err("SetInputMediaType"))?;
 
             set_gop(&writer, stream, config.gop_frames())?;
+            let audio_stream = match audio {
+                Some(ac) => Some(configure_mf_aac_stream(&writer, ac)?),
+                None => None,
+            };
             writer.BeginWriting().map_err(mf_err("BeginWriting"))?;
             let (is_hardware, backend_label) =
                 probe_encoder_backend(&writer, stream, enable_hardware);
             Ok(WinMfEncoder {
                 writer: Some(writer),
                 stream,
+                audio_stream,
+                audio_config: audio,
                 config,
                 frames: 0,
                 last_pts_us: None,
@@ -333,62 +375,4 @@ impl VideoEncoder for WinMfEncoder {
         drop(writer);
         res
     }
-}
-
-fn parse_boxes(bytes: &[u8], start: usize, end: usize) -> Vec<([u8; 4], usize, u32)> {
-    let mut out = Vec::new();
-    let mut offset = start;
-    while offset + 8 <= end {
-        let raw = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap_or([0; 4]));
-        let kind: [u8; 4] = bytes[offset + 4..offset + 8].try_into().unwrap_or([0; 4]);
-        let size = match raw {
-            0 => end - offset,
-            1 if offset + 16 <= end => {
-                let ext =
-                    u64::from_be_bytes(bytes[offset + 8..offset + 16].try_into().unwrap_or([0; 8]));
-                match usize::try_from(ext) {
-                    Ok(n) if n >= 16 => n,
-                    _ => break,
-                }
-            }
-            s if s >= 8 => s as usize,
-            _ => break,
-        };
-        if offset.saturating_add(size) > end {
-            break;
-        }
-        out.push((kind, offset, u32::try_from(size).unwrap_or(u32::MAX)));
-        offset += size;
-    }
-    out
-}
-
-/// Parses the top-level ISO BMFF boxes of an MP4 file: `(type, offset, size)` in order.
-pub fn mp4_top_level_boxes(bytes: &[u8]) -> Vec<([u8; 4], usize, u32)> {
-    parse_boxes(bytes, 0, bytes.len())
-}
-
-/// Presentation duration declared by the `mvhd` box, in seconds (v0 and v1 boxes).
-pub fn mp4_duration_seconds(bytes: &[u8]) -> Option<f64> {
-    let (_, moov, size) = mp4_top_level_boxes(bytes)
-        .into_iter()
-        .find(|(k, _, _)| k == b"moov")?;
-    let (_, mvhd, _) = parse_boxes(bytes, moov + 8, moov + size as usize)
-        .into_iter()
-        .find(|(k, _, _)| k == b"mvhd")?;
-    let be = |range: std::ops::Range<usize>| -> Option<u64> {
-        let v = bytes.get(range)?;
-        match v.len() {
-            4 => Some(u64::from(u32::from_be_bytes(v.try_into().ok()?))),
-            8 => Some(u64::from_be_bytes(v.try_into().ok()?)),
-            _ => None,
-        }
-    };
-    let version = *bytes.get(mvhd + 8)?;
-    let (timescale, duration) = if version == 1 {
-        (be(mvhd + 28..mvhd + 32)?, be(mvhd + 32..mvhd + 40)?)
-    } else {
-        (be(mvhd + 20..mvhd + 24)?, be(mvhd + 24..mvhd + 28)?)
-    };
-    (timescale > 0).then(|| duration as f64 / timescale as f64)
 }

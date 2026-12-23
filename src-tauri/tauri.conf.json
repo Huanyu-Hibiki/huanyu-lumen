@@ -28,6 +28,29 @@
     }
   },
   "bundle": {
-    "active": false
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
+    "publisher": "Huanyu",
+    "copyright": "Copyright (c) 2026 Huanyu",
+    "category": "Video",
+    "license": "AGPL-3.0-only",
+    "licenseFile": "../LICENSE",
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "resources": {
+      "../THIRD_PARTY_NOTICES": "notices/THIRD_PARTY_NOTICES",
+      "../third_party/ffmpeg/LGPL_NOTICE.md": "notices/FFMPEG_LGPL_NOTICE.md"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": true,
+        "compression": "lzma"
+      }
+    }
   }
 }

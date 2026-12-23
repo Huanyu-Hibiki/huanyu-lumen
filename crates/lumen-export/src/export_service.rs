@@ -8,49 +8,18 @@ use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
 
 use lumen_ir::Canvas;
-use lumen_media::{DecodedFrame, EncoderConfig, VideoEncoder, WinMfEncoder};
+use lumen_media::{AudioEncoderConfig, DecodedFrame, EncoderConfig, VideoEncoder, WinMfEncoder};
 use lumen_render::{
     FrameComposer, FrameInput, Nv12Frame, OffscreenNv12Pipeline, WebcamOverlay, ZoomState,
 };
-use serde::Serialize;
-use thiserror::Error;
+
+use crate::export_audio::AudioMuxCursor;
+pub use crate::export_audio::{
+    ExportConfig, ExportError, ExportResult, ExportStageTimings, MixedAudioTrack,
+};
 
 const PIPELINE_DEPTH: usize = 4;
 const STALL_TIMEOUT_SECS: u64 = 120;
-
-#[derive(Debug, Error)]
-pub enum ExportError {
-    #[error("export failed: {0}")]
-    Failed(String),
-}
-
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct ExportStageTimings {
-    pub setup_secs: f64,
-    pub decode_active_secs: f64,
-    pub gpu_active_secs: f64,
-    pub encode_active_secs: f64,
-    pub finalize_secs: f64,
-    pub ssim_secs: f64,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExportResult {
-    pub path: PathBuf,
-    pub frames: usize,
-    pub duration_us: i64,
-    pub ssim_frame0: f64,
-    pub encoder_backend: String,
-    pub timings: ExportStageTimings,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExportConfig {
-    pub seconds: i64,
-    pub width: u32,
-    pub height: u32,
-    pub bitrate_bps: u32,
-}
 
 /// One scheduled output frame fed through the 3-thread GPU NV12 export pipeline.
 pub(crate) struct ExportFrameSpec {
@@ -123,6 +92,7 @@ pub fn export_segment(
         config.bitrate_bps,
         crate::export_camera::default_export_canvas(config.width, config.height),
         schedule,
+        None,
     )
 }
 
@@ -137,6 +107,7 @@ pub(crate) fn run_export_pipeline(
     bitrate_bps: u32,
     canvas: Canvas,
     schedule: Vec<ExportFrameSpec>,
+    mixed_audio: Option<MixedAudioTrack>,
 ) -> Result<ExportResult, ExportError> {
     if schedule.is_empty() {
         return Err(ExportError::Failed("no frames to export".into()));
@@ -292,10 +263,17 @@ pub(crate) fn run_export_pipeline(
         fps,
         bitrate_bps,
     };
+    let has_audio = mixed_audio.is_some();
     let encode_thread = std::thread::spawn(move || -> Result<EncodeOutcome, String> {
         let t_setup = Instant::now();
-        let mut encoder = WinMfEncoder::create(&out_buf, encoder_config)
+        let audio_cfg = mixed_audio.as_ref().map(|a| AudioEncoderConfig {
+            sample_rate: a.sample_rate,
+            channels: a.channels,
+            bitrate_bps: 192_000,
+        });
+        let mut encoder = WinMfEncoder::create_with_audio(&out_buf, encoder_config, audio_cfg)
             .map_err(|e| format!("MF encoder: {e}"))?;
+        let mut audio_cursor = mixed_audio.map(AudioMuxCursor::new);
         let encoder_backend = encoder.backend_label().to_string();
         let setup_secs = t_setup.elapsed().as_secs_f64();
 
@@ -322,6 +300,13 @@ pub(crate) fn run_export_pipeline(
                 let _ = std::fs::remove_file(&out_buf);
                 return Err(format!("encode frame {}: {e}", item.index));
             }
+            if let Some(cursor) = audio_cursor.as_mut()
+                && let Err(e) = cursor.flush_up_to(&mut encoder, item.pts_us)
+            {
+                drop(encoder);
+                let _ = std::fs::remove_file(&out_buf);
+                return Err(e);
+            }
             active += t0.elapsed().as_secs_f64();
             written += 1;
             let _ = recycle_tx.try_send(item.nv12);
@@ -332,6 +317,16 @@ pub(crate) fn run_export_pipeline(
             drop(encoder);
             let _ = std::fs::remove_file(&out_buf);
             return Err("export aborted before finalize".into());
+        }
+
+        if let Some(cursor) = audio_cursor.as_mut() {
+            let t0 = Instant::now();
+            if let Err(e) = cursor.flush_remaining(&mut encoder) {
+                drop(encoder);
+                let _ = std::fs::remove_file(&out_buf);
+                return Err(e);
+            }
+            active += t0.elapsed().as_secs_f64();
         }
 
         let t_fin = Instant::now();
@@ -388,6 +383,7 @@ pub(crate) fn run_export_pipeline(
         duration_us: (enc.written as i64 * 1_000_000) / i64::from(fps.max(1)),
         ssim_frame0: enc.ssim_frame0,
         encoder_backend: enc.encoder_backend,
+        has_audio,
         timings: ExportStageTimings {
             setup_secs: enc.setup_secs,
             decode_active_secs: dec_res.unwrap_or(0.0),

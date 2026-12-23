@@ -134,13 +134,28 @@ pub(crate) fn cmd_export(rest: &[String]) -> CliResult {
     };
 
     let (root, ir) = open_package(proj)?;
-    let result =
-        lumen_export::export_project::export_project(&root, &ir, Path::new(out), bitrate_bps)
-            .map_err(|e| err("EXPORT_FAILED", e.to_string()))?;
+    let out_path = Path::new(out);
+    let is_gif = out_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+    let result = if is_gif {
+        lumen_export::export_project::export_project_gif(
+            &root,
+            &ir,
+            out_path,
+            lumen_export::GifExportConfig::default(),
+        )
+        .map_err(|e| err("EXPORT_FAILED", e.to_string()))?
+    } else {
+        lumen_export::export_project::export_project(&root, &ir, out_path, bitrate_bps)
+            .map_err(|e| err("EXPORT_FAILED", e.to_string()))?
+    };
     Ok(json!({
         "out": result.path.to_string_lossy(),
         "frames": result.frames,
         "duration_us": result.duration_us,
+        "has_audio": result.has_audio,
         "ssim_frame0": result.ssim_frame0,
         "encoder_backend": result.encoder_backend,
         "timings": serde_json::to_value(&result.timings)

@@ -237,6 +237,9 @@ pub fn export_project(
         });
     }
     let camera_path = crate::export_camera::camera_material_path(project_root, ir);
+    let exported_duration_us = (schedule.len() as i64 * 1_000_000) / i64::from(fps);
+    let mixed_audio =
+        crate::export_audio::mix_project_audio(project_root, ir, exported_duration_us);
     run_export_pipeline(
         screen_path,
         camera_path,
@@ -247,5 +250,36 @@ pub fn export_project(
         bitrate_bps,
         ir.canvas.clone(),
         schedule,
+        mixed_audio,
     )
+}
+
+/// Exports `ir` to a palette-optimized animated GIF using a strict-LGPL
+/// dynamic FFmpeg binary (`LUMEN_FFMPEG_BIN` / `third_party/ffmpeg/bin` / `PATH`).
+pub fn export_project_gif(
+    project_root: &Path,
+    ir: &ProjectIr,
+    out_gif: &Path,
+    cfg: lumen_media::GifExportConfig,
+) -> Result<ExportResult, ExportError> {
+    let ffmpeg = lumen_media::resolve_lgpl_ffmpeg_binary().ok_or_else(|| {
+        ExportError::Failed(
+            "GIF export requires a strict-LGPL FFmpeg binary (set LUMEN_FFMPEG_BIN or place it in third_party/ffmpeg/bin)".into(),
+        )
+    })?;
+    if let Some(parent) = out_gif.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| ExportError::Failed(format!("create GIF output dir: {e}")))?;
+    }
+    let tmp_mp4 = out_gif.with_file_name(format!(".lumen-gif-src-{}.mp4", std::process::id()));
+    let mut mp4_res = export_project(project_root, ir, &tmp_mp4, 24_000_000)?;
+    let exporter = lumen_media::LgplFfmpegGifExporter::new(ffmpeg);
+    let gif_res = exporter.export_gif(&tmp_mp4, out_gif, cfg);
+    let _ = std::fs::remove_file(&tmp_mp4);
+    gif_res.map_err(|e| ExportError::Failed(format!("GIF encode: {e}")))?;
+    mp4_res.path = out_gif.to_path_buf();
+    mp4_res.has_audio = false;
+    Ok(mp4_res)
 }

@@ -27,7 +27,7 @@ pub fn timeline_duration(ir: &ProjectIr) -> TimeUs {
 }
 
 /// Timeline length of a media range: `(end - start) / speed`, rounded to whole microseconds.
-pub(crate) fn segment_timeline_length(source: [TimeUs; 2], speed: f64) -> i64 {
+pub fn segment_timeline_length(source: [TimeUs; 2], speed: f64) -> i64 {
     if !speed.is_finite() || speed <= 0.0 {
         return 0;
     }

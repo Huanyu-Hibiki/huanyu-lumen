@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      build_nsis:
+        description: "Build Windows NSIS installer and updater artifacts"
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  windows-checks:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@cargo-deny
+
+      - name: Frontend build
+        run: |
+          npm ci
+          npm run build
+
+      - name: Rust formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Repository guardrails (AGENTS.md size, 400-line hint, LGPL FFmpeg)
+        run: cargo run -p xtask -- check-guardrails
+
+      - name: License & advisory gate
+        run: cargo deny check
+
+      - name: Workspace tests
+        run: cargo test --workspace --no-fail-fast
+
+  # macOS M3-2 job will be added alongside MacBook Air M5 bring-up.
+  windows-release:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_nsis }}
+    needs: windows-checks
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build NSIS installer (+ updater signatures if key configured)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri build --bundles nsis
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: huanyu-lumen-windows-nsis
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/nsis/*.nsis.zip
+            target/release/bundle/nsis/*.sig
