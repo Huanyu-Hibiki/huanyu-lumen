@@ -13,6 +13,10 @@ use windows::Win32::Foundation::POINT;
 
 #[test]
 fn records_two_seconds_of_decodable_screen_video() {
+    if std::env::var("CI").is_ok() {
+        eprintln!("[skip] WGC display capture unavailable on headless CI runner");
+        return;
+    }
     let mut cursor_pos = POINT::default();
     if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor_pos) }.is_err() {
         eprintln!("[skip] interactive desktop unavailable (GetCursorPos denied)");

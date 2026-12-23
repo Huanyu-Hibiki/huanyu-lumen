@@ -49,6 +49,9 @@ jobs:
       - name: License & advisory gate
         run: cargo deny check
 
+      - name: Generate 1080p60 sample fixture
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- sample gen
+
       - name: Workspace tests
         run: cargo test --workspace --no-fail-fast
 

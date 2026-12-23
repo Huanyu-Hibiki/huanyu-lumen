@@ -42,6 +42,10 @@ fn send_mouse(flags: MOUSE_EVENT_FLAGS, x_abs: i32, y_abs: i32) {
 
 #[test]
 fn hook_receives_a_synthetic_click_as_down_up_pair_and_uninstalls_cleanly() {
+    if std::env::var("CI").is_ok() {
+        eprintln!("[skip] interactive SendInput desktop unavailable on headless CI runner");
+        return;
+    }
     // Where the cursor is now, so we can put it back (the user's desktop is live).
     let mut origin = POINT::default();
     let cursor = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut origin) };

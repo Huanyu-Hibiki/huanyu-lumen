@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use thiserror::Error;
@@ -14,14 +16,36 @@ pub enum AudioError {
     Output(String),
 }
 
-/// Sample-accurate playback clock fed by an output-stream callback.
-/// Dropping the clock stops the stream.
+enum ClockDriver {
+    Cpal {
+        _stream: cpal::Stream,
+    },
+    SilentWall {
+        stop: Arc<AtomicBool>,
+        join: Option<JoinHandle<()>>,
+    },
+}
+
+impl Drop for ClockDriver {
+    fn drop(&mut self) {
+        if let Self::SilentWall { stop, join } = self {
+            stop.store(true, Ordering::Release);
+            if let Some(handle) = join.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+/// Sample-accurate playback clock fed by an output-stream callback (or a
+/// silent wall-clock fallback when `muted == true` and no output device exists).
+/// Dropping the clock stops the driver.
 pub struct AudioClock {
     position_us: Arc<AtomicI64>,
     paused: Arc<AtomicBool>,
     seek_req: Arc<AtomicI64>,
     duration_us: i64,
-    _stream: cpal::Stream,
+    _driver: ClockDriver,
 }
 
 impl AudioClock {
@@ -48,10 +72,56 @@ impl AudioClock {
     /// Starts playing immutable `samples` (mono f32, `sample_rate` Hz).
     /// Zero mutex locks are taken in the real-time audio callback.
     pub fn start(samples: Arc<[f32]>, sample_rate: u32, muted: bool) -> Result<Self, AudioError> {
+        let source_len = samples.len();
+        let duration_us = (source_len as i64 * 1_000_000) / i64::from(sample_rate.max(1));
+        let position_us = Arc::new(AtomicI64::new(0));
+        let paused = Arc::new(AtomicBool::new(false));
+        let seek_req = Arc::new(AtomicI64::new(-1));
+
         let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or_else(|| AudioError::Output("no default output device".into()))?;
+        let Some(device) = host.default_output_device() else {
+            if !muted {
+                return Err(AudioError::Output("no default output device".into()));
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_worker = Arc::clone(&stop);
+            let pos_writer = Arc::clone(&position_us);
+            let paused_reader = Arc::clone(&paused);
+            let seek_reader = Arc::clone(&seek_req);
+            let join = std::thread::Builder::new()
+                .name("lumen-silent-clock".into())
+                .spawn(move || {
+                    let mut cur_us = 0_i64;
+                    let mut last = Instant::now();
+                    while !stop_worker.load(Ordering::Acquire) {
+                        let req = seek_reader.swap(-1, Ordering::AcqRel);
+                        if req >= 0 {
+                            cur_us = req.clamp(0, duration_us);
+                            pos_writer.store(cur_us, Ordering::Release);
+                            last = Instant::now();
+                        }
+                        let now = Instant::now();
+                        let delta_us = now.saturating_duration_since(last).as_micros() as i64;
+                        last = now;
+                        if !paused_reader.load(Ordering::Acquire) {
+                            cur_us = cur_us.saturating_add(delta_us).min(duration_us);
+                            pos_writer.store(cur_us, Ordering::Release);
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                })
+                .map_err(|e| AudioError::Output(format!("silent clock thread: {e}")))?;
+            return Ok(AudioClock {
+                position_us,
+                paused,
+                seek_req,
+                duration_us,
+                _driver: ClockDriver::SilentWall {
+                    stop,
+                    join: Some(join),
+                },
+            });
+        };
 
         let config: cpal::StreamConfig = {
             let mut chosen = None;
@@ -81,12 +151,7 @@ impl AudioClock {
         };
         let out_rate = config.sample_rate;
         let channels = config.channels as usize;
-        let source_len = samples.len();
-        let duration_us = (source_len as i64 * 1_000_000) / i64::from(sample_rate.max(1));
 
-        let position_us = Arc::new(AtomicI64::new(0));
-        let paused = Arc::new(AtomicBool::new(false));
-        let seek_req = Arc::new(AtomicI64::new(-1));
         let position_writer = position_us.clone();
         let paused_reader = paused.clone();
         let seek_reader = seek_req.clone();
@@ -146,7 +211,7 @@ impl AudioClock {
             paused,
             seek_req,
             duration_us,
-            _stream: stream,
+            _driver: ClockDriver::Cpal { _stream: stream },
         })
     }
 

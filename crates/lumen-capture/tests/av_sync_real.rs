@@ -198,6 +198,10 @@ fn send_mouse(flags: MOUSE_EVENT_FLAGS, x_abs: i32, y_abs: i32) {
 
 #[test]
 fn multitrack_session_records_screen_camera_dual_audio_and_meets_16ms_sync_gate() {
+    if std::env::var("CI").is_ok() {
+        eprintln!("[skip] WGC/SendInput desktop session unavailable on headless CI runner");
+        return;
+    }
     let mut origin_pt = POINT::default();
     if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut origin_pt) }.is_err() {
         eprintln!("[skip] interactive desktop unavailable (GetCursorPos denied)");

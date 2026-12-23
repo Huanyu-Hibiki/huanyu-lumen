@@ -198,7 +198,17 @@ impl WinPreviewSurfaceHost {
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
             },
-        )) else {
+        ))
+        .or_else(|| {
+            pollster::block_on(wgpu::Instance::request_adapter(
+                &instance,
+                &wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::LowPower,
+                    compatible_surface: Some(&surface),
+                    force_fallback_adapter: true,
+                },
+            ))
+        }) else {
             cleanup_child(child);
             return Err(RenderError::NoGpuAdapter);
         };

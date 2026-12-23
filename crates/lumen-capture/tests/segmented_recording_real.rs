@@ -15,6 +15,9 @@ use lumen_media::{
 use windows::Win32::Foundation::POINT;
 
 fn desktop_interactive() -> bool {
+    if std::env::var("CI").is_ok() {
+        return false;
+    }
     let mut pt = POINT::default();
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) }.is_ok()
 }

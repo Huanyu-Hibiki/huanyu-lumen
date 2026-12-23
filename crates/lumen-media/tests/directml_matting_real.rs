@@ -122,7 +122,14 @@ fn directml_winml_evaluates_synthesized_onnx_model() {
     let model_path = dir.path().join("reduce_mean.onnx");
     std::fs::write(&model_path, build_reduce_mean_onnx()).unwrap();
 
-    let engine = WinMlDirectMlMatting::load(&model_path).expect("load WinML ONNX model");
+    let engine = match WinMlDirectMlMatting::load(&model_path) {
+        Ok(engine) => engine,
+        Err(err) if std::env::var("CI").is_ok() => {
+            eprintln!("[skip] WinML DirectML unavailable on CI runner: {err}");
+            return;
+        }
+        Err(err) => panic!("load WinML ONNX model: {err}"),
+    };
     assert!(
         engine.backend_id().starts_with("winml-"),
         "unexpected backend: {}",
