@@ -258,6 +258,9 @@ export function App() {
             />
             <span>{t(lang, "cameraCutoutToggle")}</span>
           </label>
+          <button onClick={() => void invoke("teleprompter_toggle").catch(() => {})}>
+            {t(lang, "teleprompterBtn")}
+          </button>
           <button disabled={exporting || recBusy} onClick={() => void onExportMp4()}>
             {t(lang, "exportMp4Btn")}
           </button>

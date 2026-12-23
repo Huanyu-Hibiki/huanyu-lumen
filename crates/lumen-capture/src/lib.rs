@@ -22,6 +22,7 @@ mod session_worker;
 pub mod sync;
 pub mod telemetry;
 pub mod wgc;
+mod wgc_readback;
 pub mod window_exclusion;
 
 pub use classify::{RectPx, control_type_english, is_named, sane_bounds};

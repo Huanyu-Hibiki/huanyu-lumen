@@ -16,6 +16,8 @@ pub mod playback;
 mod playback_camera;
 pub mod preview_layout;
 pub mod review_cmds;
+#[cfg(windows)]
+pub mod teleprompter_cmds;
 pub mod text_cmds;
 pub mod timeline;
 pub mod timeline_session;
@@ -139,7 +141,10 @@ pub fn run() {
                 review_cmds::timeline_reject_proposal,
                 capture_cmds::capture_status,
                 capture_cmds::capture_start,
-                capture_cmds::capture_stop
+                capture_cmds::capture_stop,
+                teleprompter_cmds::teleprompter_status,
+                teleprompter_cmds::teleprompter_toggle,
+                teleprompter_cmds::teleprompter_close
             ])
             .setup(move |app| {
                 use tauri::Manager;

@@ -9,6 +9,7 @@ mod annotation_pass;
 mod overlays;
 mod passes;
 mod subtitle_pass;
+mod video_planes;
 mod webcam_pass;
 
 use crate::RenderError;
@@ -16,8 +17,8 @@ use crate::uniforms::{
     ANNOTATION_STRIDE, BgUniforms, CardUniforms, MAX_ANNOTATIONS, OverlayUniforms,
     SubtitleUniforms, WebcamUniforms,
 };
-use passes::VideoPlanes;
 use std::collections::HashMap;
+use video_planes::VideoPlanes;
 
 pub struct FrameComposer {
     device: wgpu::Device,
@@ -53,7 +54,21 @@ pub(super) struct FormatResources {
 impl FrameComposer {
     /// Creates the compositor on the default hardware (or fallback) GPU.
     pub fn new_headless() -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::default();
+        Self::new_headless_with_backends(wgpu::Backends::all())
+    }
+
+    /// Creates the compositor explicitly on the DX12 backend (for zero-copy
+    /// D3D11/MF shared-handle interop on Windows).
+    #[cfg(windows)]
+    pub fn new_headless_dx12() -> Result<Self, RenderError> {
+        Self::new_headless_with_backends(wgpu::Backends::DX12)
+    }
+
+    fn new_headless_with_backends(backends: wgpu::Backends) -> Result<Self, RenderError> {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends,
+            ..Default::default()
+        });
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
@@ -349,6 +364,16 @@ impl FrameComposer {
 
     pub(crate) fn queue(&self) -> &wgpu::Queue {
         &self.queue
+    }
+
+    pub(crate) fn install_zero_copy_planes(&mut self, shared: Option<crate::SharedNv12Textures>) {
+        self.annotation_state.binds.clear();
+        self.video_planes =
+            shared.map(|s| VideoPlanes::from_zero_copy(s.width, s.height, s.y_tex, s.uv_tex));
+    }
+
+    pub(crate) fn has_zero_copy_planes(&self) -> bool {
+        self.video_planes.as_ref().is_some_and(|p| p.zero_copy)
     }
 }
 

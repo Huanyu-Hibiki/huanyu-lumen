@@ -7,7 +7,7 @@
 //! OS windowing stays in the host adapters, never in the composer.
 
 mod color;
-mod composer;
+pub(crate) mod composer;
 mod export_nv12;
 mod geometry;
 mod host_offscreen;
@@ -15,12 +15,14 @@ mod host_offscreen;
 mod host_windows;
 mod subtitle;
 mod uniforms;
+mod zero_copy_dx12;
 
 pub use composer::FrameComposer;
 pub use export_nv12::OffscreenNv12Pipeline;
 pub use host_offscreen::OffscreenHeadlessHost;
 #[cfg(windows)]
 pub use host_windows::{WinPreviewSurfaceHost, place_child_slot};
+pub use zero_copy_dx12::SharedNv12Textures;
 
 pub use lumen_ir::{
     AnnotationKind, Canvas, CursorStyle, EvaluatedSubtitle, PipCorner, PipLayout, TimeUs,

@@ -12,7 +12,7 @@ use lumen_ir::Canvas;
 #[derive(Default)]
 pub(super) struct AnnotationGpuState {
     video_dims: (u32, u32),
-    binds: HashMap<wgpu::TextureFormat, wgpu::BindGroup>,
+    pub(super) binds: HashMap<wgpu::TextureFormat, wgpu::BindGroup>,
 }
 
 pub(super) fn create_pipeline(

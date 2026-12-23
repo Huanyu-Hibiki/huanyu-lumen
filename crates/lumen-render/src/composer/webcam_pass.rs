@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use super::FrameComposer;
 use super::overlays::overlay_pass;
-use super::passes::validate_nv12;
+use super::video_planes::validate_nv12;
 use crate::color::srgb_to_linear;
 use crate::geometry::card_rect_uv;
 use crate::uniforms::{WEBCAM_PLACEHOLDER_SRGB, WebcamUniforms};
