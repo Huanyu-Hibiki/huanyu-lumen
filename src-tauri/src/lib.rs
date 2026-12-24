@@ -6,10 +6,12 @@ pub mod annotation_cmds;
 pub mod asr_cloud;
 pub mod asr_cmds;
 pub mod asr_service;
+mod asr_types;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod capture_cmds;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod capture_post;
+mod capture_state;
 pub mod commands;
 pub mod diag;
 pub mod export_diag;
@@ -17,12 +19,16 @@ pub mod export_project;
 pub mod export_service;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod hud_cmds;
+#[cfg(any(windows, target_os = "macos"))]
+mod main_thread;
 pub mod playback;
 #[cfg(any(windows, target_os = "macos"))]
 mod playback_camera;
 pub mod playback_cmds;
 pub mod preview_layout;
 pub mod projects_cmds;
+#[cfg(any(windows, target_os = "macos"))]
+mod projects_guards;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod region_cmds;
 pub mod review_cmds;
@@ -138,6 +144,7 @@ pub fn run() {
             .invoke_handler(tauri::generate_handler![
                 playback_cmds::sync_preview_slot,
                 playback_cmds::hide_preview_slot,
+                playback_cmds::show_preview_slot,
                 playback_cmds::preview_slot_size,
                 playback_cmds::report_ready,
                 commands::timeline_state,
@@ -245,11 +252,13 @@ pub fn run() {
                         .parent_window
                         .lock()
                         .expect("parent window lock") = ns_win as isize;
-                    let host = lumen_render::MacMetalSurfaceHost::new(ns_win)
+                    // Safety: `window` owns the live `NSWindow` and we call
+                    // `slot.invalidate()` on `WindowEvent::Destroyed` before teardown.
+                    let host = unsafe { lumen_render::MacMetalSurfaceHost::new(ns_win) }
                         .map_err(|e| e.to_string())?;
                     let slot = host.slot_handle();
                     if !diag_mode {
-                        let _ = lumen_render::set_mac_slot_hidden_on_main(&slot, true);
+                        let _ = unsafe { lumen_render::set_mac_slot_hidden_on_main(&slot, true) };
                     }
                     *app.state::<AppState>()
                         .mac_slot
@@ -273,17 +282,41 @@ pub fn run() {
                 Ok(())
             })
             .on_window_event(|window, event| {
-                if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-                    use tauri::Manager;
-                    let state = window.state::<AppState>();
-                    if let Ok(mut p) = state.parent_window.lock() {
-                        *p = 0;
+                use tauri::{Emitter as _, Manager as _};
+                let label = window.label();
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    if label == hud_cmds::WEBCAM_LABEL {
+                        let _ = window
+                            .app_handle()
+                            .emit("webcam_closed", serde_json::json!({}));
+                    } else if label == teleprompter_cmds::TELEPROMPTER_LABEL {
+                        let _ = window
+                            .app_handle()
+                            .emit("teleprompter_closed", serde_json::json!({}));
+                    } else if label == "main" {
+                        let state = window.state::<AppState>();
+                        if let Ok(mut p) = state.parent_window.lock() {
+                            *p = 0;
+                        }
+                        #[cfg(target_os = "macos")]
+                        if let Ok(mut slot) = state.mac_slot.lock()
+                            && let Some(h) = slot.take()
+                        {
+                            h.invalidate();
+                        }
                     }
-                    #[cfg(target_os = "macos")]
-                    if let Ok(mut slot) = state.mac_slot.lock()
-                        && let Some(h) = slot.take()
+                }
+                #[cfg(target_os = "macos")]
+                if label == "main" && matches!(event, tauri::WindowEvent::ScaleFactorChanged { .. })
+                {
+                    let state = window.state::<AppState>();
+                    if let Ok(slot_guard) = state.mac_slot.lock()
+                        && let Some(h) = slot_guard.clone()
                     {
-                        h.invalidate();
+                        let _ = window.app_handle().run_on_main_thread(move || {
+                            // Safety: `main` is still alive and `invalidate()` runs on destroy.
+                            let _ = unsafe { lumen_render::reapply_mac_slot_on_main(&h) };
+                        });
                     }
                 }
             })

@@ -9,12 +9,15 @@
 pub mod audio;
 pub mod cloud_aliyun;
 mod cloud_aliyun_parse;
+mod cloud_config;
 pub mod cloud_http;
+mod cloud_url;
 mod cloud_util;
 pub mod cloud_volc;
 pub mod engine;
 pub mod error;
 pub mod models;
+mod private_file;
 pub mod schema;
 pub mod whisper_cli;
 pub mod whisper_json;

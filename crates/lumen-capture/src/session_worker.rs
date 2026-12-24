@@ -239,7 +239,17 @@ pub(crate) fn run_recorder_loop(
                     )?;
                     writer = Some(w);
                 }
-                if frame.width == width && frame.height == height {
+                // The encoder is locked to the first frame's geometry. A later size
+                // change (window resize under a window capture, display mode switch)
+                // used to be dropped silently, freezing the picture while time went on.
+                if frame.width != width || frame.height != height {
+                    return Err(CaptureError::Os(format!(
+                        "frame size changed from {width}x{height} to {}x{} mid-recording; \
+                         stopping so the segments recorded so far are finalized",
+                        frame.width, frame.height
+                    )));
+                }
+                {
                     let now_t = frame.t_us.max(0);
                     let nv12 = frame.into_nv12();
                     let should_check = prev_luma_grid

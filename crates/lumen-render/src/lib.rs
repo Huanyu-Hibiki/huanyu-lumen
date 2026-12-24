@@ -13,7 +13,11 @@ mod geometry;
 #[cfg(target_os = "macos")]
 mod host_macos;
 #[cfg(target_os = "macos")]
+mod host_macos_observer;
+#[cfg(target_os = "macos")]
 mod host_macos_rect;
+#[cfg(target_os = "macos")]
+mod host_macos_slot;
 mod host_offscreen;
 #[cfg(windows)]
 mod host_windows;
@@ -26,7 +30,7 @@ pub use export_nv12::OffscreenNv12Pipeline;
 #[cfg(target_os = "macos")]
 pub use host_macos::{
     MacMetalSurfaceHost, MacPreviewSlotHandle, dom_slot_to_appkit_rect, place_mac_slot_on_main,
-    set_mac_slot_hidden_on_main,
+    reapply_mac_slot_on_main, set_mac_slot_hidden_on_main,
 };
 pub use host_offscreen::OffscreenHeadlessHost;
 #[cfg(windows)]

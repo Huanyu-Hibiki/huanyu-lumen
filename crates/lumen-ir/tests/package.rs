@@ -228,3 +228,124 @@ fn persist_semantic_updates_manifest_and_context_fingerprint() {
         sha256(enriched)
     );
 }
+
+// ---- concurrent manifest read-modify-write (2026-12-24 review Must Fix) ----------
+
+/// Writes a complete valid package to `root` on disk (real `DirProjectStore` path).
+fn seed_dir_package(root: &std::path::Path) {
+    let mut store = DirProjectStore::open(root);
+    let files: [(&str, &[u8]); 7] = [
+        ("project.json", &project_json()),
+        ("media/screen-000.mp4", SCREEN_MP4),
+        ("media/camera.mp4", CAMERA_MP4),
+        ("media/mic.wav", MIC_WAV),
+        ("telemetry/input.jsonl", INPUT),
+        ("telemetry/semantic.jsonl", SEMANTIC),
+        ("transcript/raw.json", TRANSCRIPT),
+    ];
+    for (path, bytes) in files {
+        store.write_atomic(path, bytes).unwrap();
+    }
+    let mut mem = MemProjectStore::new();
+    for path in READ_ONLY {
+        mem.insert(path, store.read(path).unwrap());
+    }
+    store
+        .write_atomic("manifest.json", &manifest_json(&mem))
+        .unwrap();
+}
+
+/// Idle OCR (`persist_semantic`) and ASR (`persist_transcript`) run on different
+/// threads after recording stops. Both rewrite `manifest.json`; an interleaved
+/// read-modify-write loses one file's SHA-256 entry and makes the package
+/// unopenable (`HashMismatch`). A concurrent `open_and_verify` must never observe
+/// the half-written state between the two atomic writes either.
+#[test]
+fn concurrent_persists_and_verifies_never_corrupt_the_manifest() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    seed_dir_package(dir.path());
+    let root = dir.path().to_path_buf();
+
+    let stop_reader = Arc::new(AtomicBool::new(false));
+    let reader_mismatches = Arc::new(AtomicUsize::new(0));
+    let reader = {
+        let root = root.clone();
+        let stop = stop_reader.clone();
+        let count = reader_mismatches.clone();
+        std::thread::spawn(move || {
+            let store = DirProjectStore::open(&root);
+            while !stop.load(Ordering::Acquire) {
+                if matches!(
+                    ProjectPackage::open_and_verify(&store),
+                    Err(PackageError::HashMismatch { .. })
+                ) {
+                    count.fetch_add(1, Ordering::AcqRel);
+                }
+                // Yield the integrity lock so the writers are not starved.
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        })
+    };
+
+    let mut writer_mismatches = 0usize;
+    for round in 0..200u32 {
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let semantic = {
+            let root = root.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let mut store = DirProjectStore::open(&root);
+                barrier.wait();
+                ProjectPackage::persist_semantic(
+                    &mut store,
+                    "telemetry/semantic.jsonl",
+                    format!("{{\"round\":{round},\"tier\":\"ocr\"}}\n").as_bytes(),
+                )
+            })
+        };
+        let transcript = {
+            let root = root.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let mut store = DirProjectStore::open(&root);
+                barrier.wait();
+                ProjectPackage::persist_transcript(
+                    &mut store,
+                    "transcript/raw.json",
+                    format!("{{\"round\":{round}}}").as_bytes(),
+                )
+            })
+        };
+        semantic.join().unwrap().unwrap();
+        transcript.join().unwrap().unwrap();
+        let store = DirProjectStore::open(&root);
+        match ProjectPackage::open_and_verify(&store) {
+            Ok(pkg) => {
+                assert_eq!(
+                    pkg.manifest.files.len(),
+                    READ_ONLY.len(),
+                    "round {round}: manifest entries lost"
+                );
+            }
+            Err(PackageError::HashMismatch { path, .. }) => {
+                eprintln!("[concurrent-persist] round {round}: HashMismatch on {path}");
+                writer_mismatches += 1;
+            }
+            Err(e) => panic!("round {round}: unexpected error {e:?}"),
+        }
+    }
+    stop_reader.store(true, Ordering::Release);
+    reader.join().unwrap();
+    assert_eq!(
+        writer_mismatches, 0,
+        "concurrent persists lost manifest entries"
+    );
+    assert_eq!(
+        reader_mismatches.load(Ordering::Acquire),
+        0,
+        "open_and_verify observed a half-written package"
+    );
+}

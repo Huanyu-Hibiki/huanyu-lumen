@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #import "mac_capture_common.h"
+#import "mac_display_bridge.h"
 
 int lumen_mac_primary_display_info(
     int32_t *out_x,
@@ -154,7 +155,10 @@ typedef void (*LumenMacMouseCb)(
     double _logicalH;
     double _scaleX;
     double _scaleY;
+    NSUInteger _ticks;
 }
+/// Display table; read on the main thread (NSEvent monitors), refreshed on the timer queue.
+@property (atomic, strong) NSArray<NSDictionary *> *displays;
 @property (nonatomic, strong) dispatch_queue_t queue;
 @property (nonatomic, strong) dispatch_source_t timer;
 @property (nonatomic, strong) id globalMonitorToken;
@@ -182,8 +186,9 @@ static void handle_mouse_button_event(LumenMacMouseObj *obj, NSEvent *ev) {
 
     uint64_t ticks = mach_continuous_time();
     NSPoint loc = [NSEvent mouseLocation];
-    int32_t px = (int32_t)(loc.x * obj->_scaleX);
-    int32_t py = (int32_t)((obj->_logicalH - loc.y) * obj->_scaleY);
+    CGPoint phys = lumen_global_physical(loc, obj.displays, obj->_logicalH, obj->_scaleX, obj->_scaleY);
+    int32_t px = (int32_t)phys.x;
+    int32_t py = (int32_t)phys.y;
     NSUInteger maskBit = ((NSUInteger)1) << btn;
 
     // Hold _lock across non-blocking _cb so stop() cannot free _ctx while main thread runs _cb.
@@ -256,8 +261,11 @@ static void handle_mouse_button_event(LumenMacMouseObj *obj, NSEvent *ev) {
     if (atomic_load_explicit(&_stopped, memory_order_acquire)) return;
     uint64_t ticks = mach_continuous_time();
     NSPoint pt = [NSEvent mouseLocation];
-    int32_t px = (int32_t)(pt.x * _scaleX);
-    int32_t py = (int32_t)((_logicalH - pt.y) * _scaleY);
+    // Display topology / scale can change (dock, sleep, external monitor): refresh at 1 Hz.
+    if (++_ticks % 60 == 0) self.displays = lumen_query_displays();
+    CGPoint phys = lumen_global_physical(pt, _displays, _logicalH, _scaleX, _scaleY);
+    int32_t px = (int32_t)phys.x;
+    int32_t py = (int32_t)phys.y;
     [self emitMove:px py:py ticks:ticks];
     // Only fall back to polled button edges when NSEvent monitors are not active,
     // eliminating TOCTOU phantom-Up / duplicate-Down races with main-thread monitors.
@@ -279,6 +287,7 @@ void *lumen_mac_mouse_start(LumenMacMouseCb cb, void *ctx) {
         obj->_logicalH = lh > 0 ? lh : 1.0;
         obj->_scaleX = sx > 0 ? sx : 1.0;
         obj->_scaleY = sy > 0 ? sy : 1.0;
+        obj.displays = lumen_query_displays();
         obj->_lastButtons = [NSEvent pressedMouseButtons];
 
         if (NSApp != nil && [NSApp isRunning]) {

@@ -10,63 +10,11 @@ use lumen_asr::{
     P2AsrWorker, SystemCurlDownloader,
 };
 use lumen_ir::{MaterialKind, ProjectIr};
-use serde::Serialize;
 
 use crate::asr_cloud;
+pub use crate::asr_types::{AsrOverview, AsrPollResult, DownloadSnapshot, DownloadState};
 use crate::settings::AppSettings;
-use crate::timeline_session::{TimelineSession, TimelineState};
-
-/// Model download state exposed to the UI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DownloadState {
-    Idle,
-    Downloading,
-    Failed,
-}
-
-/// Snapshot of the active or most recent model download.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct DownloadSnapshot {
-    pub state: DownloadState,
-    pub model_id: Option<String>,
-    pub downloaded_bytes: u64,
-    pub total_bytes: Option<u64>,
-    pub error: Option<String>,
-}
-
-impl Default for DownloadSnapshot {
-    fn default() -> Self {
-        Self {
-            state: DownloadState::Idle,
-            model_id: None,
-            downloaded_bytes: 0,
-            total_bytes: None,
-            error: None,
-        }
-    }
-}
-
-/// Combined status snapshot for ASR backend, cloud provider, models, job, and download.
-#[derive(Debug, Clone, Serialize)]
-pub struct AsrOverview {
-    pub provider: String,
-    pub cloud_configured: bool,
-    pub backend: String,
-    pub engine_available: bool,
-    pub models_dir: String,
-    pub models: Vec<ModelStatus>,
-    pub job: AsrJobStatus,
-    pub download: DownloadSnapshot,
-}
-
-/// Outcome of polling the background ASR job and applying completed results to the timeline.
-#[derive(Debug, Serialize)]
-pub struct AsrPollResult {
-    pub job: AsrJobStatus,
-    pub applied: bool,
-    pub timeline_state: Option<TimelineState>,
-}
+use crate::timeline_session::TimelineSession;
 
 /// Owns the local Whisper model store and preemptible P2 transcription worker.
 pub struct AsrService {
@@ -366,13 +314,16 @@ impl AsrService {
                 timeline_state: None,
             });
         }
-        let owner_matches = self
+        let owner = self
             .submitted_root
             .lock()
             .map_err(|e| e.to_string())?
-            .as_ref()
-            .is_some_and(|(id, root)| *id == job_id && root == project_root);
-        if !owner_matches {
+            .clone();
+        if let Some((id, orig_root)) = owner
+            && id == job_id
+            && orig_root != project_root
+        {
+            asr_cloud::persist_transcript_to_package(&orig_root, document)?;
             *applied = Some(job_id);
             return Ok(AsrPollResult {
                 job,

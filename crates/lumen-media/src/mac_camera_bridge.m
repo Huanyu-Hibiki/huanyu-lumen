@@ -86,12 +86,15 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
     size_t planeCount = CVPixelBufferGetPlaneCount(pb);
     uint32_t w = ((uint32_t)CVPixelBufferGetWidth(pb)) & ~1u;
     uint32_t h = ((uint32_t)CVPixelBufferGetHeight(pb)) & ~1u;
-    if (planeCount >= 2 && w > 0 && h > 0) {
+    if (planeCount >= 2 && w >= 2 && h >= 2) {
+        size_t p0W = CVPixelBufferGetWidthOfPlane(pb, 0);
+        size_t p0H = CVPixelBufferGetHeightOfPlane(pb, 0);
+        size_t p1H = CVPixelBufferGetHeightOfPlane(pb, 1);
         const uint8_t *ySrc = (const uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pb, 0);
         size_t yStride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0);
         const uint8_t *uvSrc = (const uint8_t *)CVPixelBufferGetBaseAddressOfPlane(pb, 1);
         size_t uvStride = CVPixelBufferGetBytesPerRowOfPlane(pb, 1);
-        if (ySrc && uvSrc && yStride >= w && uvStride >= w) {
+        if (ySrc && uvSrc && p0W >= w && p0H >= h && p1H >= (h / 2) && yStride >= w && uvStride >= w) {
             size_t yLen = (size_t)w * (size_t)h;
             size_t uvLen = (size_t)w * (size_t)(h / 2);
             size_t total = yLen + uvLen;

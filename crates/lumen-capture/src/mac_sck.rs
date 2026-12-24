@@ -14,6 +14,7 @@ use lumen_media::AudioCaptureReport;
 
 use crate::CaptureError;
 use crate::clock::{QpcClock, QpcOrigin};
+use crate::frame_guard;
 pub(crate) use crate::mac_sck_audio::SystemAudioConfig;
 use crate::mac_sck_audio::{SYSTEM_AUDIO_RATE, SystemAudioPacket, spawn_system_audio_writer};
 use crate::mac_sck_sources::pack_target_ffi;
@@ -91,7 +92,14 @@ extern "C" fn on_video_frame(
         return;
     }
     let shared = unsafe { &*(ctx as *const SckSharedCtx) };
-    let slice = unsafe { std::slice::from_raw_parts(data, len) };
+    // Validate at the FFI boundary: a length that does not match the announced
+    // geometry would otherwise hit `assert`s (abort in release) downstream.
+    let Some(expected) = frame_guard::accepted_bytes(len, width, height, is_nv12 != 0) else {
+        shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
+        frame_guard::report_rejection(&shared.last_error, len, width, height, is_nv12 != 0);
+        return;
+    };
+    let slice = unsafe { std::slice::from_raw_parts(data, expected) };
     let pixels = if is_nv12 != 0 {
         FramePixels::Nv12(slice.to_vec())
     } else {
@@ -136,7 +144,10 @@ extern "C" fn on_audio_packet(
         }
         return;
     }
-    let samples = unsafe { std::slice::from_raw_parts(pcm_stereo, frame_count * 2) };
+    let Some(sample_count) = frame_count.checked_mul(2) else {
+        return;
+    };
+    let samples = unsafe { std::slice::from_raw_parts(pcm_stereo, sample_count) };
     let t_us = shared.clock.ticks_since_us(&shared.origin, ticks).max(0);
     if let Err(TrySendError::Full(_)) = sink.try_send((t_us, samples.to_vec())) {
         let drops = shared.dropped_audio_packets.fetch_add(1, Ordering::Relaxed) + 1;
@@ -357,3 +368,7 @@ mod tests {
         assert!(ctx.last_error.lock().unwrap().is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "mac_sck_tests.rs"]
+mod frame_tests;

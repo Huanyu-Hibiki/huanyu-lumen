@@ -85,6 +85,7 @@ impl MacVtDecoder {
                 c_err_string(&err)
             )));
         }
+        validate_decoded_geometry(width, height)?;
         Ok(Self {
             handle,
             info: DecoderInfo {
@@ -108,6 +109,17 @@ impl MacVtDecoder {
             .ok_or_else(|| DecoderError::MediaFoundation("chroma size overflow".into()))?;
         Ok((vec![0_u8; y_len], vec![0_u8; uv_len]))
     }
+}
+
+/// NV12 planes need even, non-degenerate dimensions; a malformed file reporting
+/// odd or sub-2 sizes would otherwise truncate the chroma plane.
+pub(crate) fn validate_decoded_geometry(width: u32, height: u32) -> Result<(), DecoderError> {
+    if width < 2 || height < 2 || width % 2 != 0 || height % 2 != 0 {
+        return Err(DecoderError::MediaFoundation(format!(
+            "unsupported video geometry {width}x{height} (must be even and >= 2)"
+        )));
+    }
+    Ok(())
 }
 
 impl Drop for MacVtDecoder {
@@ -262,5 +274,18 @@ impl Mp4Remuxer for MacAvfRemuxer {
             duration_us,
             backend: self.backend_name(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn odd_or_degenerate_geometry_is_rejected() {
+        assert!(validate_decoded_geometry(320, 240).is_ok());
+        assert!(validate_decoded_geometry(321, 240).is_err());
+        assert!(validate_decoded_geometry(320, 0).is_err());
+        assert!(validate_decoded_geometry(1, 1).is_err());
     }
 }

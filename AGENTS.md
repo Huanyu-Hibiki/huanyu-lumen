@@ -33,4 +33,4 @@
 - `tauri-webview2-vs-electron-memory-benchmark`：WebView2 内存对比方法与参考数量级
 
 ## 阶段
-Windows M0–M4 交付完成（剪辑核 · 本地 ASR · 字幕校准 · `lumen` CLI · 语义采集 · 打码/抠图/零拷贝/提词器/AAC导出/NSIS配置）→ **下一步：macOS M3-2（M5）与双端同日发布门禁**。
+Windows M0–M4 交付完成 → **当前：macOS M3-2 核心门禁收敛**（M4 体验项 HUD/浮窗/项目库/设置/标注已先行落主路径，须与 M3-2 验收分开判断）；Windows 实机复测与双端同日发布门禁随后进行。

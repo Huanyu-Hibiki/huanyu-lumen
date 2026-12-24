@@ -180,3 +180,138 @@ fn recover_after_abort_and_truncated_jsonl_produces_verified_package() {
     let mut dec = open_decoder(&mp4_path).expect("decoder opens recovered mp4");
     assert!(dec.read_sequential().unwrap().is_some());
 }
+
+// ---- 2026-12-24 review: segment integrity + camera origin recovery ----------------
+
+fn three_committed_segments(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut writer = SegmentedScreenWriter::new(seg_cfg(root), native_encoder_factory()).unwrap();
+    for i in 0..75 {
+        writer
+            .write_frame(&solid_nv12(320, 240, if i < 30 { 200 } else { 90 }))
+            .unwrap();
+    }
+    writer.finish().unwrap().committed
+}
+
+fn corrupt(path: &std::path::Path) {
+    std::fs::write(path, b"not an mp4").unwrap();
+}
+
+fn write_session_meta(root: &std::path::Path) {
+    let mut store = DirProjectStore::open(root);
+    let meta = SessionMeta {
+        project_id: "integrity-test".into(),
+        fps: 30,
+        width: 320,
+        height: 240,
+        screen_origin_us: 0,
+        encoder_backend: "mf-test".into(),
+        mic_origin_us: None,
+        system_origin_us: None,
+    };
+    store
+        .write_atomic(SESSION_META_REL, &serde_json::to_vec(&meta).unwrap())
+        .unwrap();
+    std::fs::create_dir_all(root.join("telemetry")).unwrap();
+    std::fs::write(
+        root.join("telemetry/input.jsonl"),
+        "{\"kind\":\"move\",\"t_us\":10000,\"u\":0.2,\"v\":0.3}\n",
+    )
+    .unwrap();
+}
+
+/// Concatenating over an unreadable middle segment shifts every later frame
+/// under the click telemetry: the package must fail to finalize instead.
+#[test]
+fn finalize_rejects_an_unreadable_committed_segment_instead_of_shifting_the_timeline() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let committed = three_committed_segments(root);
+    write_session_meta(root);
+    corrupt(&committed[1]);
+    let err = finalize_recording(
+        &FinalizeInput {
+            project_root: root.to_path_buf(),
+            project_id: "integrity-test".into(),
+            width: 320,
+            height: 240,
+            fps: 30,
+            screen_origin_us: 0,
+            encoder_backend: "mf-test".into(),
+            segments: committed,
+            camera: None,
+            mic: None,
+            system_audio: None,
+        },
+        open_default_remuxer().unwrap().as_ref(),
+    )
+    .err()
+    .expect("a gap in the middle must not be concatenated over");
+    assert!(err.to_string().contains("screen-seg-000001"), "{err}");
+}
+
+/// After a crash only a damaged *tail* may be dropped; a gap in the middle is
+/// still an error because it would misalign telemetry.
+#[test]
+fn recover_tolerates_only_an_unreadable_tail() {
+    let remuxer = open_default_remuxer().unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let committed = three_committed_segments(root);
+    write_session_meta(root);
+    corrupt(committed.last().unwrap());
+    let recovered = recover_recording(root, remuxer.as_ref()).expect("tail damage is tolerated");
+    assert_eq!(recovered.remux.segments_merged, 2);
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let committed = three_committed_segments(root);
+    write_session_meta(root);
+    corrupt(&committed[1]);
+    assert!(
+        recover_recording(root, remuxer.as_ref()).err().is_some(),
+        "middle gap must fail"
+    );
+}
+
+/// The camera starts slightly after `t0`; its origin is only known inside the
+/// camera worker, so it is persisted next to the segments for crash recovery.
+#[test]
+fn recover_reads_camera_origin_from_the_camera_sidecar() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    three_committed_segments(root);
+    write_session_meta(root);
+    std::fs::create_dir_all(root.join("media")).unwrap();
+    let mut enc = lumen_media::open_video_encoder(
+        &root.join("media/camera.mp4"),
+        EncoderConfig {
+            width: 320,
+            height: 240,
+            fps: 25,
+            bitrate_bps: 500_000,
+        },
+        None,
+    )
+    .unwrap();
+    for i in 0..10 {
+        enc.write_frame(i * 40_000, &solid_nv12(320, 240, 10))
+            .unwrap();
+    }
+    enc.finalize().unwrap();
+    std::fs::write(
+        root.join(".recording/camera.json"),
+        br#"{"origin_us":123456,"fps":25}"#,
+    )
+    .unwrap();
+
+    let recovered = recover_recording(root, open_default_remuxer().unwrap().as_ref()).unwrap();
+    let camera = recovered
+        .ir
+        .materials
+        .values()
+        .find(|m| m.kind == lumen_ir::MaterialKind::CameraVideo)
+        .expect("camera material");
+    assert_eq!(camera.origin_us.0, 123_456);
+}

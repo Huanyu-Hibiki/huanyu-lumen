@@ -44,13 +44,14 @@ impl EncoderConfig {
         Ok(())
     }
 
-    /// The NV12 frame size this configuration expects (overflow-checked).
-    pub fn nv12_frame_bytes(&self) -> usize {
+    /// The NV12 frame size this configuration expects. Errors (never panics:
+    /// release builds abort on panic) when the geometry overflows `usize`.
+    pub fn nv12_frame_bytes(&self) -> Result<usize, EncoderError> {
         (self.width as usize)
             .checked_mul(self.height as usize)
             .and_then(|px| px.checked_mul(3))
             .map(|b| b / 2)
-            .expect("NV12 frame byte size overflow")
+            .ok_or_else(|| EncoderError::MediaFoundation("NV12 frame byte size overflow".into()))
     }
 }
 
@@ -142,14 +143,26 @@ pub fn open_video_encoder(
     video: EncoderConfig,
     audio: Option<AudioEncoderConfig>,
 ) -> Result<Box<dyn VideoEncoder>, EncoderError> {
+    open_video_encoder_for(path, video, audio, true)
+}
+
+/// `realtime = false` selects an encoder that never drops samples (offline export);
+/// live capture passes `true` so a slow encoder cannot stall the recorder.
+pub fn open_video_encoder_for(
+    path: &Path,
+    video: EncoderConfig,
+    audio: Option<AudioEncoderConfig>,
+    realtime: bool,
+) -> Result<Box<dyn VideoEncoder>, EncoderError> {
     #[cfg(windows)]
     {
+        let _ = realtime;
         let enc = crate::mf::WinMfEncoder::create_with_audio(path, video, audio)?;
         Ok(Box::new(enc))
     }
     #[cfg(target_os = "macos")]
     {
-        let enc = crate::mac_vt::MacVtEncoder::create_with_audio(path, video, audio)?;
+        let enc = crate::mac_vt::MacVtEncoder::create_with_usage(path, video, audio, realtime)?;
         Ok(Box::new(enc))
     }
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -214,7 +227,8 @@ pub(crate) fn check_frame(
     pts_us: i64,
     nv12: &[u8],
 ) -> Result<(), EncoderError> {
-    let expected = config.nv12_frame_bytes();
+    config.validate_video()?;
+    let expected = config.nv12_frame_bytes()?;
     if nv12.len() != expected {
         return Err(EncoderError::BadFrameSize {
             index,
@@ -232,4 +246,40 @@ pub(crate) fn check_frame(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `panic = "abort"` in release: an encoder fed absurd geometry must fail
+    /// with an error, never take the process down.
+    #[test]
+    fn null_encoder_rejects_overflowing_geometry_without_panicking() {
+        let mut enc = NullEncoder::new(EncoderConfig {
+            width: u32::MAX - 1,
+            height: u32::MAX - 1,
+            fps: 30,
+            bitrate_bps: 1_000_000,
+        });
+        assert!(enc.write_frame(0, &[]).is_err());
+        let mut odd = NullEncoder::new(EncoderConfig {
+            width: 321,
+            height: 240,
+            fps: 30,
+            bitrate_bps: 1_000_000,
+        });
+        assert!(odd.write_frame(0, &vec![0; 321 * 240 * 3 / 2]).is_err());
+        let mut zero_fps = NullEncoder::new(EncoderConfig {
+            width: 320,
+            height: 240,
+            fps: 0,
+            bitrate_bps: 1_000_000,
+        });
+        assert!(
+            zero_fps
+                .write_frame(0, &vec![0; 320 * 240 * 3 / 2])
+                .is_err()
+        );
+    }
 }

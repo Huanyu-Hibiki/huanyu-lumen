@@ -74,6 +74,10 @@ impl TimelineSession {
         })
     }
 
+    pub(crate) fn persists_on_commit(&self) -> bool {
+        self.persist_on_commit
+    }
+
     pub(crate) fn persist_if_enabled(&self) -> Result<(), TimelineSessionError> {
         if !self.persist_on_commit {
             return Ok(());

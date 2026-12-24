@@ -27,7 +27,7 @@
 @property (nonatomic, assign) BOOL hasAudioBasePts;
 @property (nonatomic, assign) int64_t audioBasePtsUs;
 @property (nonatomic, assign) BOOL sessionStarted;
-@property (nonatomic, assign) BOOL finalized;
+@property (nonatomic, assign) BOOL finalized, realtime;
 @end
 
 @implementation LumenVtEncoderObj
@@ -49,14 +49,13 @@ void *lumen_vt_encoder_create(
     uint32_t audio_sample_rate,
     uint16_t audio_channels,
     uint32_t audio_bitrate_bps,
+    int realtime,
     char *err_buf,
     size_t err_cap
 ) {
     @autoreleasepool {
-        if (!path_utf8 || width < 2 || height < 2 || (width & 1) != 0 || (height & 1) != 0 || fps == 0) {
-            lumen_media_write_err(err_buf, err_cap, @"invalid encoder parameters (even dimensions >= 2x2 and fps > 0 required)");
-            return NULL;
-        }
+        if (!path_utf8 || width < 2 || height < 2 || (width & 1) != 0 || (height & 1) != 0 || fps == 0)
+            return lumen_media_write_err(err_buf, err_cap, @"invalid encoder parameters (even dimensions >= 2x2 and fps > 0 required)"), NULL;
         NSString *path = [NSString stringWithUTF8String:path_utf8];
         if (!path) {
             lumen_media_write_err(err_buf, err_cap, @"invalid UTF-8 output path");
@@ -95,7 +94,7 @@ void *lumen_vt_encoder_create(
         AVAssetWriterInput *vInput = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo
                                                                         outputSettings:videoSettings];
         // Synchronous single-thread video+audio push: wait_ready honors hardware backpressure.
-        vInput.expectsMediaDataInRealTime = YES;
+        vInput.expectsMediaDataInRealTime = realtime ? YES : NO;
         if (![writer canAddInput:vInput]) {
             lumen_media_write_err(err_buf, err_cap, @"AVAssetWriter cannot add H.264 video input");
             return NULL;
@@ -123,7 +122,7 @@ void *lumen_vt_encoder_create(
             };
             aInput = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio
                                                         outputSettings:audioSettings];
-            aInput.expectsMediaDataInRealTime = YES;
+            aInput.expectsMediaDataInRealTime = realtime ? YES : NO;
             if (![writer canAddInput:aInput]) {
                 lumen_media_write_err(err_buf, err_cap, @"AVAssetWriter cannot add AAC audio input");
                 return NULL;
@@ -154,7 +153,7 @@ void *lumen_vt_encoder_create(
         }
         [writer startSessionAtSourceTime:kCMTimeZero];
 
-        LumenVtEncoderObj *obj = [[LumenVtEncoderObj alloc] init];
+        LumenVtEncoderObj *obj = [[LumenVtEncoderObj alloc] init]; obj.realtime = realtime ? YES : NO;
         obj.writer = writer;
         obj.videoInput = vInput;
         obj.adaptor = adaptor;
@@ -200,9 +199,8 @@ int lumen_vt_encoder_write_frame(
             lumen_media_write_err(err_buf, err_cap, @"unexpected NV12 frame byte length");
             return -1;
         }
-        if (!lumen_vt_wait_ready(obj.videoInput, obj.writer, obj.audioInput, "video", err_buf, err_cap)) {
-            return -1;
-        }
+        int vrc = lumen_vt_wait_ready(obj.videoInput, obj.writer, obj.audioInput, "video", obj.realtime, err_buf, err_cap);
+        if (vrc != 1) return vrc == 0 ? -1 : 2;   // 0 = writer failed, 2 = dropped (live capture, encoder behind)
 
         CVPixelBufferRef pb = NULL;
         CVPixelBufferPoolRef pool = obj.adaptor.pixelBufferPool;
@@ -301,9 +299,9 @@ int lumen_vt_encoder_write_audio(
             lumen_media_write_err(err_buf, err_cap, @"invalid PCM sample buffer or channel alignment");
             return -1;
         }
-        if (!lumen_vt_wait_ready(obj.audioInput, obj.writer, obj.videoInput, "audio", err_buf, err_cap)) {
-            return -1;
-        }
+        int arc = lumen_vt_wait_ready(obj.audioInput, obj.writer, obj.videoInput, "audio", obj.realtime, err_buf, err_cap);
+        if (arc == 2) return 2;   // dropped (live capture, encoder behind)
+        if (arc == 0) return -1;
 
         size_t byte_len = sample_count * sizeof(int16_t);
         CMItemCount num_frames = (CMItemCount)(sample_count / obj.audioChannels);
@@ -329,10 +327,11 @@ int lumen_vt_encoder_write_audio(
             obj.audioBasePtsUs = pts_us;
         }
         int64_t expected_us = obj.audioBasePtsUs
-            + (int64_t)(((double)obj.audioFramesWritten * 1000000.0) / (double)obj.audioSampleRate);
+            + (int64_t)(((__int128)obj.audioFramesWritten * 1000000 + obj.audioSampleRate / 2) / obj.audioSampleRate);
         CMTime pts;
         if (llabs(pts_us - expected_us) <= 2000) {
-            int64_t base_frames = (int64_t)llround(((double)obj.audioBasePtsUs * (double)obj.audioSampleRate) / 1000000.0);
+            __int128 num = (__int128)obj.audioBasePtsUs * (__int128)obj.audioSampleRate;
+            int64_t base_frames = (int64_t)((num >= 0 ? num + 500000 : num - 500000) / 1000000);
             pts = CMTimeMake(base_frames + obj.audioFramesWritten, (int32_t)obj.audioSampleRate);
         } else {
             // Re-anchor sample-rate timescale on explicit gap so subsequent chunks stay drift-free.

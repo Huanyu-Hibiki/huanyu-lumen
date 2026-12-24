@@ -41,39 +41,6 @@ function fmtDate(ms: number, lang: Lang): string {
   }
 }
 
-const PREVIEW_CARDS: ProjectCard[] = [
-  {
-    path: "/Users/demo/Movies/huanyu-lumen/rec-1798083982",
-    name: "rec-1798083982",
-    duration_us: 142_000_000,
-    modified_ms: Date.now() - 18 * 60 * 1000,
-    zoom_count: 6,
-    step_count: 4,
-    subtitle_count: 28,
-    has_camera: true,
-  },
-  {
-    path: "/Users/demo/Movies/huanyu-lumen/product-walkthrough",
-    name: "product-walkthrough",
-    duration_us: 268_000_000,
-    modified_ms: Date.now() - 26 * 3600 * 1000,
-    zoom_count: 9,
-    step_count: 7,
-    subtitle_count: 54,
-    has_camera: true,
-  },
-  {
-    path: "/Users/demo/Movies/huanyu-lumen/cli-bugfix-demo",
-    name: "cli-bugfix-demo",
-    duration_us: 64_000_000,
-    modified_ms: Date.now() - 3 * 24 * 3600 * 1000,
-    zoom_count: 3,
-    step_count: 2,
-    subtitle_count: 14,
-    has_camera: false,
-  },
-];
-
 export function HomeView({
   lang,
   themeMode,
@@ -91,17 +58,7 @@ export function HomeView({
   onNewRecording: () => void;
   onOpenSettings: () => void;
 }) {
-  const isPreviewCards =
-    new URLSearchParams(window.location.search).get("preview") === "cards";
-  const [overview, setOverview] = useState<ProjectsOverview | null>(
-    isPreviewCards
-      ? {
-          projects: PREVIEW_CARDS,
-          projects_dir: "~/Movies/huanyu-lumen",
-          sample_available: true,
-        }
-      : null,
-  );
+  const [overview, setOverview] = useState<ProjectsOverview | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "week">("all");
   const [showImport, setShowImport] = useState(false);
@@ -116,17 +73,9 @@ export function HomeView({
       const data = await invoke<ProjectsOverview>("projects_list");
       setOverview(data);
     } catch {
-      setOverview(
-        isPreviewCards
-          ? {
-              projects: PREVIEW_CARDS,
-              projects_dir: "~/Movies/huanyu-lumen",
-              sample_available: true,
-            }
-          : { projects: [], projects_dir: "", sample_available: false },
-      );
+      setOverview({ projects: [], projects_dir: "", sample_available: false });
     }
-  }, [isPreviewCards]);
+  }, []);
 
   useEffect(() => {
     void load();
@@ -252,7 +201,7 @@ export function HomeView({
               <circle cx="12" cy="12" r="3" />
               <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
             </svg>
-            <span>{t(lang, "homeSettings")}</span>
+            <span>{t(lang, "settingsBtn")}</span>
           </button>
         </div>
       </aside>
@@ -341,12 +290,11 @@ export function HomeView({
           </div>
         ) : (
           <div className="home-grid">
-            {filtered.map((card, idx) => (
+            {filtered.map((card) => (
               <article key={card.path} className="project-card">
                 <button
                   type="button"
                   className="project-thumb"
-                  data-preview-variant={isPreviewCards ? String(idx % 3) : undefined}
                   onClick={() => void onOpenProject(card.path)}
                 >
                   <div className="project-thumb-reticle" aria-hidden="true">

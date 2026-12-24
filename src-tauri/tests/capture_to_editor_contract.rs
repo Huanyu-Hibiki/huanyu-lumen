@@ -126,7 +126,9 @@ fn finalized_recording_opens_in_editor_with_smart_zoom_and_ocr_calibration() {
         "screen-only recording opens cleanly in PlaybackSession without mic.wav"
     );
 
-    let report = enrich_package_with_ocr(&pkg.root, &FakeOcrEngine, 4).expect("ocr enrich");
+    let report = enrich_package_with_ocr(&pkg.root, &FakeOcrEngine, 4, &|| true)
+        .expect("ocr enrich")
+        .expect("not superseded");
     assert!(report.terms_added >= 2);
     {
         let mut guard = timeline.lock().unwrap();

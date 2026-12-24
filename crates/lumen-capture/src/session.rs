@@ -5,19 +5,17 @@
 //! Parameters live in [`crate::session_config::SessionConfig`].
 
 use std::fs::File;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 use lumen_media::{
-    AudioCaptureError, AudioCaptureReport, AudioTrackKind, CameraSource, WasapiAudioCapture,
-    open_default_remuxer,
+    AudioCaptureReport, AudioTrackKind, CameraSource, WasapiAudioCapture, open_default_remuxer,
 };
 
 use crate::CaptureError;
+use crate::audio_optional::start_audio_optional;
 use crate::camera_worker::{CameraWorkerOutcome, run_camera_worker};
 use crate::clock::QpcClock;
 use crate::finalize::{
@@ -47,19 +45,6 @@ pub struct RecordingSession {
     recorder_join: Option<JoinHandle<Result<SessionOutcome, CaptureError>>>,
     camera_join: Option<JoinHandle<Result<CameraWorkerOutcome, CaptureError>>>,
     probe_join: Option<JoinHandle<()>>,
-}
-
-fn start_audio_optional(
-    kind: AudioTrackKind,
-    path: PathBuf,
-    now_us: Arc<dyn Fn() -> i64 + Send + Sync>,
-    flush_every: Duration,
-) -> Result<Option<WasapiAudioCapture>, CaptureError> {
-    match WasapiAudioCapture::start(kind, path, now_us, flush_every) {
-        Ok(cap) => Ok(Some(cap)),
-        Err(AudioCaptureError::NoDevice(_)) => Ok(None),
-        Err(e) => Err(CaptureError::Audio(e)),
-    }
 }
 
 fn audio_track_and_metric(
@@ -96,6 +81,7 @@ impl RecordingSession {
         config: SessionConfig,
         camera_override: Option<Box<dyn CameraSource>>,
     ) -> Result<Self, CaptureError> {
+        crate::segmented::ensure_no_unrecovered_segments(&config.project_dir)?;
         let segments_dir = config.project_dir.join(SEGMENTS_SUBDIR);
         let input_path = config.project_dir.join("telemetry/input.jsonl");
         let semantic_path = config.project_dir.join("telemetry/semantic.jsonl");

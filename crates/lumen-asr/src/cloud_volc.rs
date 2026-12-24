@@ -15,23 +15,8 @@ use crate::engine::{AsrEngine, AsrRequest, LanguageHint};
 use crate::error::AsrError;
 use crate::schema::{TranscriptDocument, TranscriptSegment, validate_transcript};
 
-pub const VOLC_DEFAULT_ENDPOINT: &str =
-    "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash";
-pub const VOLC_DEFAULT_RESOURCE_ID: &str = "volc.bigasr.auc_turbo";
-
-#[derive(Debug, Clone)]
-pub struct VolcengineConfig {
-    pub app_id: String,
-    pub access_token: String,
-    pub resource_id: String,
-    pub endpoint: String,
-}
-
-impl VolcengineConfig {
-    pub fn is_configured(&self) -> bool {
-        !self.app_id.trim().is_empty() && !self.access_token.trim().is_empty()
-    }
-}
+pub use crate::cloud_config::{VOLC_DEFAULT_ENDPOINT, VOLC_DEFAULT_RESOURCE_ID, VolcengineConfig};
+use crate::cloud_url::cloud_error;
 
 pub struct VolcengineAsrEngine {
     cfg: VolcengineConfig,
@@ -223,11 +208,12 @@ impl AsrEngine for VolcengineAsrEngine {
             .transport
             .post_json(endpoint, &headers, &body, &request.cancel)?;
         if !(200..300).contains(&resp.status) {
-            let text = String::from_utf8_lossy(&resp.body);
-            return Err(AsrError::Cloud {
-                provider: "volcengine",
-                detail: format!("HTTP {}: {}", resp.status, text.trim()),
-            });
+            return Err(cloud_error(
+                "volcengine",
+                resp.status,
+                &resp.body,
+                &[self.cfg.access_token.trim(), self.cfg.app_id.trim()],
+            ));
         }
         let lang = match &request.language {
             LanguageHint::Auto => "zh+en",

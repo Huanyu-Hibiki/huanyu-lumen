@@ -197,6 +197,33 @@ pub fn list_committed_segments(segments_dir: &Path) -> Result<Vec<PathBuf>, Capt
     Ok(out)
 }
 
+/// Refuses to start a new recording into a directory that still holds
+/// segments of an unrecovered earlier session: `next_index` restarts at 0 and
+/// would overwrite the crash scene (2026-12-24 review).
+pub fn ensure_no_unrecovered_segments(project_root: &Path) -> Result<(), CaptureError> {
+    let dir = project_root.join(crate::finalize::SEGMENTS_SUBDIR);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok(());
+    };
+    let stale: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("screen-seg-") && n.ends_with(".mp4"))
+        })
+        .collect();
+    if let Some(first) = stale.first() {
+        return Err(CaptureError::Os(format!(
+            "unrecovered recording segments present (e.g. {}); recover or remove them before \
+             recording into this directory again",
+            first.display()
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +247,27 @@ mod tests {
             },
             segment_duration_us: 1_000_000,
         }
+    }
+
+    #[test]
+    fn start_is_refused_while_unrecovered_segments_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(crate::finalize::SEGMENTS_SUBDIR)).unwrap();
+        std::fs::write(
+            root.join(crate::finalize::SEGMENTS_SUBDIR)
+                .join("screen-seg-000000.active.mp4"),
+            b"x",
+        )
+        .unwrap();
+        let err =
+            ensure_no_unrecovered_segments(root).expect_err("crash scene must not be overwritten");
+        assert!(
+            err.to_string().contains("screen-seg-000000.active.mp4"),
+            "{err}"
+        );
+        let fresh = tempfile::tempdir().unwrap();
+        assert!(ensure_no_unrecovered_segments(fresh.path()).is_ok());
     }
 
     #[test]

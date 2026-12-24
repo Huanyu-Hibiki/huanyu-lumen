@@ -67,6 +67,9 @@ pub fn resolve_cloud_engine(settings: &AppSettings) -> Option<Result<Arc<dyn Asr
                     "Aliyun Bailian ASR API Key missing: configure it in Settings".into(),
                 ));
             }
+            if let Err(e) = lumen_asr::cloud_http::validate_aliyun_base_url(&cfg.base_url) {
+                return Some(Err(e.to_string()));
+            }
             Some(Ok(Arc::new(AliyunAsrEngine::new(cfg))))
         }
         _ => None,
@@ -109,4 +112,20 @@ pub(crate) fn persist_and_apply_transcript(
             Some(new_ctx_fp),
         )
         .map_err(|e| e.to_string())
+}
+
+/// Persists a completed transcript to its original `.lumenproj` on disk when
+/// the user switched projects before polling the completed job (never drops
+/// already-paid cloud transcriptions).
+pub(crate) fn persist_transcript_to_package(
+    orig_root: &Path,
+    document: &TranscriptDocument,
+) -> Result<(), String> {
+    if !orig_root.join("project.json").is_file() {
+        return Ok(());
+    }
+    let mut session =
+        TimelineSession::open_package_persisting(orig_root).map_err(|e| e.to_string())?;
+    let _ = persist_and_apply_transcript(orig_root, &mut session, document)?;
+    Ok(())
 }

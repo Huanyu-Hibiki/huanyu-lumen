@@ -159,9 +159,7 @@ impl Mp4Remuxer for LgplFfmpegRemuxer {
             let _ = std::fs::remove_file(&tmp);
             return Err(RemuxError::Io(e));
         }
-        let duration_us = crate::mp4_inspect::mp4_duration_seconds_file(out)
-            .map(|s| (s * 1_000_000.0).round() as i64)
-            .unwrap_or(0);
+        let duration_us = crate::mp4_inspect::mp4_duration_us_file(out).unwrap_or(0);
         Ok(RemuxReport {
             out: out.to_path_buf(),
             segments_merged: segments.len(),

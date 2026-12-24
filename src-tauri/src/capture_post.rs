@@ -61,10 +61,19 @@ pub fn spawn_idle_ocr_enrichment(
         .name("lumen-ocr-idle".into())
         .spawn(move || {
             let outcome = open_native_ocr_engine().and_then(|engine| {
-                enrich_package_with_ocr(&project_root, engine.as_ref(), DEFAULT_OCR_MAX_SAMPLES)
+                // Never persist over a newer recording / OCR generation.
+                enrich_package_with_ocr(
+                    &project_root,
+                    engine.as_ref(),
+                    DEFAULT_OCR_MAX_SAMPLES,
+                    &|| gen_worker.load(Ordering::Acquire) == my_gen,
+                )
             });
             match outcome {
-                Ok(report) => {
+                Ok(None) => {
+                    eprintln!("[lumen-capture] idle OCR superseded; result discarded");
+                }
+                Ok(Some(report)) => {
                     if let Ok(mut guard) = timeline.lock()
                         && let Some(session) = guard.as_mut()
                         && session.root() == project_root

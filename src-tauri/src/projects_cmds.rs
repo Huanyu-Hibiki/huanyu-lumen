@@ -176,6 +176,7 @@ pub(crate) fn project_open(
     state: tauri::State<'_, AppState>,
     path: String,
 ) -> Result<OpenedProject, String> {
+    crate::projects_guards::ensure_not_capturing(&state.capture.snapshot(), "open project")?;
     let root = PathBuf::from(path.trim());
     if !root.join("project.json").is_file() {
         return Err("selected directory is not a valid .lumenproj".into());
@@ -197,6 +198,7 @@ pub(crate) fn project_open(
 pub(crate) fn project_open_sample(
     state: tauri::State<'_, AppState>,
 ) -> Result<OpenedProject, String> {
+    crate::projects_guards::ensure_not_capturing(&state.capture.snapshot(), "open sample")?;
     let root = PathBuf::from(SAMPLE_DIR);
     if !root.join("project.json").is_file() {
         return Err("sample project is not available".into());
@@ -231,6 +233,7 @@ pub(crate) fn project_close(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
+    crate::projects_guards::ensure_not_capturing(&state.capture.snapshot(), "close project")?;
     state.asr.cancel_transcription();
     if let Ok(mut pb) = state.playback.lock() {
         if let Some(s) = pb.as_ref() {
@@ -256,6 +259,17 @@ pub(crate) fn project_rename(
         .projects_dir
         .clone();
     let canon = validate_managed_project(Path::new(&path), &allowed_roots(&configured))?;
+    let open_root = state
+        .timeline
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .map(|s| s.root().to_path_buf());
+    crate::projects_guards::ensure_rename_allowed(
+        &canon,
+        open_root.as_deref(),
+        &state.capture.snapshot(),
+    )?;
     let file_name = validate_rename_target(&new_name)?;
     let dest = canon
         .parent()
@@ -284,6 +298,7 @@ pub(crate) fn project_delete(
         .projects_dir
         .clone();
     let canon = validate_managed_project(Path::new(&path), &allowed_roots(&configured))?;
+    crate::projects_guards::ensure_delete_allowed(&canon, &state.capture.snapshot())?;
     let is_open = state
         .timeline
         .lock()

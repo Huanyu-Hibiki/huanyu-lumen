@@ -56,7 +56,11 @@ fn start_or_skip_without_display<T>(
 
 #[test]
 fn mac_mouse_tracker_starts_samples_and_stops_cleanly() {
-    let map = primary_monitor_map().expect("primary display metrics");
+    // Environment-dependent (CODING_STANDARDS §2.5): skip, never fail, without a display.
+    let Ok(map) = primary_monitor_map() else {
+        eprintln!("[skip] mac_mouse_tracker: no display metrics available");
+        return;
+    };
     assert!(map.width > 0 && map.height > 0);
     assert_eq!(map.width % 2, 0);
     assert_eq!(map.height % 2, 0);

@@ -6,11 +6,17 @@
 //! raw `i64` microseconds everywhere (时间铁律).
 
 #[cfg(any(windows, target_os = "macos"))]
+mod audio_optional;
+#[cfg(any(windows, target_os = "macos"))]
 mod camera_worker;
 pub mod classify;
 pub mod clock;
 pub mod finalize;
 mod finalize_derive;
+mod finalize_hash;
+mod frame_guard;
+#[cfg(target_os = "macos")]
+pub mod mac_display_map;
 #[cfg(target_os = "macos")]
 pub mod mac_mouse;
 #[cfg(target_os = "macos")]
@@ -33,6 +39,7 @@ mod platform;
 pub mod probe;
 #[cfg(windows)]
 pub mod screen;
+pub mod segment_integrity;
 pub mod segmented;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod semantic;
@@ -55,13 +62,13 @@ pub use classify::{
 };
 pub use clock::{QpcClock, QpcOrigin};
 pub use finalize::{
-    FinalizeInput, FinalizedPackage, GENERATOR_NAME, RECORDING_DIR, RecordedAudioTrack,
-    RecordedCameraTrack, SEGMENTS_SUBDIR, SESSION_META_REL, SessionMeta, filter_readable_segments,
+    CAMERA_META_REL, CameraMeta, FinalizeInput, FinalizedPackage, GENERATOR_NAME, RECORDING_DIR,
+    RecordedAudioTrack, RecordedCameraTrack, SEGMENTS_SUBDIR, SESSION_META_REL, SessionMeta,
     finalize_recording, recover_recording, sanitize_jsonl_file,
 };
 #[cfg(target_os = "macos")]
 pub use mac_mouse::{
-    MouseTracker, MouseTrackerHandle, foreground_window_info, primary_monitor_map,
+    MouseTracker, MouseTrackerHandle, active_displays, foreground_window_info, primary_monitor_map,
 };
 #[cfg(target_os = "macos")]
 pub use mac_ocr::{MacVisionOcrEngine, render_text_gray8_macos};
@@ -70,7 +77,7 @@ pub use mac_probe::{AxProbe, ax_is_trusted, clip_rect_to_window};
 #[cfg(target_os = "macos")]
 pub use mac_sck::screen_capture_preflight;
 #[cfg(target_os = "macos")]
-pub use mac_sck_sources::list_capture_sources;
+pub use mac_sck_sources::{list_capture_sources, screen_map_for_target};
 #[cfg(windows)]
 pub use mouse::{MouseTracker, MouseTrackerHandle, primary_monitor_map};
 pub use ocr::{
@@ -81,6 +88,7 @@ pub use ocr::{
 pub use probe::UiaProbe;
 #[cfg(windows)]
 pub use screen::{RecorderConfig, RecorderStats, ensure_parent, record_screen};
+pub use segment_integrity::{SegmentTolerance, select_readable_segments};
 #[cfg(windows)]
 pub use segmented::mf_encoder_factory;
 pub use segmented::{

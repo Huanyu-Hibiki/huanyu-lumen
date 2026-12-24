@@ -93,6 +93,16 @@ impl AsrEngine for WhisperMetalEngine {
     }
 }
 
+/// Labels the backend by what `whisper-cli` actually reported, not by what we
+/// asked for: a CPU-only build silently ignores GPU requests.
+pub fn detect_whisper_backend(stderr: &str, requested_gpu: bool) -> &'static str {
+    if requested_gpu && stderr.to_ascii_lowercase().contains("using metal backend") {
+        "whisper-metal"
+    } else {
+        "whisper-cpu"
+    }
+}
+
 fn default_exe_name() -> &'static str {
     if cfg!(windows) {
         "whisper-cli.exe"
@@ -290,11 +300,15 @@ fn run_whisper_cli(
     }
 
     let json_bytes = fs::read(&out_json)?;
+    let observed = detect_whisper_backend(
+        &fs::read_to_string(&stderr_path).unwrap_or_default(),
+        config.use_gpu,
+    );
     let doc = parse_whisper_cli_json(
         &json_bytes,
         TimeUs(0),
         request.audio.duration_us(),
-        backend,
+        observed,
         &request.model_id,
     )?;
     validate_transcript(&doc, Some(request.audio.duration_us()))?;

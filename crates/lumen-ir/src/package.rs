@@ -139,6 +139,7 @@ impl ProjectPackage {
     /// 4. every read-only input the IR references is listed in the manifest;
     /// 5. every listed file exists and hashes to its recorded SHA-256.
     pub fn open_and_verify(store: &dyn ProjectStore) -> Result<Self, PackageError> {
+        let _integrity = crate::package_lock::lock_package_integrity();
         let manifest: Manifest =
             serde_json::from_slice(&store.read("manifest.json")?).map_err(|source| {
                 PackageError::Store(StoreError::Parse {
@@ -160,8 +161,7 @@ impl ProjectPackage {
         Ok(ProjectPackage { manifest, project })
     }
 
-    /// Atomically persists transcript bytes, updates `manifest.json` SHA-256,
-    /// and returns the refreshed `context_fingerprint`.
+    /// Atomically persists transcript bytes, updates the manifest SHA-256, returns the refreshed `context_fingerprint`.
     pub fn persist_transcript(
         store: &mut dyn ProjectStore,
         rel_path: &str,
@@ -170,8 +170,7 @@ impl ProjectPackage {
         persist_context_file(store, rel_path, transcript_bytes, true)
     }
 
-    /// Atomically persists semantic telemetry bytes, updates `manifest.json`
-    /// SHA-256, and returns the refreshed `context_fingerprint`.
+    /// Atomically persists semantic telemetry bytes, updates the manifest SHA-256, returns the refreshed `context_fingerprint`.
     pub fn persist_semantic(
         store: &mut dyn ProjectStore,
         rel_path: &str,
@@ -187,6 +186,7 @@ fn persist_context_file(
     bytes: &[u8],
     is_transcript: bool,
 ) -> Result<Fingerprint, PackageError> {
+    let _integrity = crate::package_lock::lock_package_integrity();
     check_path(rel_path)?;
     let parse = |path: &str, source| {
         PackageError::Store(StoreError::Parse {

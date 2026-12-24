@@ -24,14 +24,27 @@ static inline SCContentFilter *lumen_sck_build_filter_and_config(
 ) {
     CGDirectDisplayID mainID = CGMainDisplayID();
     SCDisplay *display = content.displays.firstObject;
+    BOOL wantsSpecificDisplay = (target_kind == 1 || target_kind == 3) && target_id != 0;
+    BOOL displayFound = NO;
     for (SCDisplay *d in content.displays) {
-        if ((target_kind == 1 || target_kind == 3) && target_id != 0 && (uint32_t)d.displayID == target_id) {
+        if (wantsSpecificDisplay && (uint32_t)d.displayID == target_id) {
             display = d;
+            displayFound = YES;
             break;
         }
         if (d.displayID == mainID) {
             display = d;
         }
+    }
+    // Never silently fall back to the main display: the user chose another one
+    // (it may have gone to sleep or been unplugged) and would record the wrong screen.
+    if (wantsSpecificDisplay && !displayFound) {
+        lumen_cap_copy_cstr(err_buf, err_cap, @"selected display is no longer available", "display unavailable");
+        return nil;
+    }
+    if (target_kind == 3 && (rw < 64 || rh < 64)) {
+        lumen_cap_copy_cstr(err_buf, err_cap, @"selected region is smaller than 64×64 points", "region too small");
+        return nil;
     }
 
     double logicalW = (double)display.width;
@@ -55,6 +68,15 @@ static inline SCContentFilter *lumen_sck_build_filter_and_config(
         if (!chosen) {
             lumen_cap_copy_cstr(err_buf, err_cap, @"selected window is no longer available", "window unavailable");
             return nil;
+        }
+        if (excluded_pids && excluded_pid_count > 0 && chosen.owningApplication) {
+            uint32_t ownerPid = (uint32_t)chosen.owningApplication.processID;
+            for (size_t i = 0; i < excluded_pid_count; i++) {
+                if (ownerPid == excluded_pids[i]) {
+                    lumen_cap_copy_cstr(err_buf, err_cap, @"cannot capture an excluded window belonging to this app", "window excluded");
+                    return nil;
+                }
+            }
         }
         double winScale = scale;
         CGPoint center = CGPointMake(CGRectGetMidX(chosen.frame), CGRectGetMidY(chosen.frame));
@@ -88,10 +110,31 @@ static inline SCContentFilter *lumen_sck_build_filter_and_config(
             }
         }
     }
+    // If the caller asked to hide itself (HUD / teleprompter) and it has shareable
+    // windows but was not matched in `excludedApps`, refuse to stream rather than
+    // risk recording our own overlays (CODING_STANDARDS §2.4). Headless CLI/test
+    // processes have no shareable windows at all and may proceed cleanly.
+    if (excluded_pid_count > 0 && excludedApps.count == 0) {
+        BOOL hasExcludedWindow = NO;
+        for (SCWindow *w in content.windows) {
+            uint32_t wPid = w.owningApplication ? (uint32_t)w.owningApplication.processID : 0;
+            for (size_t i = 0; i < excluded_pid_count; i++) {
+                if (wPid == excluded_pids[i]) {
+                    hasExcludedWindow = YES;
+                    break;
+                }
+            }
+            if (hasExcludedWindow) break;
+        }
+        if (hasExcludedWindow) {
+            lumen_cap_copy_cstr(err_buf, err_cap, @"capture exclusion requested but this app is not among shareable applications", "exclusion unavailable");
+            return nil;
+        }
+    }
     SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display
                                                  excludingApplications:excludedApps
                                                       exceptingWindows:@[]];
-    if (target_kind == 3 && rw >= 64 && rh >= 64) {
+    if (target_kind == 3) {
         double maxW = MAX(logicalW, 64.0);
         double maxH = MAX(logicalH, 64.0);
         double cx = MIN(MAX((double)rx, 0.0), maxW - 64.0);

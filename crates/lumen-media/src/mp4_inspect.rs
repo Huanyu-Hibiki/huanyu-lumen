@@ -62,7 +62,7 @@ pub fn mp4_top_level_boxes(bytes: &[u8]) -> Vec<([u8; 4], usize, u32)> {
     parse_boxes(bytes, 0, bytes.len())
 }
 
-fn parse_mvhd_duration(bytes: &[u8], mvhd: BoxSpan) -> Option<f64> {
+fn mvhd_timescale_and_duration(bytes: &[u8], mvhd: BoxSpan) -> Option<(u64, u64)> {
     let payload = mvhd.offset.checked_add(mvhd.header_size)?;
     let be = |rel: std::ops::Range<usize>| -> Option<u64> {
         let start = payload.checked_add(rel.start)?;
@@ -80,23 +80,41 @@ fn parse_mvhd_duration(bytes: &[u8], mvhd: BoxSpan) -> Option<f64> {
     } else {
         (be(12..16)?, be(16..20)?)
     };
-    (timescale > 0).then(|| duration as f64 / timescale as f64)
+    (timescale > 0).then_some((timescale, duration))
 }
 
-/// Presentation duration declared by the `mvhd` box, in seconds (v0 and v1 boxes,
-/// including 64-bit extended box headers).
-pub fn mp4_duration_seconds(bytes: &[u8]) -> Option<f64> {
+fn locate_mvhd(bytes: &[u8]) -> Option<BoxSpan> {
     let moov = parse_box_spans(bytes, 0, bytes.len())
         .into_iter()
         .find(|b| &b.kind == b"moov")?;
-    let mvhd = parse_box_spans(
+    parse_box_spans(
         bytes,
         moov.offset + moov.header_size,
         moov.offset + moov.size,
     )
     .into_iter()
-    .find(|b| &b.kind == b"mvhd")?;
-    parse_mvhd_duration(bytes, mvhd)
+    .find(|b| &b.kind == b"mvhd")
+}
+
+/// Presentation duration declared by the `mvhd` box, in whole microseconds
+/// derived with integer arithmetic (TimeUs 铁律: no f64 seconds on the path).
+pub fn mp4_duration_us(bytes: &[u8]) -> Option<i64> {
+    let (timescale, duration) = mvhd_timescale_and_duration(bytes, locate_mvhd(bytes)?)?;
+    let us = (duration as u128)
+        .checked_mul(1_000_000)?
+        .checked_div(timescale as u128)?;
+    i64::try_from(us).ok()
+}
+
+/// Streaming `mvhd` duration lookup from disk in microseconds.
+pub fn mp4_duration_us_file(path: &Path) -> Option<i64> {
+    mp4_duration_us(&read_moov_box(path)?)
+}
+
+/// Presentation duration declared by the `mvhd` box, in seconds (v0 and v1 boxes,
+/// including 64-bit extended box headers).
+pub fn mp4_duration_seconds(bytes: &[u8]) -> Option<f64> {
+    mvhd_timescale_and_duration(bytes, locate_mvhd(bytes)?).map(|(t, d)| d as f64 / t as f64)
 }
 
 /// Returns `true` if the MP4 container declares at least one `soun` track
@@ -220,5 +238,27 @@ mod tests {
         std::fs::write(tmp.path(), &file).unwrap();
         let file_dur = mp4_duration_seconds_file(tmp.path()).expect("streaming file duration");
         assert!((file_dur - 2.5).abs() < 1e-6, "got {file_dur}");
+        assert_eq!(mp4_duration_us(&file), Some(2_500_000));
+        assert_eq!(mp4_duration_us_file(tmp.path()), Some(2_500_000));
+    }
+
+    #[test]
+    fn duration_microseconds_stay_exact_for_audio_like_timescales() {
+        let mut mvhd = vec![0_u8; 32];
+        mvhd[0..4].copy_from_slice(&32_u32.to_be_bytes());
+        mvhd[4..8].copy_from_slice(b"mvhd");
+        mvhd[20..24].copy_from_slice(&44_100_u32.to_be_bytes());
+        // mvhd v0: 32-bit duration at 24..28.
+        let ticks: u32 = 44_100 * 3600 + 12_345;
+        mvhd[24..28].copy_from_slice(&ticks.to_be_bytes());
+        let mut file = Vec::new();
+        file.extend_from_slice(&1_u32.to_be_bytes());
+        file.extend_from_slice(b"moov");
+        file.extend_from_slice(&((16 + mvhd.len()) as u64).to_be_bytes());
+        file.extend_from_slice(&mvhd);
+        assert_eq!(
+            mp4_duration_us(&file),
+            Some((u64::from(ticks) * 1_000_000 / 44_100) as i64)
+        );
     }
 }

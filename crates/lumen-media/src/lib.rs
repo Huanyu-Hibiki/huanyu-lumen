@@ -45,6 +45,7 @@ pub use camera::{MfCameraSource, list_cameras};
 pub use decoder::{DecodedFrame, DecoderError, DecoderInfo, FrameDecoder, open_decoder};
 pub use encoder::{
     AudioEncoderConfig, EncoderConfig, EncoderError, NullEncoder, VideoEncoder, open_video_encoder,
+    open_video_encoder_for,
 };
 pub use engine::{
     CACHE_FRAMES, EngineError, EngineStats, FrameHandle, PlaybackEngine, SeekOutcome,
@@ -65,8 +66,8 @@ pub use matting::{
 #[cfg(windows)]
 pub use mf::WinMfEncoder;
 pub use mp4_inspect::{
-    mp4_duration_seconds, mp4_duration_seconds_file, mp4_has_audio_track, mp4_has_audio_track_file,
-    mp4_top_level_boxes,
+    mp4_duration_seconds, mp4_duration_seconds_file, mp4_duration_us, mp4_duration_us_file,
+    mp4_has_audio_track, mp4_has_audio_track_file, mp4_top_level_boxes,
 };
 #[cfg(windows)]
 pub use remux::MfStreamCopyRemuxer;

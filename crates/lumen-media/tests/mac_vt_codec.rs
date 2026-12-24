@@ -270,3 +270,38 @@ fn mac_vt_encoder_supports_interleaved_video_and_audio_writes() {
     let dur = lumen_media::mp4_duration_seconds_file(&mp4).expect("interleaved duration");
     assert!(dur >= 0.9, "expected >=0.9s duration, got {dur}");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn export_encoder_is_not_realtime_while_capture_encoder_is() {
+    use lumen_media::MacVtEncoder;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = EncoderConfig {
+        width: 320,
+        height: 240,
+        fps: 30,
+        bitrate_bps: 1_000_000,
+    };
+    let live =
+        MacVtEncoder::create_with_usage(&dir.path().join("live.mp4"), cfg, None, true).unwrap();
+    assert!(
+        live.is_realtime(),
+        "capture encoder may drop samples that fall behind"
+    );
+    let offline =
+        MacVtEncoder::create_with_usage(&dir.path().join("export.mp4"), cfg, None, false).unwrap();
+    assert!(
+        !offline.is_realtime(),
+        "export encoder must keep every sample"
+    );
+    assert_eq!(offline.dropped_frames(), 0);
+}
+
+#[test]
+fn mac_vt_decoder_rejects_missing_and_corrupt_files() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(open_decoder(&dir.path().join("missing.mp4")).is_err());
+    let corrupt = dir.path().join("corrupt.mp4");
+    std::fs::write(&corrupt, b"not a valid mp4 container").unwrap();
+    assert!(open_decoder(&corrupt).is_err());
+}

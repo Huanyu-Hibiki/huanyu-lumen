@@ -3,7 +3,7 @@
 //! via the platform hardware encoder, atomically renaming to `media/camera.mp4`
 //! on clean stop. PTS are anchored to the first frame's monotonic clock timestamp.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -57,6 +57,7 @@ pub(crate) fn run_camera_worker(
             width = frame.width;
             height = frame.height;
             camera_origin_us = clock.since_us(&origin).max(0);
+            persist_camera_meta(&out_path, camera_origin_us, fps);
             encoder = Some(open_video_encoder(
                 &active_path,
                 EncoderConfig {
@@ -102,4 +103,21 @@ pub(crate) fn run_camera_worker(
             origin_us: camera_origin_us,
         }),
     })
+}
+
+/// Records the camera origin next to the segments so crash recovery can
+/// rebuild the picture-in-picture at the right offset.
+fn persist_camera_meta(out_path: &Path, origin_us: i64, fps: u32) {
+    use crate::finalize::{CAMERA_META_REL, CameraMeta};
+    let Some(root) = out_path.parent().and_then(Path::parent) else {
+        return;
+    };
+    let bytes = match serde_json::to_vec(&CameraMeta { origin_us, fps }) {
+        Ok(b) => b,
+        Err(_) => return,
+    };
+    let path = root.join(CAMERA_META_REL);
+    if let Err(e) = std::fs::write(&path, bytes) {
+        eprintln!("[lumen-capture] camera meta not persisted: {e}");
+    }
 }

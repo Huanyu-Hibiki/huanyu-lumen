@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 
 use lumen_ir::{
     DirProjectStore, Generator, Manifest, ProjectIr, ProjectPackage, ProjectStore, SCHEMA_VERSION,
-    sha256_file,
 };
 use lumen_media::{Mp4Remuxer, RemuxReport, open_decoder, repair_wav_header};
 use serde::{Deserialize, Serialize};
@@ -20,11 +19,22 @@ use crate::CaptureError;
 use crate::finalize_derive::{
     build_project_ir, build_step_segments, build_zoom_segments, load_clicks_and_windows,
 };
+use crate::finalize_hash::sha256_file;
+use crate::segment_integrity::{SegmentTolerance, select_readable_segments};
 use crate::segmented::list_committed_segments;
 use crate::sync::{SyncReport, TrackSyncMetrics, evaluate_sync};
 
 pub const RECORDING_DIR: &str = ".recording";
 pub const SESSION_META_REL: &str = ".recording/session.json";
+/// Written by the camera worker once the capture origin is known (it starts
+/// slightly after `t0`), read back by crash recovery.
+pub const CAMERA_META_REL: &str = ".recording/camera.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CameraMeta {
+    pub origin_us: i64,
+    pub fps: u32,
+}
 pub const SEGMENTS_SUBDIR: &str = ".recording/segments";
 pub const GENERATOR_NAME: &str = "huanyu-lumen-capture";
 
@@ -127,44 +137,13 @@ pub fn sanitize_jsonl_file(path: &Path) -> Result<(), CaptureError> {
     Ok(())
 }
 
-/// Keeps only segments whose first frame decodes cleanly.
-pub fn filter_readable_segments(segments: &[PathBuf]) -> Vec<PathBuf> {
-    segments
-        .iter()
-        .filter(|path| match open_decoder(path) {
-            Ok(mut dec) => match dec.read_sequential() {
-                Ok(Some(_)) => true,
-                Ok(None) => {
-                    eprintln!("[lumen-capture] skip empty segment: {}", path.display());
-                    false
-                }
-                Err(e) => {
-                    eprintln!(
-                        "[lumen-capture] skip unreadable segment {}: {e}",
-                        path.display()
-                    );
-                    false
-                }
-            },
-            Err(e) => {
-                eprintln!(
-                    "[lumen-capture] skip unopenable segment {}: {e}",
-                    path.display()
-                );
-                false
-            }
-        })
-        .cloned()
-        .collect()
-}
-
 pub fn finalize_recording(
     input: &FinalizeInput,
     remuxer: &dyn Mp4Remuxer,
 ) -> Result<FinalizedPackage, CaptureError> {
     std::fs::create_dir_all(input.project_root.join("media"))?;
     std::fs::create_dir_all(input.project_root.join("telemetry"))?;
-    let readable = filter_readable_segments(&input.segments);
+    let readable = select_readable_segments(&input.segments, SegmentTolerance::Strict)?;
     if readable.is_empty() {
         return Err(CaptureError::NoFrames(
             "no readable committed segments to finalize".into(),
@@ -298,7 +277,7 @@ pub fn recover_recording(
         Err(_) => default_meta(),
     };
     let segments = list_committed_segments(&project_root.join(SEGMENTS_SUBDIR))?;
-    let readable = filter_readable_segments(&segments);
+    let readable = select_readable_segments(&segments, SegmentTolerance::RecoverTail)?;
     if readable.is_empty() {
         return Err(CaptureError::NoFrames(
             "no recoverable committed segments found".into(),
@@ -322,6 +301,10 @@ pub fn recover_recording(
     );
     let camera = {
         let cam_path = project_root.join("media/camera.mp4");
+        let cam_meta: Option<CameraMeta> = store
+            .read(CAMERA_META_REL)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
         cam_path.is_file().then_some(cam_path).and_then(|p| {
             let dec = open_decoder(&p).ok()?;
             let info = dec.info();
@@ -329,9 +312,9 @@ pub fn recover_recording(
                 rel_path: "media/camera.mp4".into(),
                 width: info.width,
                 height: info.height,
-                fps: 30,
+                fps: cam_meta.as_ref().map_or(30, |m| m.fps),
                 duration_us: info.duration_us,
-                origin_us: 0,
+                origin_us: cam_meta.as_ref().map_or(0, |m| m.origin_us),
             })
         })
     };
@@ -370,9 +353,7 @@ fn resolve_duration_us(remux: &RemuxReport, screen_out: &Path) -> Result<i64, Ca
     if remux.duration_us > 0 {
         return Ok(remux.duration_us);
     }
-    let from_box = lumen_media::mp4_duration_seconds_file(screen_out)
-        .map(|s| (s * 1_000_000.0).round() as i64)
-        .unwrap_or(0);
+    let from_box = lumen_media::mp4_duration_us_file(screen_out).unwrap_or(0);
     if from_box > 0 {
         return Ok(from_box);
     }

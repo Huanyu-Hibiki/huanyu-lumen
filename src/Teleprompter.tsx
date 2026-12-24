@@ -1,12 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
-import { detectLang, t, type Lang } from "./i18n";
+import { t } from "./i18n";
 import { useTheme } from "./theme";
+import { useAppLanguage } from "./useAppLanguage";
 
 const STORAGE_KEY = "lumen.teleprompter.script";
 
 export function Teleprompter() {
-  const [lang] = useState<Lang>(detectLang());
+  const lang = useAppLanguage();
   const { resolved: resolvedTheme } = useTheme();
   const [script, setScript] = useState(() => {
     try {

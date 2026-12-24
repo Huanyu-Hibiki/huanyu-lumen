@@ -8,7 +8,9 @@
 
 use std::path::Path;
 
-use lumen_ir::{DirProjectStore, Fingerprint, MaterialKind, ProjectPackage, ProjectStore};
+use lumen_ir::{
+    DirProjectStore, Fingerprint, MaterialKind, ProjectIr, ProjectPackage, ProjectStore,
+};
 use lumen_media::open_decoder;
 
 use crate::CaptureError;
@@ -273,8 +275,9 @@ pub fn enrich_package_with_ocr(
     project_root: &Path,
     engine: &dyn OcrEngineSeam,
     max_samples: usize,
-) -> Result<OcrEnrichReport, CaptureError> {
-    let mut store = DirProjectStore::open(project_root);
+    still_current: &dyn Fn() -> bool,
+) -> Result<Option<OcrEnrichReport>, CaptureError> {
+    let store = DirProjectStore::open(project_root);
     let pkg = ProjectPackage::open_and_verify(&store)?;
     let ir = &pkg.project.ir;
     let screen = ir
@@ -317,6 +320,31 @@ pub fn enrich_package_with_ocr(
     }
 
     let entries_added = ocr_lines.len();
+    // Checked last, right before the write: a newer recording / OCR generation must win.
+    if !still_current() {
+        return Ok(None);
+    }
+    let report = enrich_tail(
+        store,
+        ir,
+        existing,
+        ocr_lines,
+        entries_added,
+        terms_added,
+        frames_sampled,
+    )?;
+    Ok(Some(report))
+}
+
+fn enrich_tail(
+    mut store: DirProjectStore,
+    ir: &ProjectIr,
+    existing: Vec<u8>,
+    ocr_lines: Vec<String>,
+    entries_added: usize,
+    terms_added: usize,
+    frames_sampled: usize,
+) -> Result<OcrEnrichReport, CaptureError> {
     let mut merged = strip_prior_ocr_lines(&existing);
     merged.extend(ocr_lines);
     let mut payload = merged.join("\n");

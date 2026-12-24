@@ -36,6 +36,7 @@ jobs:
         run: |
           npm ci
           npm run build
+          npm test
 
       - name: Rust formatting
         run: cargo fmt --all --check
@@ -78,6 +79,7 @@ jobs:
         run: |
           npm ci
           npm run build
+          npm test
 
       - name: Rust formatting
         run: cargo fmt --all --check

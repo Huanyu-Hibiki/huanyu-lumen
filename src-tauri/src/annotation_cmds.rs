@@ -72,16 +72,21 @@ fn resolve_screen_context(
     ir: &lumen_ir::ProjectIr,
     playhead_us: i64,
 ) -> Result<ScreenContext, timeline_session::TimelineSessionError> {
-    let screen_mat = ir
+    let (screen_id, mat) = ir
         .materials
         .iter()
-        .find(|(_, m)| m.kind == MaterialKind::ScreenVideo);
-    let screen_id = screen_mat
-        .map(|(id, _)| id.clone())
-        .unwrap_or_else(|| "m_screen".into());
-    let mat_dur = screen_mat.map_or(30_000_000, |(_, m)| m.duration_us.0);
-    let video_aspect = screen_mat
-        .and_then(|(_, m)| Some(m.width? as f32 / m.height?.max(1) as f32))
+        .find(|(_, m)| m.kind == MaterialKind::ScreenVideo)
+        .ok_or_else(|| {
+            timeline_session::TimelineSessionError::Rejected(
+                "project has no screen_video material".into(),
+            )
+        })?;
+    let screen_id = screen_id.clone();
+    let mat_dur = mat.duration_us.0;
+    let video_aspect = mat
+        .width
+        .zip(mat.height)
+        .map(|(w, h)| w as f32 / h.max(1) as f32)
         .unwrap_or(16.0 / 9.0);
     let tl_dur = lumen_ir::timeline_duration(ir).0.max(1);
     let tl_us = playhead_us.clamp(0, tl_dur);
@@ -102,6 +107,30 @@ fn resolve_screen_context(
         video_aspect,
         zoom,
     })
+}
+
+/// Maps `[tl_start, tl_end]` onto source time strictly within the visible
+/// timeline; returns `Err` when either endpoint fails to project or the span collapses.
+#[cfg(any(windows, target_os = "macos"))]
+fn resolve_annotation_source_span(
+    ir: &lumen_ir::ProjectIr,
+    ctx: &ScreenContext,
+) -> Result<(i64, i64), String> {
+    let target_len = 3_000_000_i64.min(ctx.tl_dur);
+    let tl_start = (ctx.tl_us - 1_000_000).clamp(0, (ctx.tl_dur - target_len).max(0));
+    let tl_end = (tl_start + target_len).min(ctx.tl_dur);
+    let src_start = lumen_ir::project_timeline_to_source(ir, &ctx.screen_id, TimeUs(tl_start))
+        .ok_or_else(|| "annotation start falls outside main_video timeline".to_string())?
+        .0;
+    let src_end = lumen_ir::project_timeline_to_source(ir, &ctx.screen_id, TimeUs(tl_end))
+        .ok_or_else(|| "annotation end falls outside main_video timeline".to_string())?
+        .0;
+    let clamped_start = src_start.clamp(0, ctx.mat_dur.saturating_sub(1));
+    let clamped_end = src_end.clamp(0, ctx.mat_dur);
+    if clamped_end <= clamped_start {
+        return Err("annotation range collapsed across timeline cut".into());
+    }
+    Ok((clamped_start, clamped_end))
 }
 
 /// Projects the playhead into `Source Time`, creates a Tier 2 annotation anchored
@@ -137,15 +166,7 @@ pub(crate) fn timeline_add_annotation(
         fallback_center
     };
     let ctx = resolve_screen_context(ir, center).map_err(|e| e.to_string())?;
-    let tl_start = (ctx.tl_us - 1_000_000).clamp(0, (ctx.tl_dur - 3_000_000).max(0));
-    let tl_end = (tl_start + 3_000_000).min(ctx.tl_dur);
-    let src_start = lumen_ir::project_timeline_to_source(ir, &ctx.screen_id, TimeUs(tl_start))
-        .map_or(ctx.src_us, |t| t.0);
-    let src_end = lumen_ir::project_timeline_to_source(ir, &ctx.screen_id, TimeUs(tl_end))
-        .map(|t| t.0)
-        .filter(|&end| end > src_start)
-        .unwrap_or_else(|| (src_start + 3_000_000).min(ctx.mat_dur));
-    let safe_end = src_end.max((src_start + 1).min(ctx.mat_dur));
+    let (src_start, safe_end) = resolve_annotation_source_span(ir, &ctx)?;
     let mapped = crate::preview_layout::slot_rect_to_source_uv(
         &ir.canvas,
         ctx.video_aspect,
@@ -270,3 +291,7 @@ pub(crate) fn timeline_update_annotation(
         .map_err(|e| e.to_string())?;
     serde_json::to_value(new_state).map_err(|e| e.to_string())
 }
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[path = "annotation_cmds_tests.rs"]
+mod tests;

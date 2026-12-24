@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { SettingsStore } from "./settingsStore";
 import type { AppSettings } from "./SettingsView";
 import { detectLang, t, type Lang } from "./i18n";
 import { useTheme } from "./theme";
@@ -41,6 +42,7 @@ export interface CaptureSourceCatalog {
 interface CaptureSnapshot {
   recording: boolean;
   finalizing: boolean;
+  elapsed_us?: number;
   last_error?: string | null;
 }
 
@@ -49,18 +51,6 @@ interface SelectedSourceState {
   label: string;
   dims: string;
 }
-
-const PREVIEW_CATALOG: CaptureSourceCatalog = {
-  displays: [
-    { display_id: 1, label: "Display 1", x: 0, y: 0, width: 1470, height: 956, scale_factor: 2, is_primary: true },
-    { display_id: 2, label: "Display 2", x: 1470, y: 0, width: 1920, height: 1080, scale_factor: 1, is_primary: false },
-  ],
-  windows: [
-    { window_id: 101, pid: 200, app_name: "Orca", title: "huanyu-lumen · main", x: 120, y: 60, width: 1280, height: 820 },
-    { window_id: 102, pid: 201, app_name: "Safari", title: "ScreenCaptureKit Reference", x: 180, y: 110, width: 1140, height: 740 },
-    { window_id: 103, pid: 202, app_name: "Terminal", title: "cargo xtask check-guardrails", x: 260, y: 190, width: 920, height: 540 },
-  ],
-};
 
 const DEFAULT_HUD_SETTINGS: AppSettings = {
   language: "auto",
@@ -89,18 +79,15 @@ function fmtElapsed(secs: number): string {
 
 export function RecordingHud() {
   const { setMode: setThemeMode } = useTheme();
-  const isPreviewSources = new URLSearchParams(window.location.search).get("preview") === "sources";
-  const isPreviewTooltip = new URLSearchParams(window.location.search).get("preview") === "tooltip";
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_HUD_SETTINGS);
-  const [catalog, setCatalog] = useState<CaptureSourceCatalog>(
-    isPreviewSources ? PREVIEW_CATALOG : { displays: [], windows: [] },
-  );
+  const [settingsStore] = useState(() => new SettingsStore(DEFAULT_HUD_SETTINGS));
+  const [catalog, setCatalog] = useState<CaptureSourceCatalog>({ displays: [], windows: [] });
   const [selected, setSelected] = useState<SelectedSourceState>({
     target: { kind: "primary_display" },
     label: "",
     dims: "1470×956",
   });
-  const [sourceMenuOpen, setSourceMenuOpen] = useState(isPreviewSources);
+  const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
   const [mic, setMic] = useState(true);
   const [systemAudio, setSystemAudio] = useState(false);
   const [camera, setCamera] = useState(false);
@@ -112,8 +99,17 @@ export function RecordingHud() {
   const [elapsedSecs, setElapsedSecs] = useState(0);
   const [compact, setCompact] = useState(false);
   const [error, setError] = useState("");
-  const startedAtRef = useRef<number | null>(null);
+  const elapsedAnchorRef = useRef<{ baseUs: number; monoMs: number } | null>(null);
   const countdownTimerRef = useRef<number | null>(null);
+  const startingRef = useRef(false);
+  const dirtySettingsRef = useRef(new Set<keyof AppSettings>());
+  const captureOptsRef = useRef({
+    mic,
+    systemAudio,
+    camera,
+    target: selected.target,
+  });
+  captureOptsRef.current = { mic, systemAudio, camera, target: selected.target };
 
   const lang: Lang =
     settings.language === "zh-CN" || settings.language === "en" ? settings.language : detectLang();
@@ -133,9 +129,9 @@ export function RecordingHud() {
         }
       }
     } catch {
-      if (isPreviewSources) setCatalog(PREVIEW_CATALOG);
+      // Backend unavailable in standalone browser preview.
     }
-  }, [isPreviewSources]);
+  }, []);
 
   const setMenuOpenSynced = useCallback(async (open: boolean) => {
     setSourceMenuOpen(open);
@@ -146,13 +142,17 @@ export function RecordingHud() {
   }, [refreshSources]);
 
   useEffect(() => {
+    let disposed = false;
     invoke<AppSettings>("settings_get")
       .then((s) => {
+        if (disposed) return;
+        settingsStore.markLoaded(s);
         setSettings(s);
-        setMic(s.default_mic);
-        setSystemAudio(s.default_system_audio);
-        setCamera(s.default_camera);
-        setCountdownSetting(s.countdown_secs);
+        const dirty = dirtySettingsRef.current;
+        if (!dirty.has("default_mic")) setMic(s.default_mic);
+        if (!dirty.has("default_system_audio")) setSystemAudio(s.default_system_audio);
+        if (!dirty.has("default_camera")) setCamera(s.default_camera);
+        if (!dirty.has("countdown_secs")) setCountdownSetting(s.countdown_secs);
         if (!new URLSearchParams(window.location.search).has("theme")) {
           if (s.theme === "system" || s.theme === "dark" || s.theme === "light") {
             setThemeMode(s.theme);
@@ -164,27 +164,49 @@ export function RecordingHud() {
     void refreshSources();
 
     invoke<{ open: boolean }>("teleprompter_status")
-      .then((st) => setTeleprompterOpen(st.open))
+      .then((st) => {
+        if (!disposed) setTeleprompterOpen(st.open);
+      })
       .catch(() => {});
 
     invoke<CaptureSnapshot>("capture_status")
       .then((st) => {
+        if (disposed) return;
         setRecording(st.recording);
         setFinalizing(st.finalizing);
-        if (st.recording) startedAtRef.current = Date.now();
+        if (st.recording) {
+          const baseUs = Math.max(0, st.elapsed_us ?? 0);
+          elapsedAnchorRef.current = { baseUs, monoMs: performance.now() };
+          setElapsedSecs(Math.floor(baseUs / 1_000_000));
+        }
       })
       .catch(() => {});
 
-    const unsubSource = listen<SelectedSourceState>("hud_source_selected", (ev) => {
-      if (ev.payload?.target) {
-        setSelected(ev.payload);
-        setSourceMenuOpen(false);
-        setError("");
-      }
-    }).catch(() => () => {});
+    const unsubs: (() => void)[] = [];
+    const sub = (promise: Promise<() => void>) => {
+      void promise
+        .then((fn) => {
+          if (disposed) fn();
+          else unsubs.push(fn);
+        })
+        .catch(() => {});
+    };
+
+    sub(
+      listen<SelectedSourceState>("hud_source_selected", (ev) => {
+        if (ev.payload?.target) {
+          setSelected(ev.payload);
+          setSourceMenuOpen(false);
+          setError("");
+        }
+      }),
+    );
+    sub(listen("webcam_closed", () => setCamera(false)));
+    sub(listen("teleprompter_closed", () => setTeleprompterOpen(false)));
 
     return () => {
-      void unsubSource.then((fn) => fn());
+      disposed = true;
+      for (const fn of unsubs) fn();
       if (countdownTimerRef.current !== null) {
         window.clearInterval(countdownTimerRef.current);
       }
@@ -194,10 +216,14 @@ export function RecordingHud() {
 
   useEffect(() => {
     if (!recording) return;
-    if (startedAtRef.current === null) startedAtRef.current = Date.now();
+    if (elapsedAnchorRef.current === null) {
+      elapsedAnchorRef.current = { baseUs: 0, monoMs: performance.now() };
+    }
     const id = window.setInterval(() => {
-      if (startedAtRef.current !== null) {
-        setElapsedSecs(Math.floor((Date.now() - startedAtRef.current) / 1000));
+      const anchor = elapsedAnchorRef.current;
+      if (anchor !== null) {
+        const totalUs = anchor.baseUs + (performance.now() - anchor.monoMs) * 1000;
+        setElapsedSecs(Math.max(0, Math.floor(totalUs / 1_000_000)));
       }
     }, 500);
     return () => window.clearInterval(id);
@@ -219,42 +245,59 @@ export function RecordingHud() {
       } else if (sourceMenuOpen) {
         void setMenuOpenSynced(false);
       } else if (!recording && !finalizing) {
-        void invoke("hud_close", { showMain: true, navigateHome: false }).catch(() => {});
+        void invoke("hud_close", { showMain: true, navigateHome: false }).catch(() => {
+          // Backend refuses while a recording is starting / running: keep the HUD
+          // (the only stop control) and tell the user why.
+          setError(t(lang, "hudCloseWhileRecording"));
+        });
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [countdownLeft, sourceMenuOpen, recording, finalizing, cancelCountdown, setMenuOpenSynced]);
+  }, [countdownLeft, sourceMenuOpen, recording, finalizing, cancelCountdown, setMenuOpenSynced, lang]);
 
   const persistPatch = (patch: Partial<AppSettings>) => {
-    const next = { ...settings, ...patch };
+    for (const k of Object.keys(patch) as (keyof AppSettings)[]) {
+      dirtySettingsRef.current.add(k);
+    }
+    // Merge over the latest tracked state (rapid toggles used to clobber each other);
+    // refuse to save before `settings_get` resolved (would wipe stored credentials).
+    const next = settingsStore.savePayload(patch);
+    if (!next) return;
+    settingsStore.update(next);
     setSettings(next);
     void invoke("settings_save", { settings: next }).catch(() => {});
   };
 
   const beginCapture = async () => {
+    if (startingRef.current) return;
+    startingRef.current = true;
     setError("");
     if (sourceMenuOpen) await setMenuOpenSynced(false);
+    const opts = captureOptsRef.current;
     try {
       const snap = await invoke<CaptureSnapshot>("capture_start", {
         options: {
-          enable_mic: mic,
-          enable_system_audio: systemAudio,
-          enable_camera: camera,
-          target: selected.target,
+          enable_mic: opts.mic,
+          enable_system_audio: opts.systemAudio,
+          enable_camera: opts.camera,
+          target: opts.target,
         },
       });
-      startedAtRef.current = Date.now();
-      setElapsedSecs(0);
+      const baseUs = Math.max(0, snap.elapsed_us ?? 0);
+      elapsedAnchorRef.current = { baseUs, monoMs: performance.now() };
+      setElapsedSecs(Math.floor(baseUs / 1_000_000));
       setRecording(snap.recording);
       setFinalizing(snap.finalizing);
     } catch (e) {
       setError(`${t(lang, "recordFailedStatus")}: ${String(e)}`);
+    } finally {
+      startingRef.current = false;
     }
   };
 
   const onRecordClick = async () => {
-    if (finalizing) return;
+    if (finalizing || startingRef.current) return;
     if (countdownLeft !== null) {
       cancelCountdown();
       return;
@@ -266,7 +309,15 @@ export function RecordingHud() {
       try {
         await invoke("capture_stop");
       } catch (e) {
-        setFinalizing(false);
+        // Never assume the backend stopped: re-read the authoritative snapshot so
+        // the HUD cannot show "idle" while a recording is still running.
+        const snap = await invoke<CaptureSnapshot>("capture_status").catch(() => null);
+        if (snap) {
+          setRecording(snap.recording);
+          setFinalizing(snap.finalizing);
+        } else {
+          setFinalizing(false);
+        }
         setError(`${t(lang, "recordFailedStatus")}: ${String(e)}`);
       }
       return;
@@ -352,7 +403,9 @@ export function RecordingHud() {
 
   const onHome = () => {
     if (recording || finalizing || countdownLeft !== null) return;
-    void invoke("hud_close", { showMain: true, navigateHome: true }).catch(() => {});
+    void invoke("hud_close", { showMain: true, navigateHome: true }).catch(() => {
+      setError(t(lang, "hudCloseWhileRecording"));
+    });
   };
 
   const onHideOrClose = () => {
@@ -361,7 +414,9 @@ export function RecordingHud() {
       return;
     }
     cancelCountdown();
-    void invoke("hud_close", { showMain: true, navigateHome: false }).catch(() => {});
+    void invoke("hud_close", { showMain: true, navigateHome: false }).catch(() => {
+      setError(t(lang, "hudCloseWhileRecording"));
+    });
   };
 
   const activeLabel = (() => {
@@ -567,7 +622,7 @@ export function RecordingHud() {
 
           <button
             type="button"
-            className={`vf-switch${selected.target.kind === "region" ? " active" : ""}${isPreviewTooltip ? " preview-hover" : ""}`}
+            className={`vf-switch${selected.target.kind === "region" ? " active" : ""}`}
             disabled={recording || finalizing}
             aria-label={t(lang, "hudRegionSelectBtn")}
             onClick={() => void onOpenRegionSelector()}
@@ -577,7 +632,7 @@ export function RecordingHud() {
               <circle cx="12" cy="12" r="2" />
             </svg>
             <span className="vf-led" aria-hidden="true" />
-            <span className={`vf-tooltip${isPreviewTooltip ? " force-show" : ""}`} role="tooltip">
+            <span className="vf-tooltip" role="tooltip">
               {t(lang, "hudRegionSelectBtn")}
             </span>
           </button>
@@ -656,7 +711,7 @@ export function RecordingHud() {
           <button
             type="button"
             className={`vf-switch${teleprompterOpen ? " active" : ""}`}
-            aria-label={t(lang, "hudTeleprompterBtn")}
+            aria-label={t(lang, "teleprompterBtn")}
             aria-pressed={teleprompterOpen}
             onClick={() => void onToggleTeleprompter()}
           >
@@ -666,7 +721,7 @@ export function RecordingHud() {
             </svg>
             <span className="vf-led" aria-hidden="true" />
             <span className="vf-tooltip" role="tooltip">
-              {t(lang, "hudTeleprompterBtn")}
+              {t(lang, "teleprompterBtn")}
             </span>
           </button>
 

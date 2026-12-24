@@ -90,7 +90,7 @@ fn staged_proposal_is_listed_then_accepts_as_one_undo_step_and_persists() {
     let (fp_before, ctx_fp) = fingerprints(&root);
     let proposal = stage_like_cli(&root, &fp_before, &ctx_fp, "Renamed by agent");
 
-    let mut session = TimelineSession::open_package(&root).expect("open");
+    let mut session = TimelineSession::open_package_persisting(&root).expect("open");
 
     // Not staged yet: the summary comes from the file, staging is explicit.
     let listed = session.pending_summary().expect("summary before staging");
@@ -181,7 +181,7 @@ fn reject_drops_the_staging_file_and_leaves_the_ir_untouched() {
     let (fp_before, ctx_fp) = fingerprints(&root);
     stage_like_cli(&root, &fp_before, &ctx_fp, "Never applied");
 
-    let mut session = TimelineSession::open_package(&root).expect("open");
+    let mut session = TimelineSession::open_package_persisting(&root).expect("open");
     assert!(session.stage_pending_from_store().expect("stage"));
     let state = session.reject_pending().expect("reject");
 

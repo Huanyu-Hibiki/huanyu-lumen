@@ -50,5 +50,10 @@ objc2-app-kit = { version = "0.3", features = [
     "NSWindow",
 ] }
 objc2-core-foundation = { version = "0.3", features = ["CFCGTypes"] }
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSGeometry", "NSObject"] }
+objc2-foundation = { version = "0.3", features = [
+    "NSArray",
+    "NSGeometry",
+    "NSNotification",
+    "NSObject",
+] }
 objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAMetalLayer", "CATransaction"] }

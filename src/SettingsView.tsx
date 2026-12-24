@@ -46,18 +46,25 @@ export function SettingsView({
 }: {
   lang: Lang;
   settings: AppSettings;
-  onSave: (next: AppSettings) => Promise<void>;
+  /** Receives the changed fields only; the parent merges them over the latest state. */
+  /** Receives the changed fields only; resolves `false` when nothing was persisted. */
+  onSave: (patch: Partial<AppSettings>) => Promise<boolean>;
   onThemeChange: (next: ThemeMode) => void;
   onBack: () => void;
   onAsrChanged: () => void;
 }) {
   const [tab, setTab] = useState<SettingsTab>(readInitialTab);
+  const [selectedProvider, setSelectedProvider] = useState<AppSettings["asr_provider"]>(
+    settings.asr_provider,
+  );
   const [dirDraft, setDirDraft] = useState(settings.projects_dir);
   const [volcAppId, setVolcAppId] = useState(settings.volc_app_id);
   const [volcToken, setVolcToken] = useState(settings.volc_access_token);
+  const [volcTokenDirty, setVolcTokenDirty] = useState(false);
   const [volcResourceId, setVolcResourceId] = useState(settings.volc_resource_id);
   const [showVolcToken, setShowVolcToken] = useState(false);
   const [aliyunKey, setAliyunKey] = useState(settings.aliyun_api_key);
+  const [aliyunKeyDirty, setAliyunKeyDirty] = useState(false);
   const [aliyunModel, setAliyunModel] = useState(settings.aliyun_model);
   const [aliyunBaseUrl, setAliyunBaseUrl] = useState(settings.aliyun_base_url);
   const [showAliyunKey, setShowAliyunKey] = useState(false);
@@ -65,18 +72,22 @@ export function SettingsView({
   const [savedMsg, setSavedMsg] = useState("");
 
   useEffect(() => {
+    setSelectedProvider(settings.asr_provider);
     setDirDraft(settings.projects_dir);
     setVolcAppId(settings.volc_app_id);
     setVolcToken(settings.volc_access_token);
+    setVolcTokenDirty(false);
+    setShowVolcToken(false);
     setVolcResourceId(settings.volc_resource_id);
     setAliyunKey(settings.aliyun_api_key);
+    setAliyunKeyDirty(false);
+    setShowAliyunKey(false);
     setAliyunModel(settings.aliyun_model);
     setAliyunBaseUrl(settings.aliyun_base_url);
   }, [settings]);
 
   const commit = async (patch: Partial<AppSettings>, refreshAsr = false) => {
-    const next: AppSettings = { ...settings, ...patch };
-    await onSave(next);
+    if (!(await onSave(patch))) return;
     if (refreshAsr) setAsrRev((r) => r + 1);
     setSavedMsg(t(lang, "settingsSavedNote"));
     window.setTimeout(() => setSavedMsg(""), 1800);
@@ -84,6 +95,19 @@ export function SettingsView({
 
   const volcConfigured = Boolean(volcAppId.trim() && volcToken.trim());
   const aliyunConfigured = Boolean(aliyunKey.trim());
+  const volcPersisted = Boolean(settings.volc_access_token.trim()) && !volcTokenDirty;
+  const aliyunPersisted = Boolean(settings.aliyun_api_key.trim()) && !aliyunKeyDirty;
+
+  const handleProviderChange = (next: AppSettings["asr_provider"]) => {
+    setSelectedProvider(next);
+    if (
+      next === "local_whisper" ||
+      (next === "volcengine" && Boolean(settings.volc_app_id.trim() && settings.volc_access_token.trim())) ||
+      (next === "aliyun" && Boolean(settings.aliyun_api_key.trim()))
+    ) {
+      void commit({ asr_provider: next }, true);
+    }
+  };
 
   return (
     <div className="settings-shell">
@@ -242,12 +266,9 @@ export function SettingsView({
                 <label htmlFor="s-asr">{t(lang, "settingsAsrProviderLabel")}</label>
                 <select
                   id="s-asr"
-                  value={settings.asr_provider}
+                  value={selectedProvider}
                   onChange={(e) =>
-                    void commit(
-                      { asr_provider: e.target.value as AppSettings["asr_provider"] },
-                      true,
-                    )
+                    handleProviderChange(e.target.value as AppSettings["asr_provider"])
                   }
                 >
                   <option value="local_whisper">{t(lang, "settingsAsrLocal")}</option>
@@ -256,7 +277,11 @@ export function SettingsView({
                 </select>
               </div>
 
-              {settings.asr_provider === "volcengine" && (
+              {selectedProvider !== settings.asr_provider && (
+                <div className="settings-hint">{t(lang, "asrSaveCredsFirst")}</div>
+              )}
+
+              {selectedProvider === "volcengine" && (
                 <div className="settings-cloud-card">
                   <div className="settings-cloud-head">
                     <span>{t(lang, "settingsAsrVolc")}</span>
@@ -279,15 +304,22 @@ export function SettingsView({
                     <div className="settings-secret-row">
                       <input
                         id="s-volc-tok"
-                        type={showVolcToken ? "text" : "password"}
+                        type={showVolcToken && !volcPersisted ? "text" : "password"}
                         className="mono"
                         autoComplete="off"
                         value={volcToken}
                         placeholder={t(lang, "asrSecretPlaceholder")}
-                        onChange={(e) => setVolcToken(e.target.value)}
+                        onChange={(e) => {
+                          setVolcTokenDirty(true);
+                          setVolcToken(e.target.value);
+                        }}
                       />
-                      <button type="button" onClick={() => setShowVolcToken((v) => !v)}>
-                        {showVolcToken ? t(lang, "asrHideSecret") : t(lang, "asrShowSecret")}
+                      <button
+                        type="button"
+                        disabled={volcPersisted}
+                        onClick={() => setShowVolcToken((v) => !v)}
+                      >
+                        {showVolcToken && !volcPersisted ? t(lang, "asrHideSecret") : t(lang, "asrShowSecret")}
                       </button>
                     </div>
                     <label htmlFor="s-volc-res">{t(lang, "asrVolcResourceLabel")}</label>
@@ -307,6 +339,7 @@ export function SettingsView({
                       onClick={() =>
                         void commit(
                           {
+                            ...(volcConfigured ? { asr_provider: "volcengine" as const } : {}),
                             volc_app_id: volcAppId.trim(),
                             volc_access_token: volcToken.trim(),
                             volc_resource_id: volcResourceId.trim() || "volc.bigasr.auc_turbo",
@@ -321,7 +354,7 @@ export function SettingsView({
                 </div>
               )}
 
-              {settings.asr_provider === "aliyun" && (
+              {selectedProvider === "aliyun" && (
                 <div className="settings-cloud-card">
                   <div className="settings-cloud-head">
                     <span>{t(lang, "settingsAsrAliyun")}</span>
@@ -334,15 +367,22 @@ export function SettingsView({
                     <div className="settings-secret-row">
                       <input
                         id="s-ali-key"
-                        type={showAliyunKey ? "text" : "password"}
+                        type={showAliyunKey && !aliyunPersisted ? "text" : "password"}
                         className="mono"
                         autoComplete="off"
                         value={aliyunKey}
                         placeholder="sk-..."
-                        onChange={(e) => setAliyunKey(e.target.value)}
+                        onChange={(e) => {
+                          setAliyunKeyDirty(true);
+                          setAliyunKey(e.target.value);
+                        }}
                       />
-                      <button type="button" onClick={() => setShowAliyunKey((v) => !v)}>
-                        {showAliyunKey ? t(lang, "asrHideSecret") : t(lang, "asrShowSecret")}
+                      <button
+                        type="button"
+                        disabled={aliyunPersisted}
+                        onClick={() => setShowAliyunKey((v) => !v)}
+                      >
+                        {showAliyunKey && !aliyunPersisted ? t(lang, "asrHideSecret") : t(lang, "asrShowSecret")}
                       </button>
                     </div>
                     <label htmlFor="s-ali-model">{t(lang, "asrAliyunModelLabel")}</label>
@@ -377,6 +417,7 @@ export function SettingsView({
                       onClick={() =>
                         void commit(
                           {
+                            ...(aliyunConfigured ? { asr_provider: "aliyun" as const } : {}),
                             aliyun_api_key: aliyunKey.trim(),
                             aliyun_model: aliyunModel,
                             aliyun_base_url: aliyunBaseUrl,

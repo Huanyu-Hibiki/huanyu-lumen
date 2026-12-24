@@ -65,6 +65,16 @@ struct WorkerState {
     status: AsrJobStatus,
 }
 
+/// Recovers from poisoning: a panic in one job must not abort the next one
+/// (`panic = "abort"` would otherwise turn `.expect` into a process exit).
+pub(crate) fn lock_recovering<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn lock_state(shared: &Shared) -> std::sync::MutexGuard<'_, WorkerState> {
+    lock_recovering(&shared.state)
+}
+
 struct Shared {
     state: Mutex<WorkerState>,
     cv: Condvar,
@@ -161,7 +171,7 @@ impl P2AsrWorker {
         language: LanguageHint,
         prompt: Option<String>,
     ) -> u64 {
-        let mut st = self.shared.state.lock().expect("asr worker lock");
+        let mut st = lock_state(&self.shared);
         if let Some(prev_cancel) = st.active_cancel.take() {
             prev_cancel.cancel();
         }
@@ -189,23 +199,18 @@ impl P2AsrWorker {
     }
 
     pub fn cancel(&self) {
-        let st = self.shared.state.lock().expect("asr worker lock");
+        let st = lock_state(&self.shared);
         if let Some(cancel) = &st.active_cancel {
             cancel.cancel();
         }
     }
 
     pub fn status(&self) -> AsrJobStatus {
-        self.shared
-            .state
-            .lock()
-            .expect("asr worker lock")
-            .status
-            .clone()
+        lock_state(&self.shared).status.clone()
     }
 
     pub fn wait_idle(&self) -> AsrJobStatus {
-        let mut st = self.shared.state.lock().expect("asr worker lock");
+        let mut st = lock_state(&self.shared);
         while st.pending.is_some() || matches!(st.status, AsrJobStatus::Running { .. }) {
             st = self.shared.cv.wait(st).expect("asr worker condvar");
         }
@@ -216,7 +221,7 @@ impl P2AsrWorker {
 impl Drop for P2AsrWorker {
     fn drop(&mut self) {
         {
-            let mut st = self.shared.state.lock().expect("asr worker lock");
+            let mut st = lock_state(&self.shared);
             st.shutdown = true;
             st.pending = None;
             if let Some(cancel) = &st.active_cancel {
@@ -231,7 +236,7 @@ impl Drop for P2AsrWorker {
 }
 
 fn set_stage(shared: &Shared, job_id: u64, stage: AsrStage) {
-    let mut st = shared.state.lock().expect("asr worker lock");
+    let mut st = lock_state(shared);
     if st.active_job_id == Some(job_id) {
         st.status = AsrJobStatus::Running { job_id, stage };
     }
@@ -240,7 +245,7 @@ fn set_stage(shared: &Shared, job_id: u64, stage: AsrStage) {
 fn worker_loop(engine: Arc<dyn AsrEngine>, shared: Arc<Shared>) {
     loop {
         let job = {
-            let mut st = shared.state.lock().expect("asr worker lock");
+            let mut st = lock_state(&shared);
             while st.pending.is_none() && !st.shutdown {
                 st = shared.cv.wait(st).expect("asr worker condvar");
             }
@@ -252,7 +257,7 @@ fn worker_loop(engine: Arc<dyn AsrEngine>, shared: Arc<Shared>) {
 
         let active_engine = job.engine_override.as_deref().unwrap_or(engine.as_ref());
         let result = run_job(active_engine, &shared, &job);
-        let mut st = shared.state.lock().expect("asr worker lock");
+        let mut st = lock_state(&shared);
         if st.active_job_id == Some(job.job_id) {
             st.active_cancel = None;
             st.status = match result {
@@ -311,4 +316,25 @@ fn run_job(
     set_stage(shared, job.job_id, AsrStage::Validating);
     validate_transcript(&doc, Some(max_dur))?;
     Ok(doc)
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// A panic in one job used to poison the worker lock; the next `.expect`
+    /// then aborted the whole process (`panic = "abort"` in release).
+    #[test]
+    fn poisoned_state_lock_is_recovered() {
+        let m = Arc::new(Mutex::new(1u8));
+        let inner = Arc::clone(&m);
+        let _ = std::thread::spawn(move || {
+            let _guard = inner.lock().unwrap();
+            panic!("poison");
+        })
+        .join();
+        assert!(m.is_poisoned());
+        assert_eq!(*lock_recovering(&m), 1);
+    }
 }

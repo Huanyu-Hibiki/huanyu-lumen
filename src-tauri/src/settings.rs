@@ -61,7 +61,9 @@ fn default_aliyun_base_url() -> String {
     "https://dashscope.aliyuncs.com".into()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `Debug` is hand-written: cloud ASR credentials must never reach a log or a
+/// panic message.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
     #[serde(default = "default_language")]
     pub language: String,
@@ -95,6 +97,26 @@ pub struct AppSettings {
     pub aliyun_model: String,
     #[serde(default = "default_aliyun_base_url")]
     pub aliyun_base_url: String,
+}
+
+impl std::fmt::Debug for AppSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut value = serde_json::to_value(self).map_err(|_| std::fmt::Error)?;
+        if let Some(obj) = value.as_object_mut() {
+            for key in ["volc_access_token", "aliyun_api_key"] {
+                let has_secret = obj
+                    .get(key)
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.is_empty());
+                if has_secret {
+                    obj.insert(key.into(), serde_json::Value::String("<REDACTED>".into()));
+                }
+            }
+        }
+        f.debug_struct("AppSettings")
+            .field("settings", &value)
+            .finish()
+    }
 }
 
 impl Default for AppSettings {
@@ -189,6 +211,13 @@ pub fn settings_path() -> PathBuf {
 /// Loads settings field-by-field so a single corrupted JSON value never resets
 /// the user's remaining preferences.
 pub fn load_settings_from(path: &Path) -> AppSettings {
+    #[cfg(unix)]
+    if let Ok(meta) = std::fs::metadata(path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        if meta.permissions().mode() & 0o077 != 0 {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
     let Ok(raw) = std::fs::read_to_string(path) else {
         return AppSettings::default();
     };
@@ -306,54 +335,5 @@ pub(crate) fn settings_save(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn roundtrip_and_corrupt_field_resilience() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-
-        let input = AppSettings {
-            language: "en".into(),
-            theme: "light".into(),
-            projects_dir: "/tmp/custom-lumen".into(),
-            default_mic: false,
-            default_system_audio: true,
-            default_camera: true,
-            countdown_secs: 5,
-            auto_show_teleprompter: true,
-            asr_provider: "volcengine".into(),
-            asr_default_model: "ggml-large-v3-turbo".into(),
-            volc_app_id: "app-01".into(),
-            volc_access_token: "secret-tok".into(),
-            volc_resource_id: "volc.bigasr.auc_turbo".into(),
-            aliyun_api_key: "sk-test".into(),
-            aliyun_model: "paraformer-v2".into(),
-            aliyun_base_url: "https://dashscope.aliyuncs.com".into(),
-        };
-        let saved = save_settings_to(&path, &input).expect("save succeeds");
-        assert_eq!(load_settings_from(&path), saved);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
-        }
-
-        // Corrupt a single field; other fields must survive.
-        std::fs::write(
-            &path,
-            r#"{"language":"en","theme":"neon","countdown_secs":"bad","default_camera":true,"asr_provider":"aliyun","aliyun_api_key":"sk-survive"}"#,
-        )
-        .unwrap();
-        let loaded = load_settings_from(&path);
-        assert_eq!(loaded.language, "en");
-        assert_eq!(loaded.theme, "system");
-        assert_eq!(loaded.countdown_secs, 3);
-        assert!(loaded.default_camera);
-        assert_eq!(loaded.asr_provider, "aliyun");
-        assert_eq!(loaded.aliyun_api_key, "sk-survive");
-        assert_eq!(loaded.aliyun_model, "paraformer-v2");
-    }
-}
+#[path = "settings_tests.rs"]
+mod tests;

@@ -78,13 +78,11 @@ function closestPreset(presets: { value: number }[], value: number): number {
 export function AnnotationOverlay({
   annotations,
   selectedId,
-  staticPreview = false,
   onSelect,
   onCommitRect,
 }: {
   annotations: ActiveAnnotation[];
   selectedId: string | null;
-  staticPreview?: boolean;
   onSelect: (id: string) => void;
   onCommitRect: (id: string, rect: [number, number, number, number]) => void;
 }) {
@@ -168,9 +166,31 @@ export function AnnotationOverlay({
     };
   }, [onCommitRect]);
 
+  const commitActiveDrag = () => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (!drag) return;
+    setDraft((curr) => {
+      if (curr && curr.id === drag.ann.id) {
+        const moved = curr.rect.some((v, i) => Math.abs(v - drag.orig[i]) > 1e-4);
+        if (moved) onCommitRect(drag.ann.id, curr.rect);
+      }
+      return null;
+    });
+  };
+
+  const capture = (e: React.PointerEvent) => {
+    try {
+      (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    } catch {
+      // Synthetic events in tests/browsers may lack an active pointer.
+    }
+  };
+
   const startMove = (e: React.PointerEvent, ann: ActiveAnnotation) => {
     if (e.button !== 0) return;
     e.stopPropagation();
+    capture(e);
     onSelect(ann.id);
     dragRef.current = {
       kind: "move",
@@ -184,6 +204,7 @@ export function AnnotationOverlay({
   const startResize = (e: React.PointerEvent, ann: ActiveAnnotation, handle: BoxHandle) => {
     if (e.button !== 0) return;
     e.stopPropagation();
+    capture(e);
     onSelect(ann.id);
     dragRef.current = {
       kind: "resize",
@@ -198,6 +219,7 @@ export function AnnotationOverlay({
   const startArrowEnd = (e: React.PointerEvent, ann: ActiveAnnotation, endpoint: "start" | "end") => {
     if (e.button !== 0) return;
     e.stopPropagation();
+    capture(e);
     onSelect(ann.id);
     dragRef.current = {
       kind: "arrow-end",
@@ -214,17 +236,6 @@ export function AnnotationOverlay({
         const isSel = selectedId === ann.id;
         if (ann.kind === "arrow") {
           const [x0, y0, x1, y1] = rect;
-          const strokePx = 2.2 + 5.2 * ann.strength;
-          const dx = x1 - x0;
-          const dy = y1 - y0;
-          const len = Math.max(Math.hypot(dx, dy), 0.001);
-          const ux = dx / len;
-          const uy = dy / len;
-          const head = Math.min(len * 0.45, 0.028 + 0.026 * ann.strength);
-          const bx = x1 - ux * head;
-          const by = y1 - uy * head;
-          const px = -uy * head * 0.46;
-          const py = ux * head * 0.46;
           return (
             <svg
               key={ann.id}
@@ -232,23 +243,6 @@ export function AnnotationOverlay({
               viewBox="0 0 100 100"
               preserveAspectRatio="none"
             >
-              {staticPreview && (
-                <g pointerEvents="none">
-                  <line
-                    x1={x0 * 100}
-                    y1={y0 * 100}
-                    x2={bx * 100}
-                    y2={by * 100}
-                    stroke={ann.color}
-                    strokeWidth={strokePx * 0.25}
-                    strokeLinecap="round"
-                  />
-                  <polygon
-                    points={`${x1 * 100},${y1 * 100} ${(bx + px) * 100},${(by + py) * 100} ${(bx - px) * 100},${(by - py) * 100}`}
-                    fill={ann.color}
-                  />
-                </g>
-              )}
               {isSel && (
                 <line
                   x1={x0 * 100}
@@ -265,30 +259,25 @@ export function AnnotationOverlay({
                 y2={y1 * 100}
                 className="ann-arrow-hit"
                 onPointerDown={(e) => startMove(e, ann)}
+                onLostPointerCapture={commitActiveDrag}
               />
             </svg>
           );
         }
 
         const [x, y, w, h] = rect;
-        const borderPx = Math.max(1.5, 1.5 + 4 * ann.strength);
         return (
           <div
             key={ann.id}
-            className={`ann-box${isSel ? " selected" : ""}${staticPreview ? " preview-fill" : ""}`}
+            className={`ann-box${isSel ? " selected" : ""}`}
             style={{
               left: `${x * 100}%`,
               top: `${y * 100}%`,
               width: `${w * 100}%`,
               height: `${h * 100}%`,
-              ...(staticPreview && ann.kind === "highlight"
-                ? {
-                    boxShadow: `inset 0 0 0 ${borderPx}px ${ann.color}`,
-                    background: "color-mix(in srgb, transparent 92%, " + ann.color + " 8%)",
-                  }
-                : undefined),
             }}
             onPointerDown={(e) => startMove(e, ann)}
+            onLostPointerCapture={commitActiveDrag}
           >
             {isSel &&
               BOX_HANDLES.map((hName) => (
@@ -297,6 +286,7 @@ export function AnnotationOverlay({
                   className={`ann-handle ann-handle-${hName}`}
                   role="presentation"
                   onPointerDown={(e) => startResize(e, ann, hName)}
+                  onLostPointerCapture={commitActiveDrag}
                 />
               ))}
           </div>
@@ -314,12 +304,14 @@ export function AnnotationOverlay({
               style={{ left: `${x0 * 100}%`, top: `${y0 * 100}%` }}
               role="presentation"
               onPointerDown={(e) => startArrowEnd(e, ann, "start")}
+              onLostPointerCapture={commitActiveDrag}
             />
             <span
               className="ann-endpoint tip"
               style={{ left: `${x1 * 100}%`, top: `${y1 * 100}%` }}
               role="presentation"
               onPointerDown={(e) => startArrowEnd(e, ann, "end")}
+              onLostPointerCapture={commitActiveDrag}
             />
           </div>
         );

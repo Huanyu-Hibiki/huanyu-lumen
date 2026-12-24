@@ -1,22 +1,57 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
-import { detectLang, t, type Lang } from "./i18n";
+import { t } from "./i18n";
 import { useTheme } from "./theme";
+import { useAppLanguage } from "./useAppLanguage";
 
 export function WebcamBubble() {
   useTheme();
-  const [lang] = useState<Lang>(detectLang());
+  const lang = useAppLanguage();
   const [mirror, setMirror] = useState(true);
-  const [status, setStatus] = useState<"loading" | "live" | "unavailable">("loading");
+  const [status, setStatus] = useState<"loading" | "live" | "recording" | "unavailable">("loading");
+  const [cameraBusy, setCameraBusy] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
 
   useEffect(() => {
+    let disposed = false;
+    const unsubs: (() => void)[] = [];
+    void listen<{ enable_camera?: boolean }>("capture_started", (ev) => {
+      if (disposed) return;
+      if (ev.payload?.enable_camera) setCameraBusy(true);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unsubs.push(fn);
+      })
+      .catch(() => {});
+    void listen("capture_stopped", () => {
+      if (!disposed) setCameraBusy(false);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unsubs.push(fn);
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      for (const fn of unsubs) fn();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (cameraBusy) {
+      setStatus("recording");
+      if (videoRef.current) videoRef.current.srcObject = null;
+      return;
+    }
     let active = true;
     let stream: MediaStream | null = null;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setStatus("unavailable");
       return;
     }
+    setStatus("loading");
     navigator.mediaDevices
       .getUserMedia({
         video: {
@@ -48,7 +83,7 @@ export function WebcamBubble() {
         stream.getTracks().forEach((tr) => tr.stop());
       }
     };
-  }, []);
+  }, [cameraBusy]);
 
   const closeBubble = () => {
     void invoke("hud_set_webcam", { open: false }).catch(() => {});
@@ -71,7 +106,11 @@ export function WebcamBubble() {
               <path d="M5 19.5a7 7 0 0 1 14 0" />
             </svg>
             <span className="webcam-fallback-label">
-              {status === "loading" ? t(lang, "webcamStarting") : t(lang, "webcamUnavailable")}
+              {status === "recording"
+                ? t(lang, "webcamRecordingCamera")
+                : status === "loading"
+                  ? t(lang, "webcamStarting")
+                  : t(lang, "webcamUnavailable")}
             </span>
           </div>
         )}

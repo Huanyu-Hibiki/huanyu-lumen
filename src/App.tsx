@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { HomeView } from "./HomeView";
 import { PreviewSlot, type CanvasTool } from "./PreviewSlot";
 import { ReviewBar } from "./ReviewBar";
+import { SettingsStore } from "./settingsStore";
 import { SettingsView, type AppSettings } from "./SettingsView";
 import { Timeline } from "./Timeline";
 import { TranscriptPanel } from "./TranscriptPanel";
@@ -88,17 +89,19 @@ function readInitialView(): AppView {
 export function App() {
   const { mode: themeMode, resolved: resolvedTheme, setMode: setThemeMode } = useTheme();
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  // Every `settings_save` payload is built here (never from a render snapshot).
+  const [settingsStore] = useState(() => new SettingsStore(DEFAULT_SETTINGS));
+  const applySettings = (next: AppSettings) => {
+    settingsStore.update(next);
+    setSettings(next);
+  };
   const [view, setView] = useState<AppView>(readInitialView);
   const [prevView, setPrevView] = useState<"home" | "editor">("home");
   const [projectDir, setProjectDir] = useState<string | null>(null);
   const [rev, setRev] = useState(0);
   const [cameraLayout, setCameraLayout] = useState("pip_auto_avoid");
   const [cameraCutout, setCameraCutout] = useState(false);
-  const [canvasTool, setCanvasTool] = useState<CanvasTool>(() =>
-    new URLSearchParams(window.location.search).get("preview") === "annotation"
-      ? "highlight"
-      : "zoom",
-  );
+  const [canvasTool, setCanvasTool] = useState<CanvasTool>("zoom");
   const [hasAnnSelection, setHasAnnSelection] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportStatus, setExportStatus] = useState("");
@@ -106,7 +109,7 @@ export function App() {
   const [enableSystem, setEnableSystem] = useState(false);
   const [enableCamera, setEnableCamera] = useState(false);
   const [openPopover, setOpenPopover] = useState<"record" | "camera" | "theme" | null>(null);
-  const shellRef = useRef<HTMLDivElement>(null);
+  const timelineLoadGenRef = useRef(0);
   const [capture, setCapture] = useState<CaptureSnapshot>({
     recording: false,
     finalizing: false,
@@ -131,7 +134,8 @@ export function App() {
     const hasExplicitView = new URLSearchParams(window.location.search).has("view");
     invoke<AppSettings>("settings_get")
       .then((s) => {
-        setSettings(s);
+        settingsStore.markLoaded(s);
+        applySettings(s);
         setEnableMic(s.default_mic);
         setEnableSystem(s.default_system_audio);
         setEnableCamera(s.default_camera);
@@ -165,8 +169,17 @@ export function App() {
       setExportStatus(t(lang, "recordOpenedStatus"));
       setRev((r) => r + 1);
       setView("editor");
+      void invoke("show_preview_slot").catch(() => {});
+      void invoke<CaptureSnapshot>("capture_status")
+        .then((snap) => {
+          if (!disposed) setCapture(snap);
+        })
+        .catch(() => {});
     })
-      .then((fn) => unsubs.push(fn))
+      .then((fn) => {
+        if (disposed) fn();
+        else unsubs.push(fn);
+      })
       .catch(() => {});
     void listen("navigate_home", () => {
       if (disposed) return;
@@ -175,7 +188,10 @@ export function App() {
       setExportStatus("");
       setView("home");
     })
-      .then((fn) => unsubs.push(fn))
+      .then((fn) => {
+        if (disposed) fn();
+        else unsubs.push(fn);
+      })
       .catch(() => {});
     return () => {
       disposed = true;
@@ -183,11 +199,9 @@ export function App() {
     };
   }, [lang]);
 
-  // Keep native preview slot hidden whenever Home or Settings is visible.
+  // Explicitly sync native preview slot visibility whenever the active view changes.
   useEffect(() => {
-    if (view !== "editor") {
-      void invoke("hide_preview_slot").catch(() => {});
-    }
+    void invoke(view === "editor" ? "show_preview_slot" : "hide_preview_slot").catch(() => {});
   }, [view]);
 
   // Dismiss open popovers on outside click or Escape.
@@ -236,33 +250,42 @@ export function App() {
   // Keep camera layout selector derived from the live IR (survives Undo/Redo).
   useEffect(() => {
     if (view !== "editor") return;
+    const gen = ++timelineLoadGenRef.current;
     invoke<StateSnapshot>("timeline_state")
       .then((s) => {
+        if (gen !== timelineLoadGenRef.current) return;
         const cam = s?.ir?.tracks?.find((tr) => tr.kind === "camera");
         const layout = cam?.segments?.[0]?.payload?.layout;
         if (layout) setCameraLayout(layout);
         setCameraCutout(Boolean(cam?.segments?.[0]?.payload?.cutout));
       })
       .catch(() => {});
-  }, [rev, view]);
+  }, [rev, view, projectDir]);
 
-  const handleSaveSettings = async (next: AppSettings) => {
-    setSettings(next);
+  const handleSaveSettings = async (patch: Partial<AppSettings>): Promise<boolean> => {
+    // `null` before `settings_get` resolved: saving would overwrite the stored
+    // credentials with the empty defaults. Wait for the load instead.
+    const next = settingsStore.savePayload(patch);
+    if (!next) return false;
+    applySettings(next);
     setEnableMic(next.default_mic);
     setEnableSystem(next.default_system_audio);
     setEnableCamera(next.default_camera);
     try {
       const saved = await invoke<AppSettings>("settings_save", { settings: next });
-      setSettings(saved);
+      applySettings(saved);
     } catch {
       // Running in static browser preview without Tauri backend.
     }
+    return true;
   };
 
   const handleThemeChange = (next: ThemeMode) => {
     setThemeMode(next);
-    setSettings((prev) => ({ ...prev, theme: next }));
-    void invoke("settings_save", { settings: { ...settings, theme: next } }).catch(() => {});
+    const payload = settingsStore.savePayload({ theme: next });
+    if (!payload) return;
+    applySettings(payload);
+    void invoke("settings_save", { settings: payload }).catch(() => {});
   };
 
   const openProject = async (path: string) => {
@@ -297,6 +320,7 @@ export function App() {
   };
 
   const goHome = async () => {
+    if (capture.recording || capture.finalizing) return;
     setOpenPopover(null);
     await invoke("project_close").catch(() => {});
     setProjectDir(null);
@@ -529,7 +553,7 @@ export function App() {
   ];
 
   return (
-    <div className="shell" ref={shellRef}>
+    <div className="shell">
       <header className="topbar">
         <div className="brand-group">
           <button
@@ -537,6 +561,7 @@ export function App() {
             className="topbar-icon-btn topbar-ghost-btn"
             aria-label={t(lang, "backToHomeBtn")}
             title={t(lang, "backToHomeBtn")}
+            disabled={recBusy}
             onClick={() => void goHome()}
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
@@ -551,7 +576,7 @@ export function App() {
           {projectLabel && <span className="project-crumb mono">/ {projectLabel}</span>}
         </div>
 
-        <div className="mode-switch" role="group" aria-label="Workspace mode" data-popover-root>
+        <div className="mode-switch" role="group" aria-label={t(lang, "workspaceModeLabel")} data-popover-root>
           <button
             type="button"
             className={`mode-item${openPopover === "record" || capture.recording ? " active" : ""}`}

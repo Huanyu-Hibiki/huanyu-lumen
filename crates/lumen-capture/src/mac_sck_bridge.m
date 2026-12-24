@@ -109,19 +109,36 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
 }
 
 - (void)dispatchVideo:(const uint8_t *)data len:(size_t)len w:(uint32_t)w h:(uint32_t)h isNv12:(int32_t)isNv12 ticks:(uint64_t)ticks {
+    // Safety: handleVideoSample runs exclusively on serial `videoQueue`, and
+    // sck_teardown_obj clears `_ctx` and drains `videoQueue` with dispatch_sync
+    // before returning to Rust, so invoking outside `_cbLock` cannot UAF `_ctx`
+    // and prevents slow frame copies from stalling stop().
+    LumenMacVideoCb cb = NULL;
+    void *ctx = NULL;
     os_unfair_lock_lock(&_cbLock);
-    if (!atomic_load_explicit(&_stopped, memory_order_relaxed) && _videoCb && _ctx) {
-        _videoCb(_ctx, data, len, w, h, isNv12, ticks);
+    if (!atomic_load_explicit(&_stopped, memory_order_relaxed)) {
+        cb = _videoCb;
+        ctx = _ctx;
     }
     os_unfair_lock_unlock(&_cbLock);
+    if (cb && ctx) {
+        cb(ctx, data, len, w, h, isNv12, ticks);
+    }
 }
 
 - (void)dispatchAudio:(const int16_t *)pcm frames:(size_t)frames rate:(uint32_t)rate ticks:(uint64_t)ticks {
+    // Same lifetime guarantee via serial `audioQueue` drained in sck_teardown_obj.
+    LumenMacAudioCb cb = NULL;
+    void *ctx = NULL;
     os_unfair_lock_lock(&_cbLock);
-    if (!atomic_load_explicit(&_stopped, memory_order_relaxed) && _audioCb && _ctx) {
-        _audioCb(_ctx, pcm, frames, rate, ticks);
+    if (!atomic_load_explicit(&_stopped, memory_order_relaxed)) {
+        cb = _audioCb;
+        ctx = _ctx;
     }
     os_unfair_lock_unlock(&_cbLock);
+    if (cb && ctx) {
+        cb(ctx, pcm, frames, rate, ticks);
+    }
 }
 
 - (void)handleVideoSample:(CMSampleBufferRef)sampleBuffer {

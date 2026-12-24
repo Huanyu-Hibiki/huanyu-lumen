@@ -25,28 +25,42 @@ static inline void lumen_media_write_err(char *buf, size_t cap, NSString *msg) {
     buf[n] = '\0';
 }
 
-static inline BOOL lumen_vt_wait_ready(
+/// 0 = writer failed (err set), 1 = ready, 2 = not ready within the live-capture
+/// budget (only when `realtime`): the caller drops the sample instead of
+/// blocking the capture thread for up to 30 s.
+static inline int lumen_vt_wait_ready(
     AVAssetWriterInput *input,
     AVAssetWriter *writer,
     AVAssetWriterInput *other,
     const char *tag,
+    BOOL realtime,
     char *err,
     size_t cap
 ) {
     int spins = 0;
+    int limit = realtime ? 100 : 150000;   // 100 × 200 µs = 20 ms for live capture
     while (!input.readyForMoreMediaData) {
         if (writer.status == AVAssetWriterStatusFailed || writer.status == AVAssetWriterStatusCancelled) {
             lumen_media_write_err(err, cap, writer.error.localizedDescription ?: @"AVAssetWriter failed while waiting for ready");
-            return NO;
+            return 0;
         }
-        if (spins++ > 150000) {
+        if (spins++ > limit) {
+            if (realtime) return 2;
             lumen_media_write_err(err, cap, [NSString stringWithFormat:@"timed out waiting for %s readyForMoreMediaData (status=%ld, otherReady=%d)",
                                              tag, (long)writer.status, other ? (int)other.readyForMoreMediaData : -1]);
-            return NO;
+            return 0;
         }
         usleep(200);
     }
-    return YES;
+    return 1;
+}
+
+/// `CMTime` → whole microseconds with integer arithmetic (TimeUs 铁律: no f64 seconds).
+static inline int64_t lumen_cmtime_to_us(CMTime t) {
+    if (!CMTIME_IS_NUMERIC(t)) return 0;
+    CMTime us = CMTimeConvertScale(t, 1000000, kCMTimeRoundingMethod_Default);
+    if (us.timescale == 1000000 && CMTIME_IS_NUMERIC(us)) return us.value;
+    return (int64_t)llround((double)t.value * 1000000.0 / (double)t.timescale);
 }
 
 #endif // LUMEN_MAC_VT_COMMON_H

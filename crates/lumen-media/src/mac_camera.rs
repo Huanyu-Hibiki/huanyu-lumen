@@ -118,7 +118,15 @@ impl AvfCameraSource {
             }
             return Err(CameraError::MediaFoundation(format!("avf camera: {msg}")));
         }
-        let buf_len = checked_nv12_len(width, height)?;
+        // The session is already running: on a geometry failure close it here,
+        // otherwise `Drop` never runs and the camera stays busy.
+        let buf_len = match checked_nv12_len(width, height) {
+            Ok(len) => len,
+            Err(e) => {
+                unsafe { lumen_mac_cam_close(handle) };
+                return Err(e);
+            }
+        };
         Ok(Self {
             handle,
             info: CameraInfo {

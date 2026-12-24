@@ -11,7 +11,11 @@ use std::ffi::{CStr, c_char};
 
 use crate::CaptureError;
 use crate::classify::{ElementInfo, RectPx};
-use crate::mac_mouse::primary_display_metrics;
+use crate::mac_display_map::{
+    LogicalRect, MainScale, anchor_scale, logical_rect_to_global_px, physical_point_to_logical,
+    physical_rect_to_logical,
+};
+use crate::mac_mouse::{active_displays, primary_display_metrics};
 
 #[repr(C)]
 struct LumenMacAxResult {
@@ -86,6 +90,7 @@ fn c_buf_to_string(buf: &[c_char]) -> String {
         .into_owned()
 }
 
+#[cfg(test)]
 fn logical_rect_to_px(x: f64, y: f64, w: f64, h: f64, sx: f64, sy: f64) -> RectPx {
     RectPx {
         left: (x * sx).round() as i32,
@@ -97,8 +102,15 @@ fn logical_rect_to_px(x: f64, y: f64, w: f64, h: f64, sx: f64, sy: f64) -> RectP
 
 pub fn window_under_point(px: i32, py: i32) -> Option<(String, RectPx, u32)> {
     let metrics = primary_display_metrics().ok()?;
-    let lx = f64::from(px) / metrics.scale_x;
-    let ly = f64::from(py) / metrics.scale_y;
+    let displays = active_displays();
+    let anchor = anchor_scale(
+        &displays,
+        MainScale {
+            sx: metrics.scale_x,
+            sy: metrics.scale_y,
+        },
+    );
+    let (lx, ly) = physical_point_to_logical(px, py, &displays, anchor);
     let (mut pid, mut x, mut y, mut w, mut h) = (0_u32, 0.0, 0.0, 0.0, 0.0);
     let mut name_buf = [0 as c_char; 256];
     let ok = unsafe {
@@ -119,12 +131,45 @@ pub fn window_under_point(px: i32, py: i32) -> Option<(String, RectPx, u32)> {
     }
     Some((
         c_buf_to_string(&name_buf),
-        logical_rect_to_px(x, y, w, h, metrics.scale_x, metrics.scale_y),
+        logical_rect_to_global_px(LogicalRect { x, y, w, h }, &displays, anchor),
         pid,
     ))
 }
 
 /// Raw macOS Accessibility element reader backed by `ApplicationServices`.
+/// Why an AX point query did not yield an element (mirrors the bridge's return code).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AxProbeFailure {
+    NoElement,
+    /// `kAXErrorAPIDisabled` (-25211): Accessibility permission missing or revoked.
+    ApiDisabled,
+    /// `kAXErrorCannotComplete` (-25204): the target app is hung.
+    AppUnresponsive,
+    Other(i32),
+}
+
+impl AxProbeFailure {
+    pub fn describe(self) -> &'static str {
+        match self {
+            AxProbeFailure::NoElement => "no AX element at point",
+            AxProbeFailure::ApiDisabled => "accessibility API disabled (-25211)",
+            AxProbeFailure::AppUnresponsive => "AX target not responding (-25204)",
+            AxProbeFailure::Other(_) => "AX point query failed",
+        }
+    }
+}
+
+/// `rc` from `lumen_mac_ax_probe_point`: 1 = hit, 0 = miss, negative = `AXError`.
+pub fn classify_ax_probe_status(rc: i32) -> Option<AxProbeFailure> {
+    match rc {
+        1 => None,
+        0 => Some(AxProbeFailure::NoElement),
+        -25211 => Some(AxProbeFailure::ApiDisabled),
+        -25204 => Some(AxProbeFailure::AppUnresponsive),
+        other => Some(AxProbeFailure::Other(other)),
+    }
+}
+
 pub struct AxProbe {
     scale_x: f64,
     scale_y: f64,
@@ -159,41 +204,49 @@ impl AxProbe {
         if !ax_is_trusted() {
             return Err(CaptureError::Os("accessibility not trusted".into()));
         }
-        let lx = f64::from(px) / self.scale_x;
-        let ly = f64::from(py) / self.scale_y;
-        let wx = f64::from(window_rect_px.left) / self.scale_x;
-        let wy = f64::from(window_rect_px.top) / self.scale_y;
-        let ww = f64::from(window_rect_px.width()) / self.scale_x;
-        let wh = f64::from(window_rect_px.height()) / self.scale_y;
+        let displays = active_displays();
+        let anchor = anchor_scale(
+            &displays,
+            MainScale {
+                sx: self.scale_x,
+                sy: self.scale_y,
+            },
+        );
+        let (lx, ly) = physical_point_to_logical(px, py, &displays, anchor);
+        let (wx, wy, ww, wh) = physical_rect_to_logical(window_rect_px, &displays, anchor);
 
         let mut raw = std::mem::MaybeUninit::<LumenMacAxResult>::zeroed();
-        let ok = unsafe { lumen_mac_ax_probe_point(lx, ly, wx, wy, ww, wh, raw.as_mut_ptr()) };
-        if ok == 0 {
-            return Err(CaptureError::Os("no AX element at point".into()));
+        let rc = unsafe { lumen_mac_ax_probe_point(lx, ly, wx, wy, ww, wh, raw.as_mut_ptr()) };
+        if let Some(failure) = classify_ax_probe_status(rc) {
+            return Err(CaptureError::Os(failure.describe().into()));
         }
         let res = unsafe { raw.assume_init() };
         self.enable_manual_a11y_for_pid(res.pid);
         let elem_rect = (res.has_rect != 0)
             .then(|| {
-                logical_rect_to_px(
-                    res.elem_x,
-                    res.elem_y,
-                    res.elem_w,
-                    res.elem_h,
-                    self.scale_x,
-                    self.scale_y,
+                logical_rect_to_global_px(
+                    LogicalRect {
+                        x: res.elem_x,
+                        y: res.elem_y,
+                        w: res.elem_w,
+                        h: res.elem_h,
+                    },
+                    &displays,
+                    anchor,
                 )
             })
             .and_then(|r| clip_rect_to_window(r, window_rect_px));
         let parent_rect = (res.has_parent_rect != 0)
             .then(|| {
-                logical_rect_to_px(
-                    res.parent_x,
-                    res.parent_y,
-                    res.parent_w,
-                    res.parent_h,
-                    self.scale_x,
-                    self.scale_y,
+                logical_rect_to_global_px(
+                    LogicalRect {
+                        x: res.parent_x,
+                        y: res.parent_y,
+                        w: res.parent_w,
+                        h: res.parent_h,
+                    },
+                    &displays,
+                    anchor,
                 )
             })
             .and_then(|r| clip_rect_to_window(r, window_rect_px));
@@ -232,6 +285,25 @@ impl AxProbe {
 mod tests {
     use super::*;
     use crate::classify::sane_bounds;
+
+    #[test]
+    fn ax_probe_status_codes_are_told_apart() {
+        assert_eq!(classify_ax_probe_status(1), None);
+        assert_eq!(classify_ax_probe_status(0), Some(AxProbeFailure::NoElement));
+        assert_eq!(
+            classify_ax_probe_status(-25211),
+            Some(AxProbeFailure::ApiDisabled)
+        );
+        assert_eq!(
+            classify_ax_probe_status(-25204),
+            Some(AxProbeFailure::AppUnresponsive)
+        );
+        assert_eq!(
+            classify_ax_probe_status(-25202),
+            Some(AxProbeFailure::Other(-25202))
+        );
+        assert!(AxProbeFailure::ApiDisabled.describe().contains("-25211"));
+    }
 
     #[test]
     fn clip_rect_to_window_tames_oversized_scrollback_bounds() {

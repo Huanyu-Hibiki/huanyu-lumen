@@ -91,14 +91,14 @@ void *lumen_vt_decoder_open(
         CGSize nat = track.naturalSize;
         uint32_t w = (uint32_t)llround(fabs(nat.width));
         uint32_t h = (uint32_t)llround(fabs(nat.height));
-        if (w == 0 || h == 0) {
-            lumen_media_write_err(err_buf, err_cap, @"video track reported zero dimensions");
+        if (w < 2 || h < 2 || (w & 1) != 0 || (h & 1) != 0) {
+            lumen_media_write_err(err_buf, err_cap, [NSString stringWithFormat:@"unsupported video geometry %ux%u (must be even and >= 2)", w, h]);
             return NULL;
         }
         CMTime dur = asset.duration;
         int64_t dur_us = 0;
         if (CMTIME_IS_NUMERIC(dur)) {
-            dur_us = (int64_t)llround(CMTimeGetSeconds(dur) * 1000000.0);
+            dur_us = lumen_cmtime_to_us(dur);
         }
 
         LumenVtDecoderObj *obj = [[LumenVtDecoderObj alloc] init];
@@ -136,7 +136,7 @@ static int copy_next_frame(
         return 0;
     }
     CMTime pts = CMSampleBufferGetPresentationTimeStamp(sbuf);
-    int64_t pts_us = CMTIME_IS_NUMERIC(pts) ? (int64_t)llround(CMTimeGetSeconds(pts) * 1000000.0) : 0;
+    int64_t pts_us = lumen_cmtime_to_us(pts);
 
     CVImageBufferRef img = CMSampleBufferGetImageBuffer(sbuf);
     if (!img) {
@@ -159,6 +159,15 @@ static int copy_next_frame(
         CVPixelBufferUnlockBaseAddress(img, kCVPixelBufferLock_ReadOnly);
         CFRelease(sbuf);
         lumen_media_write_err(err_buf, err_cap, [NSString stringWithFormat:@"decoded frame is %zux%zu with %zu planes, expected >= %zux%zu bi-planar", actualW, actualH, planes, w, h]);
+        return -1;
+    }
+    size_t p0W = (size_t)CVPixelBufferGetWidthOfPlane(img, 0);
+    size_t p0H = (size_t)CVPixelBufferGetHeightOfPlane(img, 0);
+    size_t p1H = (size_t)CVPixelBufferGetHeightOfPlane(img, 1);
+    if (p0W < w || p0H < h || p1H < uv_h) {
+        CVPixelBufferUnlockBaseAddress(img, kCVPixelBufferLock_ReadOnly);
+        CFRelease(sbuf);
+        lumen_media_write_err(err_buf, err_cap, [NSString stringWithFormat:@"decoded plane geometry (%zux%zu, uv_h=%zu) smaller than %zux%zu", p0W, p0H, p1H, w, h]);
         return -1;
     }
     if (y_cap < w * h || uv_cap < w * uv_h) {
@@ -192,12 +201,43 @@ static int copy_next_frame(
             memcpy(uv_dst + row * w, src_uv + row * src_uv_stride, w);
         }
     }
+    CFTypeRef ycbcrMatrix = CVBufferGetAttachment(img, kCVImageBufferYCbCrMatrixKey, NULL);
+    BOOL isBt601 = (ycbcrMatrix != NULL &&
+                    CFEqual(ycbcrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_601_4));
     CVPixelBufferUnlockBaseAddress(img, kCVPixelBufferLock_ReadOnly);
     CFRelease(sbuf);
+
+    // card.wgsl samples NV12 as BT.709 limited-range. Fast path leaves BT.709
+    // and untagged clips untouched; convert explicit BT.601 limited-range pixels.
+    if (isBt601) {
+        size_t uv_cols = w / 2;
+        for (size_t row = 0; row < uv_h; row++) {
+            size_t uv_row = row * w;
+            size_t y_row0 = (row * 2) * w;
+            size_t y_row1 = y_row0 + w;
+            for (size_t col = 0; col < uv_cols; col++) {
+                size_t uvIdx = uv_row + col * 2;
+                double cb = (double)uv_dst[uvIdx] - 128.0;
+                double cr = (double)uv_dst[uvIdx + 1] - 128.0;
+                double dy = -0.11555 * cb - 0.20794 * cr;
+                size_t yx = col * 2;
+                size_t y_indices[4] = { y_row0 + yx, y_row0 + yx + 1, y_row1 + yx, y_row1 + yx + 1 };
+                for (int k = 0; k < 4; k++) {
+                    double ny = (double)y_dst[y_indices[k]] + dy;
+                    y_dst[y_indices[k]] = (uint8_t)fmax(16.0, fmin(235.0, llround(ny)));
+                }
+                double ncb = 1.01864 * cb + 0.11462 * cr + 128.0;
+                double ncr = 0.07505 * cb + 1.02533 * cr + 128.0;
+                uv_dst[uvIdx] = (uint8_t)fmax(16.0, fmin(240.0, llround(ncb)));
+                uv_dst[uvIdx + 1] = (uint8_t)fmax(16.0, fmin(240.0, llround(ncr)));
+            }
+        }
+    }
 
     if (out_pts_us) *out_pts_us = pts_us;
     return 1;
 }
+
 
 int lumen_vt_decoder_read_next(
     void *handle,
@@ -240,6 +280,8 @@ int lumen_vt_decoder_seek_and_read(
         if (obj.durationUs > 0 && clamped >= obj.durationUs) {
             clamped = obj.durationUs > 20000 ? obj.durationUs - 20000 : 0;
         }
+        // Hardware AVAssetReader seeks directly to `clamped` (exact-frame accuracy),
+        // satisfying both the within-1-GOP contract and exact scrub-frame tests.
         // Exponential step-back on EOF handles VFR recordings with long static tails.
         const int64_t backoffs[4] = { 0, 100000, 1000000, clamped };
         int rc = 0;
@@ -264,123 +306,5 @@ void lumen_vt_decoder_destroy(void *handle) {
         if (obj.reader) {
             [obj.reader cancelReading];
         }
-    }
-}
-
-int lumen_avf_remux_concat(
-    const char *const *paths_utf8,
-    size_t path_count,
-    const char *out_path_utf8,
-    int64_t *out_duration_us,
-    char *err_buf,
-    size_t err_cap
-) {
-    @autoreleasepool {
-        if (!paths_utf8 || path_count == 0 || !out_path_utf8) {
-            lumen_media_write_err(err_buf, err_cap, @"invalid remux arguments");
-            return -1;
-        }
-        AVMutableComposition *comp = [AVMutableComposition composition];
-        AVMutableCompositionTrack *compVideo = nil;
-        AVMutableCompositionTrack *compAudio = nil;
-        CMTime cursor = kCMTimeZero;
-        NSError *error = nil;
-
-        for (size_t i = 0; i < path_count; i++) {
-            if (!paths_utf8[i]) {
-                lumen_media_write_err(err_buf, err_cap, @"null segment path");
-                return -1;
-            }
-            NSString *p = [NSString stringWithUTF8String:paths_utf8[i]];
-            if (!p) {
-                lumen_media_write_err(err_buf, err_cap, @"invalid UTF-8 segment path");
-                return -1;
-            }
-            AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:p]
-                                                    options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @YES}];
-            NSArray<AVAssetTrack *> *vTracks = [asset tracksWithMediaType:AVMediaTypeVideo];
-            if (vTracks.count == 0) {
-                lumen_media_write_err(err_buf, err_cap, [NSString stringWithFormat:@"segment %zu has no video track", i]);
-                return -1;
-            }
-            AVAssetTrack *vt = vTracks[0];
-            if (!compVideo) {
-                compVideo = [comp addMutableTrackWithMediaType:AVMediaTypeVideo
-                                              preferredTrackID:kCMPersistentTrackID_Invalid];
-            }
-            CMTime segDur = CMTIME_IS_NUMERIC(vt.timeRange.duration) && CMTimeGetSeconds(vt.timeRange.duration) > 0
-                ? vt.timeRange.duration
-                : asset.duration;
-            CMTimeRange vRange = CMTimeRangeMake(kCMTimeZero, segDur);
-            if (![compVideo insertTimeRange:vRange ofTrack:vt atTime:cursor error:&error]) {
-                lumen_media_write_err(err_buf, err_cap, error.localizedDescription ?: @"failed to insert video segment");
-                return -1;
-            }
-            NSArray<AVAssetTrack *> *aTracks = [asset tracksWithMediaType:AVMediaTypeAudio];
-            if (aTracks.count > 0) {
-                if (!compAudio) {
-                    compAudio = [comp addMutableTrackWithMediaType:AVMediaTypeAudio
-                                                  preferredTrackID:kCMPersistentTrackID_Invalid];
-                }
-                AVAssetTrack *at = aTracks[0];
-                CMTime aDur = CMTIME_IS_NUMERIC(at.timeRange.duration) && CMTimeCompare(at.timeRange.duration, segDur) < 0
-                    ? at.timeRange.duration
-                    : segDur;
-                CMTimeRange aRange = CMTimeRangeMake(kCMTimeZero, aDur);
-                if (![compAudio insertTimeRange:aRange ofTrack:at atTime:cursor error:&error]) {
-                    lumen_media_write_err(err_buf, err_cap, error.localizedDescription ?: @"failed to insert audio segment");
-                    return -1;
-                }
-            }
-            cursor = CMTimeAdd(cursor, segDur);
-        }
-
-        NSString *outPath = [NSString stringWithUTF8String:out_path_utf8];
-        if (!outPath) {
-            lumen_media_write_err(err_buf, err_cap, @"invalid UTF-8 remux output path");
-            return -1;
-        }
-        NSURL *outUrl = [NSURL fileURLWithPath:outPath];
-        [[NSFileManager defaultManager] removeItemAtURL:outUrl error:nil];
-
-        AVAssetExportSession *session =
-            [AVAssetExportSession exportSessionWithAsset:comp presetName:AVAssetExportPresetPassthrough];
-        if (!session) {
-            lumen_media_write_err(err_buf, err_cap, @"failed to create AVAssetExportSession(Passthrough)");
-            return -1;
-        }
-        session.outputURL = outUrl;
-        session.outputFileType = AVFileTypeMPEG4;
-        session.shouldOptimizeForNetworkUse = YES;
-
-        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-        [session exportAsynchronouslyWithCompletionHandler:^{
-            dispatch_semaphore_signal(sem);
-        }];
-        // Progress-aware stall detection: tolerates long 2-hour passthrough remuxes while
-        // still failing if AVAssetExportSession stops making progress for 120s.
-        float lastProgress = -1.0f;
-        int stalledTicks = 0;
-        while (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) != 0) {
-            float prog = session.progress;
-            if (prog > lastProgress + 1e-4f) {
-                lastProgress = prog;
-                stalledTicks = 0;
-            } else if (++stalledTicks >= 60) {
-                [session cancelExport];
-                lumen_media_write_err(err_buf, err_cap, @"AVAssetExportSession stalled with no progress for 120s");
-                return -1;
-            }
-        }
-        if (session.status != AVAssetExportSessionStatusCompleted) {
-            lumen_media_write_err(err_buf, err_cap, session.error.localizedDescription ?: @"AVAssetExportSession failed");
-            return -1;
-        }
-        if (out_duration_us) {
-            *out_duration_us = CMTIME_IS_NUMERIC(cursor)
-                ? (int64_t)llround(CMTimeGetSeconds(cursor) * 1000000.0)
-                : 0;
-        }
-        return 0;
     }
 }

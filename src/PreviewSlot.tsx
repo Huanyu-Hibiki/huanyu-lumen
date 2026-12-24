@@ -6,7 +6,7 @@ import {
   AnnotationStyleBar,
   type ActiveAnnotation,
 } from "./AnnotationOverlay";
-import type { Lang } from "./i18n";
+import { t, type Lang } from "./i18n";
 
 export type CanvasTool = "zoom" | "mosaic" | "blur" | "highlight" | "arrow";
 
@@ -16,27 +16,6 @@ interface Marquee {
   x1: number;
   y1: number;
 }
-
-const DEMO_ANNOTATIONS: ActiveAnnotation[] = [
-  {
-    id: "ann_demo_1",
-    kind: "highlight",
-    slot_rect: [0.14, 0.20, 0.36, 0.32],
-    color: "#f59e0b",
-    strength: 0.45,
-    source_start_us: 0,
-    source_end_us: 5_000_000,
-  },
-  {
-    id: "ann_demo_2",
-    kind: "arrow",
-    slot_rect: [0.74, 0.68, 0.54, 0.44],
-    color: "#ef4444",
-    strength: 0.72,
-    source_start_us: 0,
-    source_end_us: 5_000_000,
-  },
-];
 
 /**
  * The transparent 16:9 hole whose rect is mirrored by the native surface
@@ -57,54 +36,60 @@ export function PreviewSlot({
   onZoomAdded?: () => void;
   onSelectionChange?: (hasSelection: boolean) => void;
 }) {
-  const isPreviewAnnotation =
-    new URLSearchParams(window.location.search).get("preview") === "annotation";
   const stageRef = useRef<HTMLDivElement>(null);
   const slotRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<Marquee | null>(null);
   const lastFetchRef = useRef(0);
+  const fetchGenRef = useRef(0);
   const [marquee, setMarquee] = useState<Marquee | null>(null);
-  const [annotations, setAnnotations] = useState<ActiveAnnotation[]>(
-    isPreviewAnnotation ? DEMO_ANNOTATIONS : [],
-  );
-  const [selectedId, setSelectedId] = useState<string | null>(
-    isPreviewAnnotation ? "ann_demo_1" : null,
-  );
-  const [staticFallback, setStaticFallback] = useState(isPreviewAnnotation);
+  const [annotations, setAnnotations] = useState<ActiveAnnotation[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [annError, setAnnError] = useState("");
 
   const fetchAnnotations = useCallback(async () => {
+    const gen = ++fetchGenRef.current;
     try {
       const list = await invoke<ActiveAnnotation[]>("timeline_active_annotations");
+      if (gen !== fetchGenRef.current) return;
       if (Array.isArray(list)) {
         setAnnotations(list);
-        setStaticFallback(false);
         setSelectedId((prev) => (prev && list.some((a) => a.id === prev) ? prev : null));
       }
     } catch {
-      if (isPreviewAnnotation) {
-        setStaticFallback(true);
-      }
+      // Backend may be absent in standalone browser mode.
     }
-  }, [isPreviewAnnotation]);
+  }, []);
 
   useEffect(() => {
     void fetchAnnotations();
   }, [fetchAnnotations, refreshKey]);
 
   useEffect(() => {
+    let disposed = false;
+    const unsubs: (() => void)[] = [];
     const throttledFetch = () => {
       const now = Date.now();
       if (now - lastFetchRef.current < 125) return;
       lastFetchRef.current = now;
       void fetchAnnotations();
     };
-    const offPlayhead = listen("playhead", throttledFetch).catch(() => () => {});
-    const offState = listen("playback_state", () => {
-      void fetchAnnotations();
-    }).catch(() => () => {});
+    const sub = (p: Promise<() => void>) => {
+      void p
+        .then((fn) => {
+          if (disposed) fn();
+          else unsubs.push(fn);
+        })
+        .catch(() => {});
+    };
+    sub(listen("playhead", throttledFetch));
+    sub(
+      listen("playback_state", () => {
+        void fetchAnnotations();
+      }),
+    );
     return () => {
-      void offPlayhead.then((fn) => fn());
-      void offState.then((fn) => fn());
+      disposed = true;
+      for (const fn of unsubs) fn();
     };
   }, [fetchAnnotations]);
 
@@ -157,26 +142,46 @@ export function PreviewSlot({
     });
     ro.observe(stage);
     window.addEventListener("resize", sync);
+
+    // Re-sync native drawable scale when dragged across Retina 2× <-> 1× displays.
+    let dprCleanup: (() => void) | null = null;
+    const watchDpr = () => {
+      dprCleanup?.();
+      if (typeof window.matchMedia !== "function") return;
+      const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      const onChange = () => {
+        sync();
+        watchDpr();
+      };
+      mq.addEventListener("change", onChange, { once: true });
+      dprCleanup = () => mq.removeEventListener("change", onChange);
+    };
+    watchDpr();
     void fit();
     return () => {
       ro.disconnect();
       window.removeEventListener("resize", sync);
+      dprCleanup?.();
     };
   }, []);
 
   const handleDeleteSelected = useCallback(async () => {
     if (!selectedId) return;
     const id = selectedId;
+    const snapshot = annotations;
     setSelectedId(null);
     setAnnotations((prev) => prev.filter((a) => a.id !== id));
+    setAnnError("");
     try {
       await invoke("timeline_delete", { segmentId: id });
       await fetchAnnotations();
       onZoomAdded?.();
-    } catch {
-      // Static browser preview fallback already removed locally.
+    } catch (e) {
+      setAnnotations(snapshot);
+      setSelectedId(id);
+      setAnnError(`${t(lang, "annOpFailed")}: ${String(e)}`);
     }
-  }, [selectedId, fetchAnnotations, onZoomAdded]);
+  }, [selectedId, annotations, fetchAnnotations, onZoomAdded, lang]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -187,7 +192,8 @@ export function PreviewSlot({
         (target.tagName === "INPUT" ||
           target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" ||
-          target.isContentEditable)
+          target.isContentEditable ||
+          target.closest(".timeline"))
       ) {
         return;
       }
@@ -204,7 +210,9 @@ export function PreviewSlot({
 
   const handleCommitRect = useCallback(
     (id: string, rect: [number, number, number, number]) => {
+      const snapshot = annotations;
       setAnnotations((prev) => prev.map((a) => (a.id === id ? { ...a, slot_rect: rect } : a)));
+      setAnnError("");
       void invoke("timeline_update_annotation", {
         segmentId: id,
         rect,
@@ -215,15 +223,20 @@ export function PreviewSlot({
           await fetchAnnotations();
           onZoomAdded?.();
         })
-        .catch(() => {});
+        .catch((e) => {
+          setAnnotations(snapshot);
+          setAnnError(`${t(lang, "annOpFailed")}: ${String(e)}`);
+        });
     },
-    [fetchAnnotations, onZoomAdded],
+    [annotations, fetchAnnotations, onZoomAdded, lang],
   );
 
   const handleUpdateStyle = useCallback(
     (patch: { color?: string; strength?: number }) => {
       if (!selectedId) return;
+      const snapshot = annotations;
       setAnnotations((prev) => prev.map((a) => (a.id === selectedId ? { ...a, ...patch } : a)));
+      setAnnError("");
       void invoke("timeline_update_annotation", {
         segmentId: selectedId,
         rect: null,
@@ -234,9 +247,12 @@ export function PreviewSlot({
           await fetchAnnotations();
           onZoomAdded?.();
         })
-        .catch(() => {});
+        .catch((e) => {
+          setAnnotations(snapshot);
+          setAnnError(`${t(lang, "annOpFailed")}: ${String(e)}`);
+        });
     },
-    [selectedId, fetchAnnotations, onZoomAdded],
+    [selectedId, annotations, fetchAnnotations, onZoomAdded, lang],
   );
 
   const localPos = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -293,8 +309,9 @@ export function PreviewSlot({
         });
         await fetchAnnotations();
         if (res?.segment_id) setSelectedId(res.segment_id);
-      } catch {
-        // Static preview fallback.
+        setAnnError("");
+      } catch (err) {
+        setAnnError(`${t(lang, "annOpFailed")}: ${String(err)}`);
       }
       onZoomAdded?.();
       return;
@@ -328,8 +345,9 @@ export function PreviewSlot({
         });
         await fetchAnnotations();
         if (res?.segment_id) setSelectedId(res.segment_id);
-      } catch {
-        // Static preview fallback.
+        setAnnError("");
+      } catch (err) {
+        setAnnError(`${t(lang, "annOpFailed")}: ${String(err)}`);
       }
     }
     onZoomAdded?.();
@@ -352,6 +370,11 @@ export function PreviewSlot({
 
   return (
     <div className="stage" ref={stageRef}>
+      {annError && (
+        <div className="vf-error" role="alert">
+          {annError}
+        </div>
+      )}
       {selectedAnnotation && (
         <AnnotationStyleBar
           lang={lang}
@@ -361,8 +384,9 @@ export function PreviewSlot({
         />
       )}
       <div
-        className={`slot${staticFallback ? " preview-backdrop" : ""}`}
+        className="slot"
         ref={slotRef}
+        tabIndex={-1}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={finishDrag}
@@ -378,7 +402,6 @@ export function PreviewSlot({
         <AnnotationOverlay
           annotations={annotations}
           selectedId={selectedId}
-          staticPreview={staticFallback}
           onSelect={setSelectedId}
           onCommitRect={handleCommitRect}
         />

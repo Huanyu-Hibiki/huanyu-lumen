@@ -2,39 +2,35 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CaptureSourceCatalog, CaptureWindowInfo } from "./RecordingHud";
-import { detectLang, t, type Lang } from "./i18n";
+import {
+  buildRegionPayload,
+  hitWindowInGlobalSpace,
+  parseRegionQuery,
+  type RegionRect,
+} from "./regionLogic";
+import { t } from "./i18n";
 import { useTheme } from "./theme";
-
-interface Rect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-const PREVIEW_WIN: CaptureWindowInfo = {
-  window_id: 101,
-  pid: 200,
-  app_name: "Orca",
-  title: "huanyu-lumen · main",
-  x: 180,
-  y: 120,
-  width: 920,
-  height: 560,
-};
+import { useAppLanguage } from "./useAppLanguage";
 
 export function RegionSelector() {
   useTheme();
-  const [lang] = useState<Lang>(detectLang());
-  const isPreview = new URLSearchParams(window.location.search).get("preview") === "1";
+  const lang = useAppLanguage();
+  const queryOrigin = useRef(parseRegionQuery(window.location.search)).current;
   const [catalog, setCatalog] = useState<CaptureSourceCatalog>({
     displays: [],
-    windows: isPreview ? [PREVIEW_WIN] : [],
+    windows: [],
   });
-  const [origin, setOrigin] = useState({ x: 0, y: 0 });
-  const [hovered, setHovered] = useState<CaptureWindowInfo | null>(isPreview ? PREVIEW_WIN : null);
-  const [dragRect, setDragRect] = useState<Rect | null>(null);
+  const [origin, setOrigin] = useState({
+    x: queryOrigin?.ox ?? 0,
+    y: queryOrigin?.oy ?? 0,
+  });
+  const [hovered, setHovered] = useState<CaptureWindowInfo | null>(null);
+  const [dragRect, setDragRect] = useState<RegionRect | null>(null);
   const startRef = useRef<{ x: number; y: number } | null>(null);
+  const catalogRef = useRef(catalog);
+  const originRef = useRef(origin);
+  catalogRef.current = catalog;
+  originRef.current = origin;
 
   useEffect(() => {
     invoke<CaptureSourceCatalog>("capture_list_sources")
@@ -43,6 +39,7 @@ export function RegionSelector() {
       })
       .catch(() => {});
 
+    if (queryOrigin) return;
     try {
       const win = getCurrentWindow();
       void win
@@ -55,11 +52,70 @@ export function RegionSelector() {
     } catch {
       // Browser preview fallback.
     }
-  }, []);
+  }, [queryOrigin]);
 
   const cancel = useCallback(() => {
     void invoke("region_selector_cancel").catch(() => {});
   }, []);
+
+  const resolveDisplayId = useCallback((): number => {
+    if (queryOrigin) return queryOrigin.displayId;
+    const cat = catalogRef.current;
+    const orig = originRef.current;
+    const hit = cat.displays.find(
+      (d) => orig.x >= d.x && orig.x < d.x + d.width && orig.y >= d.y && orig.y < d.y + d.height,
+    );
+    const primary = cat.displays.find((d) => d.is_primary) ?? cat.displays[0];
+    return hit?.display_id ?? primary?.display_id ?? 1;
+  }, [queryOrigin]);
+
+  const finalizeSelection = useCallback(
+    (clientX: number, clientY: number) => {
+      const st = startRef.current;
+      startRef.current = null;
+      if (!st) return;
+
+      const displayId = resolveDisplayId();
+      const regionPayload = buildRegionPayload(
+        displayId,
+        st.x,
+        st.y,
+        clientX,
+        clientY,
+        t(lang, "hudTargetRegion"),
+      );
+      if (regionPayload) {
+        void invoke("region_selector_confirm", { payload: regionPayload }).catch(() => {});
+        setDragRect(null);
+        return;
+      }
+      if (Math.hypot(clientX - st.x, clientY - st.y) >= 8) {
+        setDragRect(null);
+        return;
+      }
+
+      const win = hitWindowInGlobalSpace(
+        clientX,
+        clientY,
+        originRef.current,
+        catalogRef.current.windows,
+      );
+      if (win) {
+        void invoke("region_selector_confirm", {
+          payload: {
+            target: {
+              kind: "window",
+              window_id: win.window_id,
+              bounds_logical: [win.x, win.y, win.width, win.height],
+            },
+            label: win.app_name || win.title,
+            dims: `${win.width}×${win.height}`,
+          },
+        }).catch(() => {});
+      }
+    },
+    [lang, resolveDisplayId],
+  );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -68,20 +124,20 @@ export function RegionSelector() {
         cancel();
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [cancel]);
-
-  const hitWindow = (lx: number, ly: number): CaptureWindowInfo | null => {
-    const gx = lx + origin.x;
-    const gy = ly + origin.y;
-    for (const w of catalog.windows) {
-      if (gx >= w.x && gx <= w.x + w.width && gy >= w.y && gy <= w.y + w.height) {
-        return w;
+    // Listen on window so releasing the pointer over a menu bar or another
+    // monitor never leaves the selector stuck in dragging state.
+    const onWindowMouseUp = (e: MouseEvent) => {
+      if (startRef.current) {
+        finalizeSelection(e.clientX, e.clientY);
       }
-    }
-    return null;
-  };
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("mouseup", onWindowMouseUp);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mouseup", onWindowMouseUp);
+    };
+  }, [cancel, finalizeSelection]);
 
   const onMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button === 2) {
@@ -108,54 +164,10 @@ export function RegionSelector() {
       }
       return;
     }
-    setHovered(hitWindow(e.clientX, e.clientY));
+    setHovered(hitWindowInGlobalSpace(e.clientX, e.clientY, origin, catalog.windows));
   };
 
-  const onMouseUp = (e: React.MouseEvent<HTMLDivElement>) => {
-    const st = startRef.current;
-    startRef.current = null;
-    if (!st) return;
-
-    const dx = e.clientX - st.x;
-    const dy = e.clientY - st.y;
-    const primary = catalog.displays.find((d) => d.is_primary) ?? catalog.displays[0];
-    const displayId = primary?.display_id ?? 1;
-
-    if (Math.hypot(dx, dy) >= 8) {
-      const w = Math.round(Math.abs(dx));
-      const h = Math.round(Math.abs(dy));
-      if (w >= 64 && h >= 64) {
-        const x = Math.round(Math.min(st.x, e.clientX));
-        const y = Math.round(Math.min(st.y, e.clientY));
-        void invoke("region_selector_confirm", {
-          payload: {
-            target: { kind: "region", display_id: displayId, x, y, width: w, height: h },
-            label: t(lang, "hudTargetRegion"),
-            dims: `${w}×${h}`,
-          },
-        }).catch(() => {});
-      }
-      setDragRect(null);
-      return;
-    }
-
-    const win = hitWindow(e.clientX, e.clientY);
-    if (win) {
-      void invoke("region_selector_confirm", {
-        payload: {
-          target: {
-            kind: "window",
-            window_id: win.window_id,
-            bounds_logical: [win.x, win.y, win.width, win.height],
-          },
-          label: win.app_name || win.title,
-          dims: `${win.width}×${win.height}`,
-        },
-      }).catch(() => {});
-    }
-  };
-
-  const box: Rect | null = dragRect
+  const box: RegionRect | null = dragRect
     ? dragRect
     : hovered
       ? {
@@ -174,10 +186,9 @@ export function RegionSelector() {
 
   return (
     <div
-      className={`rs-root${isPreview ? " preview" : ""}`}
+      className="rs-root"
       onMouseDown={onMouseDown}
       onMouseMove={onMouseMove}
-      onMouseUp={onMouseUp}
       onContextMenu={(e) => {
         e.preventDefault();
         cancel();

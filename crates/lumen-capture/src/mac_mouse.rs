@@ -1,6 +1,10 @@
 //! macOS 60 Hz input tracking (ADR-0008): strict `DispatchSourceTimer` +
-//! `NSEvent` button/monitor edges + 10 Hz metadata-only cursor polling,
-//! emitting identical [`TelemetryEvent`] rows on the shared monotonic clock.
+//! `NSEvent` button/monitor edges, emitting identical [`TelemetryEvent`] rows
+//! on the shared monotonic clock.
+//!
+//! Cursor *shape* sampling (ADR-0008's 10 Hz `NSCursor` metadata poll) is not
+//! implemented on any platform yet: `TelemetryEvent` has no shape variant, so
+//! this is a cross-platform feature gap, not a macOS omission.
 
 #![cfg(target_os = "macos")]
 
@@ -11,6 +15,7 @@ use std::sync::mpsc::Sender;
 
 use crate::CaptureError;
 use crate::clock::{QpcClock, QpcOrigin};
+use crate::mac_display_map::{LogicalDisplay, MainScale};
 use crate::telemetry::{ScreenMap, TelemetryEvent};
 
 type MouseEventCb =
@@ -34,6 +39,26 @@ unsafe extern "C" {
     ) -> i32;
     fn lumen_mac_mouse_start(cb: MouseEventCb, ctx: *mut c_void) -> *mut c_void;
     fn lumen_mac_mouse_stop(handle: *mut c_void);
+    fn lumen_mac_display_info(
+        display_id: u32,
+        out_x: *mut f64,
+        out_y: *mut f64,
+        out_lw: *mut f64,
+        out_lh: *mut f64,
+        out_sx: *mut f64,
+        out_sy: *mut f64,
+    ) -> i32;
+    fn lumen_mac_display_at_point(
+        lx: f64,
+        ly: f64,
+        out_x: *mut f64,
+        out_y: *mut f64,
+        out_lw: *mut f64,
+        out_lh: *mut f64,
+        out_sx: *mut f64,
+        out_sy: *mut f64,
+    ) -> i32;
+    fn lumen_mac_active_displays(out_flat: *mut f64, max_displays: usize) -> i32;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -66,6 +91,82 @@ pub(crate) fn primary_display_metrics() -> Result<DisplayMetrics, CaptureError> 
 /// Primary monitor physical-pixel rectangle (default capture source).
 pub fn primary_monitor_map() -> Result<ScreenMap, CaptureError> {
     Ok(primary_display_metrics()?.map)
+}
+
+/// Backing scale of the main display.
+pub(crate) fn main_scale() -> Result<MainScale, CaptureError> {
+    let m = primary_display_metrics()?;
+    Ok(MainScale {
+        sx: m.scale_x,
+        sy: m.scale_y,
+    })
+}
+
+/// Logical bounds + backing scale of one display; `None` when it is not active.
+pub(crate) fn display_metrics(display_id: u32) -> Option<LogicalDisplay> {
+    let mut o = MetricsOut::default();
+    let rc = unsafe {
+        lumen_mac_display_info(
+            display_id, &mut o.x, &mut o.y, &mut o.lw, &mut o.lh, &mut o.sx, &mut o.sy,
+        )
+    };
+    (rc == 0).then(|| o.into_display())
+}
+
+/// Logical bounds + backing scale of the display containing a Core Graphics
+/// point (top-left origin); `None` when no active display contains it.
+pub(crate) fn display_at_point(lx: f64, ly: f64) -> Option<LogicalDisplay> {
+    let mut o = MetricsOut::default();
+    let rc = unsafe {
+        lumen_mac_display_at_point(
+            lx, ly, &mut o.x, &mut o.y, &mut o.lw, &mut o.lh, &mut o.sx, &mut o.sy,
+        )
+    };
+    (rc == 0).then(|| o.into_display())
+}
+
+#[derive(Default)]
+struct MetricsOut {
+    x: f64,
+    y: f64,
+    lw: f64,
+    lh: f64,
+    sx: f64,
+    sy: f64,
+}
+
+impl MetricsOut {
+    fn into_display(self) -> LogicalDisplay {
+        LogicalDisplay {
+            x: self.x,
+            y: self.y,
+            w: self.lw,
+            h: self.lh,
+            sx: if self.sx > 0.1 { self.sx } else { 1.0 },
+            sy: if self.sy > 0.1 { self.sy } else { 1.0 },
+        }
+    }
+}
+
+/// Snapshot of all active displays in Core Graphics logical coords + backing scale.
+pub fn active_displays() -> Vec<LogicalDisplay> {
+    let mut flat = [0.0_f64; 16 * 6];
+    let n = unsafe { lumen_mac_active_displays(flat.as_mut_ptr(), 16) };
+    let count = n.clamp(0, 16) as usize;
+    (0..count)
+        .map(|i| {
+            let b = &flat[i * 6..i * 6 + 6];
+            MetricsOut {
+                x: b[0],
+                y: b[1],
+                lw: b[2],
+                lh: b[3],
+                sx: b[4],
+                sy: b[5],
+            }
+            .into_display()
+        })
+        .collect()
 }
 
 /// Frontmost normal window ID and `"owner:title"` label for L3 cut detection.

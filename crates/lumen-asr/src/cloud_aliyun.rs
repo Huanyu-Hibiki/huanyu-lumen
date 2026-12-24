@@ -12,21 +12,8 @@ use crate::engine::{AsrEngine, AsrRequest, LanguageHint};
 use crate::error::AsrError;
 use crate::schema::TranscriptDocument;
 
-pub const ALIYUN_DEFAULT_BASE_URL: &str = "https://dashscope.aliyuncs.com";
-pub const ALIYUN_DEFAULT_MODEL: &str = "paraformer-v2";
-
-#[derive(Debug, Clone)]
-pub struct AliyunConfig {
-    pub api_key: String,
-    pub model: String,
-    pub base_url: String,
-}
-
-impl AliyunConfig {
-    pub fn is_configured(&self) -> bool {
-        !self.api_key.trim().is_empty()
-    }
-}
+pub use crate::cloud_config::{ALIYUN_DEFAULT_BASE_URL, ALIYUN_DEFAULT_MODEL, AliyunConfig};
+use crate::cloud_url::{cloud_error, validate_aliyun_base_url, validate_cloud_url};
 
 pub struct AliyunAsrEngine {
     cfg: AliyunConfig,
@@ -52,12 +39,11 @@ impl AliyunAsrEngine {
     }
 }
 
-fn check_http(provider: &'static str, status: u16, body: &[u8]) -> Result<(), AsrError> {
+fn check_http(status: u16, body: &[u8], secret: &str) -> Result<(), AsrError> {
     if (200..300).contains(&status) {
         return Ok(());
     }
-    let detail = format!("HTTP {status}: {}", String::from_utf8_lossy(body).trim());
-    Err(AsrError::Cloud { provider, detail })
+    Err(cloud_error("aliyun", status, body, &[secret]))
 }
 
 impl AsrEngine for AliyunAsrEngine {
@@ -82,12 +68,15 @@ impl AsrEngine for AliyunAsrEngine {
         } else {
             self.cfg.base_url.trim().trim_end_matches('/')
         };
+        // The key is only ever sent to an allowlisted DashScope host (or loopback in tests).
+        validate_aliyun_base_url(base_url)?;
         let model = if self.cfg.model.trim().is_empty() {
             ALIYUN_DEFAULT_MODEL
         } else {
             self.cfg.model.trim()
         };
-        let auth = format!("Bearer {}", self.cfg.api_key.trim());
+        let secret = self.cfg.api_key.trim();
+        let auth = format!("Bearer {secret}");
         let wav = write_wav_16k_pcm16(&request.audio);
 
         let policy_url = format!("{base_url}/api/v1/uploads?action=getPolicy&model={model}");
@@ -96,7 +85,7 @@ impl AsrEngine for AliyunAsrEngine {
             &[("Authorization", auth.as_str())],
             &request.cancel,
         )?;
-        check_http("aliyun", policy_resp.status, &policy_resp.body)?;
+        check_http(policy_resp.status, &policy_resp.body, secret)?;
         let policy: PolicyEnvelope = serde_json::from_slice(&policy_resp.body)?;
         let key = format!(
             "{}/lumen-audio.wav",
@@ -137,6 +126,7 @@ impl AsrEngine for AliyunAsrEngine {
                 value: policy.data.x_oss_forbid_overwrite,
             });
         }
+        validate_cloud_url(&policy.data.upload_host)?;
         let upload_resp = self.transport.post_multipart(
             &policy.data.upload_host,
             &fields,
@@ -145,7 +135,7 @@ impl AsrEngine for AliyunAsrEngine {
             &wav,
             &request.cancel,
         )?;
-        check_http("aliyun", upload_resp.status, &upload_resp.body)?;
+        check_http(upload_resp.status, &upload_resp.body, secret)?;
 
         let oss_url = format!("oss://{key}");
         let language_hints = match &request.language {
@@ -169,16 +159,30 @@ impl AsrEngine for AliyunAsrEngine {
             &submit_body,
             &request.cancel,
         )?;
-        check_http("aliyun", submit_resp.status, &submit_resp.body)?;
+        check_http(submit_resp.status, &submit_resp.body, secret)?;
         let submit: SubmitEnvelope = serde_json::from_slice(&submit_resp.body)?;
-        let task_url = format!("{base_url}/api/v1/tasks/{}", submit.output.task_id);
+        let task_id = submit.output.task_id.trim();
+        if task_id.is_empty()
+            || !task_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(AsrError::Cloud {
+                provider: "aliyun",
+                detail: "invalid task_id returned by DashScope".into(),
+            });
+        }
+        let task_url = format!("{base_url}/api/v1/tasks/{task_id}");
 
         let started = Instant::now();
         let transcription_url = loop {
             if request.cancel.is_cancelled() {
                 return Err(AsrError::Cancelled);
             }
-            if started.elapsed() > Duration::from_secs(180) {
+            // Long recordings take long to transcribe: allow at least the audio's own duration.
+            if started.elapsed()
+                > Duration::from_secs(180).max(Duration::from_micros(max_us.0.max(0) as u64))
+            {
                 return Err(AsrError::Cloud {
                     provider: "aliyun",
                     detail: "async transcription task timed out".into(),
@@ -189,7 +193,7 @@ impl AsrEngine for AliyunAsrEngine {
                 &[("Authorization", auth.as_str())],
                 &request.cancel,
             )?;
-            check_http("aliyun", poll_resp.status, &poll_resp.body)?;
+            check_http(poll_resp.status, &poll_resp.body, secret)?;
             let task: TaskEnvelope = serde_json::from_slice(&poll_resp.body)?;
             match task.output.task_status.as_str() {
                 "SUCCEEDED" => {
@@ -217,10 +221,11 @@ impl AsrEngine for AliyunAsrEngine {
             }
         };
 
+        validate_cloud_url(&transcription_url)?;
         let res_resp = self
             .transport
             .get(&transcription_url, &[], &request.cancel)?;
-        check_http("aliyun", res_resp.status, &res_resp.body)?;
+        check_http(res_resp.status, &res_resp.body, secret)?;
         let lang = match &request.language {
             LanguageHint::Auto => "zh+en",
             LanguageHint::Code(c) => c.as_str(),
@@ -230,139 +235,5 @@ impl AsrEngine for AliyunAsrEngine {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::audio::Pcm16k;
-    use crate::cloud_http::HttpResponse;
-    use crate::models::CancelToken;
-    use lumen_ir::TimeUs;
-    use std::collections::VecDeque;
-    use std::sync::Mutex;
-
-    struct ScriptedTransport {
-        gets: Mutex<VecDeque<HttpResponse>>,
-        posts: Mutex<VecDeque<HttpResponse>>,
-        uploads: Mutex<VecDeque<HttpResponse>>,
-    }
-
-    impl CloudHttpTransport for ScriptedTransport {
-        fn get(
-            &self,
-            _: &str,
-            _: &[(&str, &str)],
-            _: &CancelToken,
-        ) -> Result<HttpResponse, AsrError> {
-            Ok(self.gets.lock().unwrap().pop_front().expect("get response"))
-        }
-        fn post_json(
-            &self,
-            _: &str,
-            _: &[(&str, &str)],
-            _: &[u8],
-            _: &CancelToken,
-        ) -> Result<HttpResponse, AsrError> {
-            Ok(self
-                .posts
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("post response"))
-        }
-        fn post_multipart(
-            &self,
-            _: &str,
-            _: &[MultipartField],
-            _: &str,
-            _: &str,
-            _: &[u8],
-            _: &CancelToken,
-        ) -> Result<HttpResponse, AsrError> {
-            Ok(self
-                .uploads
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("upload response"))
-        }
-    }
-
-    fn req(cancel: CancelToken) -> AsrRequest {
-        AsrRequest {
-            audio: Pcm16k {
-                samples: vec![0.05; 48_000],
-            },
-            model_id: ALIYUN_DEFAULT_MODEL.into(),
-            model_path: None,
-            language: LanguageHint::Auto,
-            prompt: None,
-            cancel,
-        }
-    }
-
-    #[test]
-    fn executes_policy_upload_submit_poll_and_parses_words() {
-        let policy = serde_json::json!({
-            "data": {
-                "upload_host": "https://oss.example.com",
-                "upload_dir": "prod/paraformer-v2/abc",
-                "oss_access_key_id": "id",
-                "policy": "pol",
-                "signature": "sig",
-                "x_oss_object_acl": "private",
-                "x_oss_forbid_overwrite": "true"
-            }
-        });
-        let result_json = serde_json::json!({
-            "transcripts": [{
-                "text": "你好世界。",
-                "sentences": [{
-                    "begin_time": 100,
-                    "end_time": 1800,
-                    "text": "你好世界。",
-                    "words": [
-                        { "text": "你好", "punctuation": "", "begin_time": 100, "end_time": 800 },
-                        { "text": "世界", "punctuation": "。", "begin_time": 820, "end_time": 1800 }
-                    ]
-                }]
-            }]
-        });
-        let transport = Arc::new(ScriptedTransport {
-            gets: Mutex::new(VecDeque::from([
-                HttpResponse { status: 200, body: serde_json::to_vec(&policy).unwrap() },
-                HttpResponse { status: 200, body: br#"{"output":{"task_status":"PENDING"}}"#.to_vec() },
-                HttpResponse { status: 200, body: br#"{"output":{"task_status":"SUCCEEDED","results":[{"transcription_url":"https://signed.example.com/res.json"}]}}"#.to_vec() },
-                HttpResponse { status: 200, body: serde_json::to_vec(&result_json).unwrap() },
-            ])),
-            posts: Mutex::new(VecDeque::from([HttpResponse { status: 200, body: br#"{"output":{"task_id":"task-1"}}"#.to_vec() }])),
-            uploads: Mutex::new(VecDeque::from([HttpResponse { status: 200, body: Vec::new() }])),
-        });
-        let engine = AliyunAsrEngine::with_transport(
-            AliyunConfig {
-                api_key: "sk-test".into(),
-                model: ALIYUN_DEFAULT_MODEL.into(),
-                base_url: ALIYUN_DEFAULT_BASE_URL.into(),
-            },
-            transport,
-            Duration::ZERO,
-        );
-        let doc = engine.transcribe(&req(CancelToken::new())).unwrap();
-        assert_eq!(doc.engine, "aliyun");
-        assert_eq!(doc.segments.len(), 1);
-        assert_eq!(doc.segments[0].words[1].word, "世界。");
-        assert_eq!(
-            doc.segments[0].words[1].source,
-            [TimeUs(820_000), TimeUs(1_800_000)]
-        );
-    }
-
-    #[test]
-    fn reports_missing_key() {
-        let missing = AliyunAsrEngine::new(AliyunConfig {
-            api_key: "".into(),
-            model: ALIYUN_DEFAULT_MODEL.into(),
-            base_url: ALIYUN_DEFAULT_BASE_URL.into(),
-        });
-        assert!(!missing.is_available());
-        assert!(missing.transcribe(&req(CancelToken::new())).is_err());
-    }
-}
+#[path = "cloud_aliyun_tests.rs"]
+mod tests;

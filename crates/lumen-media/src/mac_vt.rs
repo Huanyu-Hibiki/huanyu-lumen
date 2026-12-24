@@ -26,6 +26,7 @@ unsafe extern "C" {
         audio_sample_rate: u32,
         audio_channels: u16,
         audio_bitrate_bps: u32,
+        realtime: c_int,
         err_buf: *mut c_char,
         err_cap: usize,
     ) -> *mut c_void;
@@ -70,6 +71,8 @@ pub(crate) fn path_to_cstring(path: &Path) -> Result<CString, String> {
 pub struct MacVtEncoder {
     handle: *mut c_void,
     config: EncoderConfig,
+    realtime: bool,
+    dropped: u32,
     audio_config: Option<AudioEncoderConfig>,
     frames: u64,
     last_pts_us: Option<i64>,
@@ -83,10 +86,31 @@ impl MacVtEncoder {
         Self::create_with_audio(path, config, None)
     }
 
+    /// Whether this encoder is allowed to drop samples that fall behind (live capture).
+    pub fn is_realtime(&self) -> bool {
+        self.realtime
+    }
+
+    /// Samples the writer dropped because it fell behind (`realtime` only).
+    pub fn dropped_frames(&self) -> u32 {
+        self.dropped
+    }
+
+    /// Live-capture encoder: the writer may drop samples that fall behind.
     pub fn create_with_audio(
         path: &Path,
         config: EncoderConfig,
         audio: Option<AudioEncoderConfig>,
+    ) -> Result<Self, EncoderError> {
+        Self::create_with_usage(path, config, audio, true)
+    }
+
+    /// `realtime = false` (offline export) makes the writer keep every sample.
+    pub fn create_with_usage(
+        path: &Path,
+        config: EncoderConfig,
+        audio: Option<AudioEncoderConfig>,
+        realtime: bool,
     ) -> Result<Self, EncoderError> {
         config.validate_video()?;
         if let Some(a) = audio {
@@ -114,6 +138,7 @@ impl MacVtEncoder {
                 sample_rate,
                 channels,
                 audio_bitrate,
+                c_int::from(realtime),
                 err.as_mut_ptr(),
                 err.len(),
             )
@@ -126,6 +151,8 @@ impl MacVtEncoder {
         }
         Ok(Self {
             handle,
+            realtime,
+            dropped: 0,
             config,
             audio_config: audio,
             frames: 0,
@@ -162,6 +189,10 @@ impl VideoEncoder for MacVtEncoder {
                 err.len(),
             )
         };
+        if rc == 2 {
+            self.dropped += 1; // live capture: writer behind, sample dropped
+            return Ok(());
+        }
         if rc != 0 {
             return Err(EncoderError::MediaFoundation(format!(
                 "videotoolbox write_frame: {}",
@@ -200,6 +231,10 @@ impl VideoEncoder for MacVtEncoder {
                 err.len(),
             )
         };
+        if rc == 2 {
+            self.dropped += 1; // live capture: writer behind, sample dropped
+            return Ok(());
+        }
         if rc != 0 {
             return Err(EncoderError::MediaFoundation(format!(
                 "videotoolbox write_audio: {}",

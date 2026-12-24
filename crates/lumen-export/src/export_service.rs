@@ -8,7 +8,7 @@ use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
 
 use lumen_ir::Canvas;
-use lumen_media::{AudioEncoderConfig, DecodedFrame, EncoderConfig, open_video_encoder};
+use lumen_media::{AudioEncoderConfig, DecodedFrame, EncoderConfig, open_video_encoder_for};
 use lumen_render::{
     FrameComposer, FrameInput, Nv12Frame, OffscreenNv12Pipeline, WebcamOverlay, ZoomState,
 };
@@ -273,7 +273,7 @@ pub(crate) fn run_export_pipeline(
             channels: a.channels,
             bitrate_bps: 192_000,
         });
-        let mut encoder = open_video_encoder(&out_buf, encoder_config, audio_cfg)
+        let mut encoder = open_video_encoder_for(&out_buf, encoder_config, audio_cfg, false)
             .map_err(|e| format!("hardware encoder: {e}"))?;
         let mut audio_cursor = mixed_audio.map(AudioMuxCursor::new);
         let encoder_backend = encoder.backend_label().to_string();

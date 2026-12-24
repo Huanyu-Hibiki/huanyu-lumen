@@ -320,7 +320,7 @@ Demo.lumenproj/
 
 ## 8. 双端录制与语义点查询管线（M3 接入，M0 先行 E1/E2 验证）
 
-- **单调时钟与崩溃安全**：启动时锁定基准 `t0`（Win `QueryPerformanceCounter` / Mac `mach_continuous_time`），每轨记录 `origin_us`；录制期写**分片 MP4** + 遥测每 250ms 刷盘，正常停止时经 LGPL FFmpeg 流拷贝整理并写入 `manifest.json` 全部 SHA-256；意外崩溃后已录分片仍可恢复打开。
+- **单调时钟与崩溃安全**：启动时锁定基准 `t0`（Win `QueryPerformanceCounter` / Mac `mach_continuous_time`），每轨记录 `origin_us`；录制期写**分片 MP4** + 遥测每 250ms 刷盘，正常停止时经原生无损流拷贝整理器（`MfStreamCopyRemuxer` / `MacAvfRemuxer`，LGPL FFmpeg 作为可移植回退，符合 ADR-0005）整理并写入 `manifest.json` 全部 SHA-256；意外崩溃后已录分片仍可恢复打开。
 - **Windows 11**：WGC（`IsCursorCaptureEnabled=false`，浮窗 `WDA_EXCLUDEFROMCAPTURE` 隐身）→ `ID3D11VideoProcessor`（BGRA→NV12）→ Media Foundation Sink Writer 硬编（有界队列 240 帧，5s 丢帧 `>5%` 告警；失败回退 MF 软件 H.264 MFT）；独立 Media Foundation 摄像头 + WASAPI 双音轨；`WH_MOUSE_LL` 输入追踪；`ElementFromPointBuildCache` 语义点查询（节流 `>=100ms`，无名向上最多查 2 层，密码框脱敏，支持按进程禁用）。
 - **macOS 15+**：ScreenCaptureKit（`showsCursor=false`，`SCContentFilter` 排除自身浮窗）+ VideoToolbox 硬编；`AVCaptureSession` 摄像头 + `AVAudioEngine`/SCK 双音轨；`NSEvent` 全局鼠标按键监听 + 指针位置轮询（无需辅助功能即可拿按键，杜绝 `rdev` 丢事件）；`AXUIElementCopyElementAtPosition` 语义点查询（无权限时平滑退化为 L2 点击启发式）。
 

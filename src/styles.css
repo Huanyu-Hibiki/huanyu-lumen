@@ -47,6 +47,41 @@
   --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239aa2b1' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
   --font-ui: "PingFang SC", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+  --tooltip-bg: #1e232d;
+  --tooltip-fg: #f8fafc;
+  --tooltip-border: rgba(255, 255, 255, 0.16);
+  --canvas-tick: rgba(255, 255, 255, 0.16);
+  --canvas-lane-even: #12151a;
+  --canvas-lane-odd: #101318;
+  --canvas-playhead: #f59e0b;
+  --canvas-playhead-glow: rgba(245, 158, 11, 0.75);
+  --canvas-zoom-auto-fill: rgba(56, 189, 248, 0.14);
+  --canvas-zoom-auto-stroke: #38bdf8;
+  --canvas-zoom-auto-text: #bae6fd;
+  --canvas-zoom-manual-fill: rgba(245, 158, 11, 0.2);
+  --canvas-zoom-manual-text: #fde68a;
+  --canvas-chapter-bg: #101216;
+  --canvas-chapter-fill: rgba(245, 158, 11, 0.1);
+  --canvas-chapter-stroke: rgba(245, 158, 11, 0.34);
+  --canvas-main-fill: #1e2430;
+  --canvas-cam-fill: #182625;
+  --canvas-cam-stroke: rgba(45, 212, 191, 0.32);
+  --canvas-cam-text: #ccfbf1;
+  --canvas-audio-fill: #201e1a;
+  --canvas-audio-stroke: rgba(180, 150, 110, 0.3);
+  --canvas-audio-text: #e7e5e4;
+  --canvas-sub-fill: #1a1e26;
+  --canvas-sub-stroke: rgba(148, 163, 184, 0.22);
+  --canvas-sub-text: #d4d8e0;
+  --canvas-ann-fill: rgba(245, 158, 11, 0.12);
+  --canvas-ann-stroke: rgba(245, 158, 11, 0.5);
+  --overlay-bar-bg: rgba(18, 20, 24, 0.92);
+  --overlay-bar-fg: #eceef2;
+  --overlay-bar-border: rgba(255, 255, 255, 0.18);
+  --webcam-bg: #171a21;
+  --webcam-border: rgba(255, 255, 255, 0.85);
+  --webcam-fallback-bg: radial-gradient(circle at 35% 30%, #272d3a, #11141a);
+  --webcam-fallback-fg: #cbd5e1;
 
   font-family: var(--font-ui);
   font-size: 13px;
@@ -101,6 +136,41 @@
   --teleprompter-text: #0f131a;
   --teleprompter-text-shadow: 0 1px 0 rgba(255, 255, 255, 0.55);
   --teleprompter-guide: rgba(180, 83, 9, 0.32);
+  --tooltip-bg: #14171d;
+  --tooltip-fg: #f8fafc;
+  --tooltip-border: transparent;
+  --canvas-tick: rgba(15, 23, 42, 0.22);
+  --canvas-lane-even: #f4f6f9;
+  --canvas-lane-odd: #edf0f4;
+  --canvas-playhead: #d97706;
+  --canvas-playhead-glow: rgba(217, 119, 6, 0.45);
+  --canvas-zoom-auto-fill: rgba(2, 132, 199, 0.1);
+  --canvas-zoom-auto-stroke: #0284c7;
+  --canvas-zoom-auto-text: #075985;
+  --canvas-zoom-manual-fill: rgba(217, 119, 6, 0.16);
+  --canvas-zoom-manual-text: #92400e;
+  --canvas-chapter-bg: #f2f4f8;
+  --canvas-chapter-fill: rgba(217, 119, 6, 0.1);
+  --canvas-chapter-stroke: rgba(180, 83, 9, 0.28);
+  --canvas-main-fill: #ffffff;
+  --canvas-cam-fill: #ecfdf5;
+  --canvas-cam-stroke: rgba(15, 118, 110, 0.38);
+  --canvas-cam-text: #115e59;
+  --canvas-audio-fill: #f5f5f4;
+  --canvas-audio-stroke: rgba(120, 113, 108, 0.35);
+  --canvas-audio-text: #292524;
+  --canvas-sub-fill: #ffffff;
+  --canvas-sub-stroke: rgba(15, 23, 42, 0.16);
+  --canvas-sub-text: #1e293b;
+  --canvas-ann-fill: rgba(217, 119, 6, 0.1);
+  --canvas-ann-stroke: rgba(217, 119, 6, 0.48);
+  --overlay-bar-bg: rgba(247, 248, 250, 0.96);
+  --overlay-bar-fg: #14171d;
+  --overlay-bar-border: rgba(15, 23, 42, 0.18);
+  --webcam-bg: #f1f3f7;
+  --webcam-border: rgba(15, 23, 42, 0.22);
+  --webcam-fallback-bg: radial-gradient(circle at 35% 30%, #ffffff, #e2e6ee);
+  --webcam-fallback-fg: #3f4756;
   --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23434b59' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
 }
 
@@ -479,9 +549,9 @@ select {
 }
 
 .popover-rec-btn {
-  background: #dc2626 !important;
-  border: 1px solid #ef4444 !important;
-  color: #ffffff !important;
+  background: var(--rec-red);
+  border: 1px solid var(--rec-border);
+  color: #ffffff;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -490,7 +560,7 @@ select {
 }
 
 .popover-rec-btn:hover:not(:disabled) {
-  background: #ef4444 !important;
+  filter: brightness(1.08);
 }
 
 .popover-rec-btn .rec-dot {
@@ -1508,9 +1578,9 @@ select {
   visibility: hidden;
   padding: 5px 10px;
   border-radius: 8px;
-  background: #1e232d;
-  color: #f8fafc;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
+  border: 1px solid var(--tooltip-border);
   font-size: 11.5px;
   font-weight: 500;
   line-height: 1.25;
@@ -1526,9 +1596,9 @@ select {
   bottom: -4.5px;
   width: 7px;
   height: 7px;
-  background: #1e232d;
-  border-right: 1px solid rgba(255, 255, 255, 0.16);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+  background: var(--tooltip-bg);
+  border-right: 1px solid var(--tooltip-border);
+  border-bottom: 1px solid var(--tooltip-border);
   transform: translateX(-50%) rotate(45deg);
 }
 
@@ -2998,9 +3068,9 @@ select {
   visibility: hidden;
   padding: 5px 10px;
   border-radius: 8px;
-  background: #1e232d;
-  color: #f8fafc;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
+  border: 1px solid var(--tooltip-border);
   font-size: 12px;
   font-weight: 500;
   line-height: 1.25;
@@ -3016,9 +3086,9 @@ select {
   bottom: -4.5px;
   width: 7px;
   height: 7px;
-  background: #1e232d;
-  border-right: 1px solid rgba(255, 255, 255, 0.16);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+  background: var(--tooltip-bg);
+  border-right: 1px solid var(--tooltip-border);
+  border-bottom: 1px solid var(--tooltip-border);
   transform: translateX(-50%) rotate(45deg);
 }
 
@@ -3353,9 +3423,9 @@ select {
   display: inline-flex;
   align-items: center;
   border-radius: 6px;
-  background: rgba(18, 20, 24, 0.92);
-  border: 1px solid rgba(245, 158, 11, 0.55);
-  color: #fde68a;
+  background: var(--overlay-bar-bg);
+  border: 1px solid var(--lumen-line);
+  color: var(--lumen-text);
   font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
@@ -3377,10 +3447,10 @@ select {
   height: 38px;
   padding: 0 8px 0 14px;
   border-radius: 10px;
-  background: rgba(18, 20, 24, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-  color: #eceef2;
+  background: var(--overlay-bar-bg);
+  border: 1px solid var(--overlay-bar-border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  color: var(--overlay-bar-fg);
   cursor: default;
   z-index: 10;
 }
@@ -3397,23 +3467,23 @@ select {
   gap: 6px;
   height: 26px;
   padding: 0 9px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid var(--overlay-bar-border);
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #eceef2;
+  background: var(--bg-subtle);
+  color: var(--overlay-bar-fg);
   font-size: 12px;
   cursor: pointer;
 }
 
 .rs-bar-cancel:hover {
-  background: rgba(255, 255, 255, 0.16);
+  background: var(--bg-hover);
 }
 
 .rs-bar-cancel kbd {
   padding: 1px 4px;
   border-radius: 4px;
   font-size: 11px;
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--bg-active);
 }
 
 /* Floating Circular Webcam Monitor (?mode=webcam) */
@@ -3433,9 +3503,9 @@ select {
   height: 200px;
   border-radius: 999px;
   overflow: hidden;
-  background: #171a21;
-  border: 2.5px solid rgba(255, 255, 255, 0.85);
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
+  background: var(--webcam-bg);
+  border: 2.5px solid var(--webcam-border);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
   cursor: grab;
 }
 
@@ -3468,15 +3538,15 @@ select {
   justify-content: center;
   gap: 8px;
   padding: 16px;
-  color: #cbd5e1;
-  background: radial-gradient(circle at 35% 30%, #272d3a, #11141a);
+  color: var(--webcam-fallback-fg);
+  background: var(--webcam-fallback-bg);
   text-align: center;
 }
 
 .webcam-fallback-label {
   font-size: 11px;
   line-height: 1.35;
-  color: #cbd5e1;
+  color: var(--webcam-fallback-fg);
 }
 
 .webcam-actions {

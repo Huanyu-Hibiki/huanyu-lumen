@@ -188,10 +188,18 @@ int lumen_mac_ax_probe_point(
     double win_h,
     LumenMacAxResult *out
 ) {
-    if (!out) return 0;
+    // Returns 1 on success, 0 for "no element at point", otherwise the negative
+    // AXError code (e.g. kAXErrorAPIDisabled = -25211) so callers can tell an
+    // unresponsive app or a revoked permission apart from a plain miss.
+    if (!out) return kAXErrorFailure;
     memset(out, 0, sizeof(*out));
-    if (!AXIsProcessTrusted()) return 0;
+    if (!AXIsProcessTrusted()) return kAXErrorAPIDisabled;
 
+    if (win_w <= 0.0 || win_h <= 0.0) {
+        // Require valid window bounds so AX never skips CGRectIntersection and
+        // leaks unclipped Terminal scrollback geometry.
+        return 0;
+    }
     @autoreleasepool {
         mach_timebase_info_data_t tb;
         mach_timebase_info(&tb);
@@ -202,7 +210,9 @@ int lumen_mac_ax_probe_point(
         AXError err = AXUIElementCopyElementAtPosition(sys, (float)lx, (float)ly, &hit);
         CFRelease(sys);
         if (err != kAXErrorSuccess || !hit) {
-            return 0;
+            // `hit` is undefined on failure per documentation: release if the system set it.
+            if (hit) CFRelease(hit);
+            return (err == kAXErrorSuccess) ? 0 : (int)err;
         }
 
         BOOL hasWin = (win_w > 0.0 && win_h > 0.0);

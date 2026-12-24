@@ -39,13 +39,16 @@ pub(crate) fn sync_preview_slot(
         let handle = state.mac_slot.lock().map_err(|e| e.to_string())?.clone();
         if let Some(h) = handle {
             app.run_on_main_thread(move || {
-                if let Err(e) = lumen_render::place_mac_slot_on_main(
-                    &h,
-                    slot.x,
-                    slot.y,
-                    slot.width,
-                    slot.height,
-                ) {
+                // Safety: `main` owns the `NSWindow` and `invalidate()` runs on destroy.
+                if let Err(e) = unsafe {
+                    lumen_render::place_mac_slot_on_main(
+                        &h,
+                        slot.x,
+                        slot.y,
+                        slot.width,
+                        slot.height,
+                    )
+                } {
                     eprintln!("[huanyu-lumen] place_mac_slot_on_main failed: {e}");
                 }
             })
@@ -90,7 +93,8 @@ pub(crate) fn set_preview_slot_hidden(app: &tauri::AppHandle, state: &AppState, 
             && let Some(h) = guard.clone()
         {
             let _ = app.run_on_main_thread(move || {
-                let _ = lumen_render::set_mac_slot_hidden_on_main(&h, hidden);
+                // Safety: `main` owns the `NSWindow` and `invalidate()` runs on destroy.
+                let _ = unsafe { lumen_render::set_mac_slot_hidden_on_main(&h, hidden) };
             });
         }
     }
@@ -103,6 +107,16 @@ pub(crate) fn hide_preview_slot(
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
     set_preview_slot_hidden(&app, &state, true);
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[tauri::command]
+pub(crate) fn show_preview_slot(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    set_preview_slot_hidden(&app, &state, false);
     Ok(())
 }
 
@@ -146,12 +160,15 @@ pub(crate) fn playback_status(
 /// from `current_us` using integer frame-index rounding so repeated steps never drift.
 #[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn step_frame_us(current_us: i64, duration_us: i64, fps: u32, delta_frames: i32) -> i64 {
-    let safe_fps = f64::from(fps.max(1));
-    let safe_dur = duration_us.max(0);
-    let cur_frame = ((current_us.max(0) as f64 / 1_000_000.0) * safe_fps).round() as i64;
-    let next_frame = (cur_frame + i64::from(delta_frames)).max(0);
-    let next_us = ((next_frame as f64 * 1_000_000.0) / safe_fps).round() as i64;
-    next_us.clamp(0, safe_dur)
+    // Integer frame-index rounding (i128 intermediates): no f64 on the TimeUs path,
+    // and repeated single-frame steps land exactly on frame boundaries.
+    let fps = i128::from(fps.max(1));
+    let cur_frame = ((i128::from(current_us.max(0)) * fps) + 500_000) / 1_000_000;
+    let next_frame = (cur_frame + i128::from(delta_frames)).max(0);
+    let next_us = ((next_frame * 1_000_000) + fps / 2) / fps;
+    i64::try_from(next_us)
+        .unwrap_or(i64::MAX)
+        .clamp(0, duration_us.max(0))
 }
 
 #[cfg(any(windows, target_os = "macos"))]

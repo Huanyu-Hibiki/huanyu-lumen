@@ -9,7 +9,8 @@ use tauri::{
 };
 
 use crate::AppState;
-use crate::region_cmds::REGION_LABEL;
+use crate::main_thread::{MAIN_THREAD_TIMEOUT, run_on_main_with_timeout};
+use crate::region_cmds::close_all_region_windows;
 use crate::teleprompter_cmds::{TELEPROMPTER_LABEL, teleprompter_toggle};
 
 pub const HUD_LABEL: &str = "recording-hud";
@@ -32,8 +33,7 @@ pub(crate) fn native_window_handle(win: &WebviewWindow) -> Result<isize, String>
     }
 }
 
-pub(crate) fn monitor_logical_bounds(app: &tauri::AppHandle) -> Option<(f64, f64, f64, f64)> {
-    let m = app.primary_monitor().ok().flatten()?;
+pub(crate) fn monitor_bounds_of(m: &tauri::Monitor) -> (f64, f64, f64, f64) {
     let scale = m.scale_factor();
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
@@ -42,12 +42,19 @@ pub(crate) fn monitor_logical_bounds(app: &tauri::AppHandle) -> Option<(f64, f64
     };
     let pos = m.position();
     let size = m.size();
-    Some((
+    (
         f64::from(pos.x) / scale,
         f64::from(pos.y) / scale,
         f64::from(size.width) / scale,
         f64::from(size.height) / scale,
-    ))
+    )
+}
+
+pub(crate) fn monitor_logical_bounds(app: &tauri::AppHandle) -> Option<(f64, f64, f64, f64)> {
+    app.primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| monitor_bounds_of(&m))
 }
 
 fn compute_bottom_center_pos(
@@ -82,7 +89,7 @@ fn restore_main_window(app: &tauri::AppHandle) {
     }
 }
 
-fn open_webcam_window(app: &tauri::AppHandle) -> Result<(), String> {
+fn open_webcam_window_on_main(app: &tauri::AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(WEBCAM_LABEL) {
         let _ = win.show();
         return Ok(());
@@ -116,13 +123,20 @@ fn open_webcam_window(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+fn open_webcam_window(app: &tauri::AppHandle) -> Result<(), String> {
+    let app_clone = app.clone();
+    run_on_main_with_timeout(app, MAIN_THREAD_TIMEOUT, move || {
+        open_webcam_window_on_main(&app_clone)
+    })
+}
+
 pub(crate) fn close_floating_window(app: &tauri::AppHandle, label: &str) {
     if let Some(win) = app.get_webview_window(label) {
         let _ = win.close();
     }
 }
 
-fn tauri_fallback_displays(app: &tauri::AppHandle) -> Vec<CaptureDisplayInfo> {
+pub(crate) fn tauri_fallback_displays(app: &tauri::AppHandle) -> Vec<CaptureDisplayInfo> {
     let primary_name = app
         .primary_monitor()
         .ok()
@@ -155,10 +169,16 @@ fn tauri_fallback_displays(app: &tauri::AppHandle) -> Vec<CaptureDisplayInfo> {
 }
 
 #[tauri::command]
-pub(crate) fn capture_list_sources(app: tauri::AppHandle) -> Result<CaptureSourceCatalog, String> {
+pub(crate) async fn capture_list_sources(
+    app: tauri::AppHandle,
+) -> Result<CaptureSourceCatalog, String> {
     #[cfg(target_os = "macos")]
     {
-        let mut catalog = lumen_capture::list_capture_sources(std::process::id());
+        let mut catalog = tauri::async_runtime::spawn_blocking(|| {
+            lumen_capture::list_capture_sources(std::process::id())
+        })
+        .await
+        .map_err(|e| e.to_string())?;
         if catalog.displays.is_empty() {
             catalog.displays = tauri_fallback_displays(&app);
         }
@@ -195,7 +215,14 @@ pub(crate) fn resize_hud_anchored_bottom(app: &tauri::AppHandle, expanded: bool)
     let _ = win.set_size(LogicalSize::new(HUD_W, target_h));
     if let (Some(pos), Some(sz)) = (cur_pos, cur_size) {
         let bottom_y = pos.y + sz.height;
-        let min_y = monitor_logical_bounds(app).map_or(24.0, |(_, my, _, _)| my + 24.0);
+        // Anchor against the monitor the HUD actually lives on (not always primary).
+        let min_y = win
+            .current_monitor()
+            .ok()
+            .flatten()
+            .map(|m| monitor_bounds_of(&m))
+            .or_else(|| monitor_logical_bounds(app))
+            .map_or(24.0, |(_, my, _, _)| my + 24.0);
         let next_y = (bottom_y - target_h).max(min_y);
         let _ = win.set_position(LogicalPosition::new(pos.x, next_y));
     }
@@ -214,6 +241,7 @@ pub(crate) async fn hud_set_webcam(app: tauri::AppHandle, open: bool) -> Result<
         Ok(true)
     } else {
         close_floating_window(&app, WEBCAM_LABEL);
+        let _ = app.emit("webcam_closed", serde_json::json!({}));
         Ok(false)
     }
 }
@@ -235,63 +263,75 @@ pub(crate) async fn hud_open(
         .map(|s| (s.default_camera, s.auto_show_teleprompter))
         .unwrap_or((false, false));
 
-    if let Some(main) = app.get_webview_window("main") {
-        let _ = main.hide();
-    }
-
-    if let Some(win) = app.get_webview_window(HUD_LABEL) {
-        resize_hud_anchored_bottom(&app, false);
-        let _ = win.show();
-        let _ = win.set_focus();
-    } else {
-        let mut builder = WebviewWindowBuilder::new(
-            &app,
-            HUD_LABEL,
-            WebviewUrl::App("index.html?mode=hud".into()),
-        )
-        .title("huanyu-lumen · Recording HUD")
-        .inner_size(HUD_W, HUD_COLLAPSED_H)
-        .decorations(false)
-        .transparent(true)
-        .always_on_top(true)
-        .resizable(false)
-        .skip_taskbar(true)
-        .shadow(false)
-        .visible(false);
-        if let Some((x, y)) =
-            compute_bottom_center_pos(&app, HUD_W, HUD_COLLAPSED_H, HUD_BOTTOM_MARGIN)
-        {
-            builder = builder.position(x, y);
+    let app_for_main = app.clone();
+    let res = run_on_main_with_timeout(&app, MAIN_THREAD_TIMEOUT, move || {
+        if let Some(main) = app_for_main.get_webview_window("main") {
+            let _ = main.hide();
         }
-        let win = match builder.build() {
-            Ok(w) => w,
-            Err(e) => {
-                restore_main_window(&app);
+        if let Some(win) = app_for_main.get_webview_window(HUD_LABEL) {
+            resize_hud_anchored_bottom(&app_for_main, false);
+            let _ = win.show();
+            let _ = win.set_focus();
+        } else {
+            let mut builder = WebviewWindowBuilder::new(
+                &app_for_main,
+                HUD_LABEL,
+                WebviewUrl::App("index.html?mode=hud".into()),
+            )
+            .title("huanyu-lumen · Recording HUD")
+            .inner_size(HUD_W, HUD_COLLAPSED_H)
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .resizable(false)
+            .skip_taskbar(true)
+            .shadow(false)
+            .visible(false);
+            if let Some((x, y)) =
+                compute_bottom_center_pos(&app_for_main, HUD_W, HUD_COLLAPSED_H, HUD_BOTTOM_MARGIN)
+            {
+                builder = builder.position(x, y);
+            }
+            let win = match builder.build() {
+                Ok(w) => w,
+                Err(e) => {
+                    restore_main_window(&app_for_main);
+                    return Err(e.to_string());
+                }
+            };
+            if let Err(e) = exclude_window_from_capture(&win) {
+                let _ = win.close();
+                restore_main_window(&app_for_main);
+                return Err(e);
+            }
+            if let Some((x, y)) =
+                compute_bottom_center_pos(&app_for_main, HUD_W, HUD_COLLAPSED_H, HUD_BOTTOM_MARGIN)
+            {
+                let _ = win.set_position(LogicalPosition::new(x, y));
+            }
+            if let Err(e) = win.show() {
+                let _ = win.close();
+                restore_main_window(&app_for_main);
                 return Err(e.to_string());
             }
-        };
-        if let Err(e) = exclude_window_from_capture(&win) {
-            let _ = win.close();
-            restore_main_window(&app);
-            return Err(e);
         }
-        if let Some((x, y)) =
-            compute_bottom_center_pos(&app, HUD_W, HUD_COLLAPSED_H, HUD_BOTTOM_MARGIN)
+        if default_camera && let Err(e) = open_webcam_window_on_main(&app_for_main) {
+            eprintln!("[lumen-hud] webcam bubble open skipped: {e}");
+        }
+        if auto_show_tp
+            && app_for_main
+                .get_webview_window(TELEPROMPTER_LABEL)
+                .is_none()
         {
-            let _ = win.set_position(LogicalPosition::new(x, y));
+            let _ = teleprompter_toggle(app_for_main.clone());
         }
-        if let Err(e) = win.show() {
-            let _ = win.close();
-            restore_main_window(&app);
-            return Err(e.to_string());
+        Ok(())
+    });
+    if let Err(e) = res {
+        if state.timeline.lock().is_ok_and(|g| g.is_some()) {
+            crate::playback_cmds::set_preview_slot_hidden(&app, &state, false);
         }
-    }
-
-    if default_camera && let Err(e) = open_webcam_window(&app) {
-        eprintln!("[lumen-hud] webcam bubble open skipped: {e}");
-    }
-    if auto_show_tp && app.get_webview_window(TELEPROMPTER_LABEL).is_none() {
-        let _ = teleprompter_toggle(app.clone());
+        return Err(e);
     }
     Ok(())
 }
@@ -299,18 +339,26 @@ pub(crate) async fn hud_open(
 #[tauri::command]
 pub(crate) async fn hud_close(
     app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
     show_main: bool,
     navigate_home: Option<bool>,
 ) -> Result<(), String> {
-    close_floating_window(&app, REGION_LABEL);
+    // Never tear down the only stop control while a recording is in flight.
+    crate::capture_state::ensure_idle_for_close(&state.capture.snapshot())?;
+    close_all_region_windows(&app);
     close_floating_window(&app, HUD_LABEL);
     close_floating_window(&app, WEBCAM_LABEL);
+    let _ = app.emit("webcam_closed", serde_json::json!({}));
     if navigate_home.unwrap_or(false) {
         close_floating_window(&app, TELEPROMPTER_LABEL);
+        let _ = app.emit("teleprompter_closed", serde_json::json!({}));
         let _ = app.emit("navigate_home", serde_json::json!({}));
     }
     if show_main {
         restore_main_window(&app);
+        if !navigate_home.unwrap_or(false) && state.timeline.lock().is_ok_and(|g| g.is_some()) {
+            crate::playback_cmds::set_preview_slot_hidden(&app, &state, false);
+        }
     }
     Ok(())
 }
@@ -318,10 +366,12 @@ pub(crate) async fn hud_close(
 /// Closes recording overlays, brings `main` back, and notifies it to open the
 /// newly finalized `.lumenproj` in the editor paused at `00:00.00`.
 pub(crate) fn finish_recording_to_editor(app: &tauri::AppHandle, project_dir: &str) {
-    close_floating_window(app, REGION_LABEL);
+    close_all_region_windows(app);
     close_floating_window(app, HUD_LABEL);
     close_floating_window(app, WEBCAM_LABEL);
     close_floating_window(app, TELEPROMPTER_LABEL);
+    let _ = app.emit("webcam_closed", serde_json::json!({}));
+    let _ = app.emit("teleprompter_closed", serde_json::json!({}));
     restore_main_window(app);
     let _ = app.emit(
         "project_opened",

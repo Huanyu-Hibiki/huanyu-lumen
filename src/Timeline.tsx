@@ -1,8 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t, trackLabel, type Lang } from "./i18n";
 import type { ResolvedTheme } from "./theme";
+import {
+  computeAutoScrollLeft,
+  createDragState,
+  fmtFrameTimecode,
+  readCanvasPalette,
+  stepFrameUs,
+} from "./timelineLogic";
 
 type ZoomOrigin = "semantic_auto" | "user_manual";
 
@@ -38,117 +45,6 @@ const TRACK_H = 28;
 const DRAG_THRESHOLD_PX = 4;
 const SPEED_OPTIONS = [0.5, 1, 1.5, 2];
 const IDLE_TRACK_KINDS = ["main_video", "audio", "zoom", "subtitle"] as const;
-
-interface KindStyle {
-  fill: string;
-  stroke: string;
-  text: string;
-  pill?: boolean;
-}
-
-interface CanvasPalette {
-  bg: string;
-  rulerBg: string;
-  headerBg: string;
-  hairline: string;
-  tick: string;
-  label: string;
-  laneEven: string;
-  laneOdd: string;
-  playhead: string;
-  playheadGlow: string;
-  zoomAuto: KindStyle;
-  zoomManual: KindStyle;
-  chapter: {
-    bg: string;
-    chipFill: string;
-    chipStroke: string;
-    chipBar: string;
-    chipText: string;
-  };
-  kinds: Record<string, KindStyle>;
-}
-
-const DARK_CANVAS: CanvasPalette = {
-  bg: "#0e1014",
-  rulerBg: "#121418",
-  headerBg: "#121418",
-  hairline: "rgba(255,255,255,0.08)",
-  tick: "rgba(255,255,255,0.16)",
-  label: "#9aa2b1",
-  laneEven: "#12151a",
-  laneOdd: "#101318",
-  playhead: "#f59e0b",
-  playheadGlow: "rgba(245,158,11,0.75)",
-  zoomAuto: { fill: "rgba(56,189,248,0.14)", stroke: "#38bdf8", text: "#bae6fd", pill: true },
-  zoomManual: { fill: "rgba(245,158,11,0.20)", stroke: "#f59e0b", text: "#fde68a", pill: true },
-  chapter: {
-    bg: "#101216",
-    chipFill: "rgba(245,158,11,0.10)",
-    chipStroke: "rgba(245,158,11,0.34)",
-    chipBar: "#f59e0b",
-    chipText: "#e2e8f0",
-  },
-  kinds: {
-    main_video: { fill: "#1e2430", stroke: "rgba(255,255,255,0.14)", text: "#e2e8f0" },
-    camera: { fill: "#182625", stroke: "rgba(45,212,191,0.32)", text: "#ccfbf1" },
-    audio: { fill: "#201e1a", stroke: "rgba(180,150,110,0.3)", text: "#e7e5e4" },
-    zoom: { fill: "rgba(245,158,11,0.20)", stroke: "#f59e0b", text: "#fde68a", pill: true },
-    subtitle: { fill: "#1a1e26", stroke: "rgba(148,163,184,0.22)", text: "#d4d8e0" },
-    step: { fill: "rgba(56,189,248,0.12)", stroke: "#38bdf8", text: "#bae6fd" },
-    annotation: { fill: "rgba(245,158,11,0.12)", stroke: "rgba(245,158,11,0.5)", text: "#fde68a" },
-  },
-};
-
-const LIGHT_CANVAS: CanvasPalette = {
-  bg: "#eef0f4",
-  rulerBg: "#f7f8fa",
-  headerBg: "#f7f8fa",
-  hairline: "rgba(15,23,42,0.10)",
-  tick: "rgba(15,23,42,0.22)",
-  label: "#4b5563",
-  laneEven: "#f4f6f9",
-  laneOdd: "#edf0f4",
-  playhead: "#d97706",
-  playheadGlow: "rgba(217,119,6,0.45)",
-  zoomAuto: { fill: "rgba(2,132,199,0.10)", stroke: "#0284c7", text: "#075985", pill: true },
-  zoomManual: { fill: "rgba(217,119,6,0.16)", stroke: "#d97706", text: "#92400e", pill: true },
-  chapter: {
-    bg: "#f2f4f8",
-    chipFill: "rgba(217,119,6,0.10)",
-    chipStroke: "rgba(180,83,9,0.28)",
-    chipBar: "#d97706",
-    chipText: "#14171d",
-  },
-  kinds: {
-    main_video: { fill: "#ffffff", stroke: "rgba(15,23,42,0.18)", text: "#14171d" },
-    camera: { fill: "#ecfdf5", stroke: "rgba(15,118,110,0.38)", text: "#115e59" },
-    audio: { fill: "#f5f5f4", stroke: "rgba(120,113,108,0.35)", text: "#292524" },
-    zoom: { fill: "rgba(217,119,6,0.16)", stroke: "#d97706", text: "#92400e", pill: true },
-    subtitle: { fill: "#ffffff", stroke: "rgba(15,23,42,0.16)", text: "#1e293b" },
-    step: { fill: "rgba(2,132,199,0.10)", stroke: "#0284c7", text: "#075985" },
-    annotation: { fill: "rgba(217,119,6,0.10)", stroke: "rgba(217,119,6,0.48)", text: "#92400e" },
-  },
-};
-
-function fmtFrameTimecode(us: number, fps: number): string {
-  const safeFps = Math.max(1, Math.round(fps));
-  const totalFrames = Math.max(0, Math.round((Math.max(0, us) / 1e6) * safeFps));
-  const frames = totalFrames % safeFps;
-  const totalSecs = Math.floor(totalFrames / safeFps);
-  const secs = totalSecs % 60;
-  const mins = Math.floor(totalSecs / 60) % 60;
-  const hours = Math.floor(totalSecs / 3600);
-  return `${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}:${String(frames).padStart(2, "0")}`;
-}
-
-function stepFrameUs(currentUs: number, durationUs: number, fps: number, delta: number): number {
-  const safeFps = Math.max(1, Math.round(fps));
-  const curFrame = Math.round((Math.max(0, currentUs) / 1e6) * safeFps);
-  const nextFrame = Math.max(0, curFrame + delta);
-  const nextUs = Math.round((nextFrame * 1e6) / safeFps);
-  return Math.max(0, Math.min(Math.max(0, durationUs), nextUs));
-}
 
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
@@ -215,7 +111,10 @@ export function Timeline({
   const scrollRef = useRef<HTMLDivElement>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const dragRef = useRef<{ id: string; trackKind: string; startX: number } | null>(null);
+  const clockTextRef = useRef<HTMLSpanElement>(null);
+  const dragStateRef = useRef(
+    createDragState<{ id: string; trackKind: string; startX: number }>(),
+  );
   const [state, setState] = useState<TimelineStateJson | null>(null);
   const [selected, setSelected] = useState<{
     id: string;
@@ -223,30 +122,58 @@ export function Timeline({
     speed: number;
     origin?: ZoomOrigin;
   } | null>(null);
-  const [playhead, setPlayhead] = useState(0);
   const [paused, setPaused] = useState(true);
   const [busy, setBusy] = useState(false);
   const [pointerCursor, setPointerCursor] = useState(false);
   const [viewport, setViewport] = useState({ w: 800, h: 196 });
   const [scrollPos, setScrollPos] = useState({ left: 0, top: 0 });
   const playheadRef = useRef(0);
+  const pausedRef = useRef(true);
   const stateRef = useRef<TimelineStateJson | null>(null);
   const viewportWRef = useRef(800);
+  const scrollLeftRef = useRef(0);
+  const drawRef = useRef<() => void>(() => {});
+  const rafRef = useRef<number | null>(null);
   const fps = Math.max(1, Math.round(state?.ir?.canvas?.fps ?? 60));
   const fpsRef = useRef(fps);
-  playheadRef.current = playhead;
+  pausedRef.current = paused;
   stateRef.current = state;
   viewportWRef.current = viewport.w;
+  scrollLeftRef.current = scrollPos.left;
   fpsRef.current = fps;
+
+  const palette = useMemo(() => {
+    const cs =
+      typeof document !== "undefined" ? window.getComputedStyle(document.documentElement) : null;
+    return readCanvasPalette(theme, (name) => cs?.getPropertyValue(name) ?? "");
+  }, [theme]);
+
+  const scheduleDraw = useCallback(() => {
+    if (rafRef.current !== null) return;
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = null;
+      drawRef.current();
+    });
+  }, []);
+
+  const updatePlayheadVisual = useCallback(
+    (us: number) => {
+      const clamped = Math.max(0, us);
+      playheadRef.current = clamped;
+      if (clockTextRef.current) {
+        clockTextRef.current.textContent = fmtFrameTimecode(clamped, fpsRef.current);
+      }
+      scheduleDraw();
+    },
+    [scheduleDraw],
+  );
 
   const ensurePlayheadVisible = useCallback((us: number) => {
     const el = scrollRef.current;
     if (!el) return;
-    const px = HEADER_W + (Math.max(0, us) / 1e6) * PPS - el.scrollLeft;
-    if (px < HEADER_W + 24) {
-      el.scrollLeft = Math.max(0, (us / 1e6) * PPS - 40);
-    } else if (px > viewportWRef.current - 40) {
-      el.scrollLeft = Math.max(0, (us / 1e6) * PPS - (viewportWRef.current - HEADER_W - 60));
+    const target = computeAutoScrollLeft(us, el.scrollLeft, viewportWRef.current, HEADER_W, PPS);
+    if (target !== null) {
+      el.scrollLeft = target;
     }
   }, []);
 
@@ -256,8 +183,8 @@ export function Timeline({
       const curFps = fpsRef.current;
       const nextUs = stepFrameUs(playheadRef.current, dur, curFps, delta);
       setPaused(true);
-      setPlayhead(nextUs);
-      playheadRef.current = nextUs;
+      pausedRef.current = true;
+      updatePlayheadVisual(nextUs);
       ensurePlayheadVisible(nextUs);
       void invoke<{ position_us: number; paused: boolean }>("playback_step_frame", {
         deltaFrames: delta,
@@ -265,7 +192,7 @@ export function Timeline({
       })
         .then((res) => {
           if (res && typeof res.position_us === "number") {
-            setPlayhead(res.position_us);
+            updatePlayheadVisual(res.position_us);
             setPaused(res.paused);
           }
         })
@@ -273,7 +200,7 @@ export function Timeline({
           void invoke("playback_seek", { tUs: nextUs }).catch(() => {});
         });
     },
-    [ensurePlayheadVisible],
+    [ensurePlayheadVisible, updatePlayheadVisual],
   );
 
   const refresh = useCallback(async () => {
@@ -285,30 +212,65 @@ export function Timeline({
     ]);
     if (s) setState(s);
     if (pb) {
-      setPlayhead(Math.max(0, pb.position_us));
+      updatePlayheadVisual(pb.position_us);
       setPaused(pb.paused);
+      pausedRef.current = pb.paused;
     }
-  }, []);
+  }, [updatePlayheadVisual]);
 
   useEffect(() => {
     void refresh();
   }, [refresh, refreshKey]);
 
   useEffect(() => {
-    const unlistenPlayhead = listen<number>("playhead", (e) => setPlayhead(e.payload)).catch(
-      () => () => {},
-    );
-    const unlistenState = listen<{ position_us: number; paused: boolean }>(
-      "playback_state",
-      (e) => {
-        setPlayhead(Math.max(0, e.payload.position_us));
-        setPaused(e.payload.paused);
-      },
-    ).catch(() => () => {});
-    return () => {
-      void unlistenPlayhead.then((off) => off());
-      void unlistenState.then((off) => off());
+    let disposed = false;
+    const unsubs: (() => void)[] = [];
+    const sub = (p: Promise<() => void>) => {
+      void p
+        .then((fn) => {
+          if (disposed) fn();
+          else unsubs.push(fn);
+        })
+        .catch(() => {});
     };
+    // Update playhead clock + canvas via rAF (never re-renders React tree at 10 Hz).
+    sub(
+      listen<number>("playhead", (e) => {
+        const next = Math.max(0, e.payload);
+        updatePlayheadVisual(next);
+        if (!pausedRef.current) {
+          ensurePlayheadVisible(next);
+        }
+      }),
+    );
+    sub(
+      listen<{ position_us: number; paused: boolean }>("playback_state", (e) => {
+        const next = Math.max(0, e.payload.position_us);
+        pausedRef.current = e.payload.paused;
+        setPaused(e.payload.paused);
+        updatePlayheadVisual(next);
+        if (!e.payload.paused) {
+          ensurePlayheadVisible(next);
+        }
+      }),
+    );
+    return () => {
+      disposed = true;
+      for (const fn of unsubs) fn();
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [ensurePlayheadVisible, updatePlayheadVisual]);
+
+  // Clear stale drag state if the user releases the pointer outside the canvas.
+  useEffect(() => {
+    const onWindowMouseUp = () => {
+      dragStateRef.current.cancel();
+    };
+    window.addEventListener("mouseup", onWindowMouseUp);
+    return () => window.removeEventListener("mouseup", onWindowMouseUp);
   }, []);
 
   // Spacebar toggles play/pause; ArrowLeft / ArrowRight step single frames (Shift: ±10).
@@ -368,7 +330,7 @@ export function Timeline({
   }, [viewport]);
 
   // Draw only the visible slice of the timeline inside the viewport canvas.
-  useEffect(() => {
+  const drawTimeline = useCallback(() => {
     const cv = canvasRef.current;
     if (!cv) return;
     const ctx = cv.getContext("2d");
@@ -376,7 +338,7 @@ export function Timeline({
     const dpr = window.devicePixelRatio || 1;
     const { w: vw, h: vh } = viewport;
     const { left: sx, top: sy } = scrollPos;
-    const pal = theme === "light" ? LIGHT_CANVAS : DARK_CANVAS;
+    const pal = palette;
     const { stepSegments, chapterH, tracksTop, laneTracks } = getTimelineLayout(state);
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -460,7 +422,7 @@ export function Timeline({
     ctx.restore();
 
     const drawPlayhead = () => {
-      const px = HEADER_W + (Math.max(0, playhead) / 1e6) * PPS - sx;
+      const px = HEADER_W + (Math.max(0, playheadRef.current) / 1e6) * PPS - sx;
       if (px >= HEADER_W && px <= vw) {
         ctx.save();
         ctx.strokeStyle = pal.playhead;
@@ -593,7 +555,12 @@ export function Timeline({
 
     drawHeaderColumn(laneTracks.map((tr) => tr.kind));
     drawPlayhead();
-  }, [state, selected, playhead, viewport, scrollPos, lang, theme]);
+  }, [state, selected, viewport, scrollPos, lang, palette]);
+
+  drawRef.current = drawTimeline;
+  useEffect(() => {
+    drawTimeline();
+  }, [drawTimeline]);
 
   const hitTest = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!state) return null;
@@ -660,13 +627,13 @@ export function Timeline({
     }
     if (hit.chapter) {
       void invoke("playback_seek", { tUs: hit.seg.timeline_x_us }).catch(() => {});
-      setPlayhead(hit.seg.timeline_x_us);
+      updatePlayheadVisual(hit.seg.timeline_x_us);
       setSelected({ id: hit.seg.id, trackKind: "step", speed: 1 });
       return;
     }
     if (hit.ruler) {
       void invoke("playback_seek", { tUs: hit.tUs }).catch(() => {});
-      setPlayhead(hit.tUs);
+      updatePlayheadVisual(hit.tUs);
       return;
     }
     setSelected({
@@ -676,16 +643,15 @@ export function Timeline({
       origin: hit.seg.origin,
     });
     if (hit.track.kind === "main_video") {
-      dragRef.current = { id: hit.seg.id, trackKind: hit.track.kind, startX: hit.contentX };
+      dragStateRef.current.start({ id: hit.seg.id, trackKind: hit.track.kind, startX: hit.contentX });
     }
   };
 
   const onMouseUp = async (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const drag = dragRef.current;
-    dragRef.current = null;
+    const drag = dragStateRef.current.take();
     if (!drag || drag.trackKind !== "main_video") return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const dropPx = e.clientX - rect.left - HEADER_W + scrollPos.left;
+    const dropPx = e.clientX - rect.left - HEADER_W + scrollLeftRef.current;
     if (dropPx < 0 || Math.abs(dropPx - drag.startX) < DRAG_THRESHOLD_PX) return;
     await run(
       invoke("timeline_move_at_px", {
@@ -779,7 +745,7 @@ export function Timeline({
           </button>
         </div>
         <span className="timeline-clock mono">
-          {fmtFrameTimecode(Math.max(0, playhead), fps)}{" "}
+          <span ref={clockTextRef}>{fmtFrameTimecode(playheadRef.current, fps)}</span>{" "}
           <span className="timeline-clock-total">
             / {fmtFrameTimecode(state?.duration_us ?? 0, fps)}
           </span>
@@ -789,12 +755,8 @@ export function Timeline({
           type="button"
           className="tl-ghost-btn has-tooltip"
           aria-label={t(lang, "splitBtnTip")}
-          onClick={() =>
-            void run(
-              playhead >= 0 ? invoke("timeline_split", { tUs: playhead }) : Promise.resolve(),
-            )
-          }
-          disabled={busy || !state || state.duration_us <= 0 || playhead < 0}
+          onClick={() => void run(invoke("timeline_split", { tUs: playheadRef.current }))}
+          disabled={busy || !state || state.duration_us <= 0}
         >
           {t(lang, "splitBtn")}
           <span className="ui-tooltip" role="tooltip">

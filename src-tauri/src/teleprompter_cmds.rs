@@ -44,8 +44,10 @@ pub(crate) fn teleprompter_status(app: tauri::AppHandle) -> Result<TeleprompterS
 
 #[tauri::command]
 pub(crate) fn teleprompter_toggle(app: tauri::AppHandle) -> Result<TeleprompterStatus, String> {
+    use tauri::Emitter as _;
     if let Some(win) = app.get_webview_window(TELEPROMPTER_LABEL) {
         let _ = win.close();
+        let _ = app.emit("teleprompter_closed", serde_json::json!({}));
         return Ok(TeleprompterStatus {
             open: false,
             capture_excluded: false,
@@ -87,8 +89,10 @@ pub(crate) fn teleprompter_toggle(app: tauri::AppHandle) -> Result<TeleprompterS
 
 #[tauri::command]
 pub(crate) fn teleprompter_close(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Emitter as _;
     if let Some(win) = app.get_webview_window(TELEPROMPTER_LABEL) {
         let _ = win.close();
     }
+    let _ = app.emit("teleprompter_closed", serde_json::json!({}));
     Ok(())
 }
