@@ -451,7 +451,11 @@ export function Timeline({
       ctx.moveTo(rx, tracksTop - 6);
       ctx.lineTo(rx, tracksTop);
       ctx.stroke();
-      ctx.fillText(`${sec}s`, rx + 7, chapterH + 14.5);
+      const lbl = `${sec}s`;
+      const textW = ctx.measureText(lbl).width;
+      if (rx + 7 + textW <= vw - 6) {
+        ctx.fillText(lbl, rx + 7, chapterH + 14.5);
+      }
     }
     ctx.restore();
 
@@ -710,7 +714,7 @@ export function Timeline({
   const isMainSelected = selected?.trackKind === "main_video";
 
   const hintText = (() => {
-    if (!selected) return t(lang, "dragHint");
+    if (!selected) return "";
     if (selected.trackKind === "zoom") {
       const originKey =
         selected.origin === "semantic_auto" ? "zoomOriginAuto" : "zoomOriginManual";
@@ -724,7 +728,8 @@ export function Timeline({
       <div className="timeline-toolbar">
         <button
           type="button"
-          className="play-btn"
+          className="play-btn has-tooltip"
+          aria-label={paused ? t(lang, "playTip") : t(lang, "pauseTip")}
           onClick={() => {
             void invoke<boolean>("playback_toggle_pause")
               .then(setPaused)
@@ -732,39 +737,45 @@ export function Timeline({
           }}
         >
           {paused ? (
-            <svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
-              <path d="M3 2l7 4-7 4V2z" />
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+              <path d="M3.5 2L10.5 6L3.5 10V2Z" />
             </svg>
           ) : (
-            <svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
-              <rect x="2.5" y="2" width="2.5" height="8" rx="0.6" />
-              <rect x="7" y="2" width="2.5" height="8" rx="0.6" />
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+              <rect x="2.5" y="2" width="2.4" height="8" rx="0.6" />
+              <rect x="7.1" y="2" width="2.4" height="8" rx="0.6" />
             </svg>
           )}
-          {paused ? t(lang, "playBtn") : t(lang, "pauseBtn")}
+          <span className="ui-tooltip" role="tooltip">
+            {paused ? t(lang, "playTip") : t(lang, "pauseTip")}
+          </span>
         </button>
         <div className="frame-step-group" role="group" aria-label={t(lang, "frameStepGroupLabel")}>
           <button
             type="button"
-            className="frame-step-btn"
+            className="frame-step-btn has-tooltip"
             aria-label={t(lang, "frameStepPrev")}
-            title={t(lang, "frameStepPrev")}
             onClick={() => stepFrames(-1)}
           >
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
               <path d="M4 3.5v9M11.5 3.5L6.5 8l5 4.5" />
             </svg>
+            <span className="ui-tooltip" role="tooltip">
+              {t(lang, "frameStepPrev")}
+            </span>
           </button>
           <button
             type="button"
-            className="frame-step-btn"
+            className="frame-step-btn has-tooltip"
             aria-label={t(lang, "frameStepNext")}
-            title={t(lang, "frameStepNext")}
             onClick={() => stepFrames(1)}
           >
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
               <path d="M12 3.5v9M4.5 3.5L9.5 8l-5 4.5" />
             </svg>
+            <span className="ui-tooltip" role="tooltip">
+              {t(lang, "frameStepNext")}
+            </span>
           </button>
         </div>
         <span className="timeline-clock mono">
@@ -775,16 +786,25 @@ export function Timeline({
         </span>
         <span className="toolbar-sep" aria-hidden="true" />
         <button
+          type="button"
+          className="tl-ghost-btn has-tooltip"
+          aria-label={t(lang, "splitBtnTip")}
           onClick={() =>
             void run(
               playhead >= 0 ? invoke("timeline_split", { tUs: playhead }) : Promise.resolve(),
             )
           }
-          disabled={busy || playhead < 0}
+          disabled={busy || !state || state.duration_us <= 0 || playhead < 0}
         >
           {t(lang, "splitBtn")}
+          <span className="ui-tooltip" role="tooltip">
+            {t(lang, "splitBtnTip")}
+          </span>
         </button>
         <button
+          type="button"
+          className="tl-ghost-btn has-tooltip"
+          aria-label={t(lang, "deleteBtnTip")}
           onClick={() =>
             void run(
               selected ? invoke("timeline_delete", { segmentId: selected.id }) : Promise.resolve(),
@@ -793,6 +813,9 @@ export function Timeline({
           disabled={busy || !selected}
         >
           {t(lang, "deleteBtn")}
+          <span className="ui-tooltip" role="tooltip">
+            {t(lang, "deleteBtnTip")}
+          </span>
         </button>
         {isMainSelected && (
           <label className="topbar-label">
@@ -815,18 +838,22 @@ export function Timeline({
           </label>
         )}
         <button
+          type="button"
+          className="tl-ghost-btn"
           onClick={() => void run(invoke("timeline_undo"))}
           disabled={busy || !state || state.undo_depth === 0}
         >
           {t(lang, "undoBtn")}
         </button>
         <button
+          type="button"
+          className="tl-ghost-btn"
           onClick={() => void run(invoke("timeline_redo"))}
           disabled={busy || !state || !state.can_redo}
         >
           {t(lang, "redoBtn")}
         </button>
-        <span className="timeline-hint">{hintText}</span>
+        {hintText && <span className="timeline-hint">{hintText}</span>}
       </div>
       <div
         className="timeline-scroll"

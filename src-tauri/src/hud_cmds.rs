@@ -15,8 +15,8 @@ use crate::teleprompter_cmds::{TELEPROMPTER_LABEL, teleprompter_toggle};
 pub const HUD_LABEL: &str = "recording-hud";
 pub const WEBCAM_LABEL: &str = "webcam-bubble";
 
-pub(crate) const HUD_W: f64 = 620.0;
-pub(crate) const HUD_COLLAPSED_H: f64 = 80.0;
+pub(crate) const HUD_W: f64 = 568.0;
+pub(crate) const HUD_COLLAPSED_H: f64 = 112.0;
 pub(crate) const HUD_EXPANDED_H: f64 = 380.0;
 const HUD_BOTTOM_MARGIN: f64 = 32.0;
 const WEBCAM_SIZE: f64 = 224.0;

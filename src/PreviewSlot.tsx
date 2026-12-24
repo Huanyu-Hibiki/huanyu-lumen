@@ -1,6 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
-import { t, type Lang } from "./i18n";
+import { listen } from "@tauri-apps/api/event";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  AnnotationOverlay,
+  AnnotationStyleBar,
+  type ActiveAnnotation,
+} from "./AnnotationOverlay";
+import type { Lang } from "./i18n";
 
 export type CanvasTool = "zoom" | "mosaic" | "blur" | "highlight" | "arrow";
 
@@ -11,26 +17,96 @@ interface Marquee {
   y1: number;
 }
 
+const DEMO_ANNOTATIONS: ActiveAnnotation[] = [
+  {
+    id: "ann_demo_1",
+    kind: "highlight",
+    slot_rect: [0.14, 0.20, 0.36, 0.32],
+    color: "#f59e0b",
+    strength: 0.45,
+    source_start_us: 0,
+    source_end_us: 5_000_000,
+  },
+  {
+    id: "ann_demo_2",
+    kind: "arrow",
+    slot_rect: [0.74, 0.68, 0.54, 0.44],
+    color: "#ef4444",
+    strength: 0.72,
+    source_start_us: 0,
+    source_end_us: 5_000_000,
+  },
+];
+
 /**
- * The transparent 16:9 hole whose rect is mirrored by the native child HWND
- * beneath the WebView2 (E5' channel (a1)). Pointer drag >= 12 px on the slot
- * creates a `user_manual` zoom cue or a Tier 2 annotation anchored in Source Time.
+ * The transparent 16:9 hole whose rect is mirrored by the native surface
+ * beneath the WebView. Pointer drag >= 12 px on empty space creates a locked
+ * manual zoom cue or Tier 2 annotation anchored in Source Time; existing
+ * annotations can be selected, moved, resized, restyled, and deleted in place.
  */
 export function PreviewSlot({
   lang,
   tool = "zoom",
-  toolLabel,
+  refreshKey = 0,
   onZoomAdded,
+  onSelectionChange,
 }: {
   lang: Lang;
   tool?: CanvasTool;
-  toolLabel: string;
+  refreshKey?: number;
   onZoomAdded?: () => void;
+  onSelectionChange?: (hasSelection: boolean) => void;
 }) {
+  const isPreviewAnnotation =
+    new URLSearchParams(window.location.search).get("preview") === "annotation";
   const stageRef = useRef<HTMLDivElement>(null);
   const slotRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<Marquee | null>(null);
+  const lastFetchRef = useRef(0);
   const [marquee, setMarquee] = useState<Marquee | null>(null);
+  const [annotations, setAnnotations] = useState<ActiveAnnotation[]>(
+    isPreviewAnnotation ? DEMO_ANNOTATIONS : [],
+  );
+  const [selectedId, setSelectedId] = useState<string | null>(
+    isPreviewAnnotation ? "ann_demo_1" : null,
+  );
+  const [staticFallback, setStaticFallback] = useState(isPreviewAnnotation);
+
+  const fetchAnnotations = useCallback(async () => {
+    try {
+      const list = await invoke<ActiveAnnotation[]>("timeline_active_annotations");
+      if (Array.isArray(list)) {
+        setAnnotations(list);
+        setStaticFallback(false);
+        setSelectedId((prev) => (prev && list.some((a) => a.id === prev) ? prev : null));
+      }
+    } catch {
+      if (isPreviewAnnotation) {
+        setStaticFallback(true);
+      }
+    }
+  }, [isPreviewAnnotation]);
+
+  useEffect(() => {
+    void fetchAnnotations();
+  }, [fetchAnnotations, refreshKey]);
+
+  useEffect(() => {
+    const throttledFetch = () => {
+      const now = Date.now();
+      if (now - lastFetchRef.current < 125) return;
+      lastFetchRef.current = now;
+      void fetchAnnotations();
+    };
+    const offPlayhead = listen("playhead", throttledFetch).catch(() => () => {});
+    const offState = listen("playback_state", () => {
+      void fetchAnnotations();
+    }).catch(() => () => {});
+    return () => {
+      void offPlayhead.then((fn) => fn());
+      void offState.then((fn) => fn());
+    };
+  }, [fetchAnnotations]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -61,7 +137,6 @@ export function PreviewSlot({
         if (slot.style.width !== nextW) slot.style.width = nextW;
         if (slot.style.height !== nextH) slot.style.height = nextH;
       } catch {
-        // Mirror backend 16:9 stage fit when running outside the Tauri shell.
         const availW = Math.max(160, stage.clientWidth - 48);
         const availH = Math.max(90, stage.clientHeight - 40);
         const aspect = 16 / 9;
@@ -88,6 +163,81 @@ export function PreviewSlot({
       window.removeEventListener("resize", sync);
     };
   }, []);
+
+  const handleDeleteSelected = useCallback(async () => {
+    if (!selectedId) return;
+    const id = selectedId;
+    setSelectedId(null);
+    setAnnotations((prev) => prev.filter((a) => a.id !== id));
+    try {
+      await invoke("timeline_delete", { segmentId: id });
+      await fetchAnnotations();
+      onZoomAdded?.();
+    } catch {
+      // Static browser preview fallback already removed locally.
+    }
+  }, [selectedId, fetchAnnotations, onZoomAdded]);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "Escape") {
+        setSelectedId(null);
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        void handleDeleteSelected();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedId, handleDeleteSelected]);
+
+  const handleCommitRect = useCallback(
+    (id: string, rect: [number, number, number, number]) => {
+      setAnnotations((prev) => prev.map((a) => (a.id === id ? { ...a, slot_rect: rect } : a)));
+      void invoke("timeline_update_annotation", {
+        segmentId: id,
+        rect,
+        color: null,
+        strength: null,
+      })
+        .then(async () => {
+          await fetchAnnotations();
+          onZoomAdded?.();
+        })
+        .catch(() => {});
+    },
+    [fetchAnnotations, onZoomAdded],
+  );
+
+  const handleUpdateStyle = useCallback(
+    (patch: { color?: string; strength?: number }) => {
+      if (!selectedId) return;
+      setAnnotations((prev) => prev.map((a) => (a.id === selectedId ? { ...a, ...patch } : a)));
+      void invoke("timeline_update_annotation", {
+        segmentId: selectedId,
+        rect: null,
+        color: patch.color ?? null,
+        strength: patch.strength ?? null,
+      })
+        .then(async () => {
+          await fetchAnnotations();
+          onZoomAdded?.();
+        })
+        .catch(() => {});
+    },
+    [selectedId, fetchAnnotations, onZoomAdded],
+  );
 
   const localPos = (e: React.PointerEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -124,19 +274,28 @@ export function PreviewSlot({
     const r = e.currentTarget.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return;
     if (tool === "arrow") {
-      if (Math.hypot(m.x1 - m.x0, m.y1 - m.y0) < 12) return;
+      if (Math.hypot(m.x1 - m.x0, m.y1 - m.y0) < 12) {
+        setSelectedId(null);
+        return;
+      }
       const rect: [number, number, number, number] = [
         m.x0 / r.width,
         m.y0 / r.height,
         m.x1 / r.width,
         m.y1 / r.height,
       ];
-      await invoke("timeline_add_annotation", {
-        kind: "arrow",
-        rect,
-        color: "#ef4444",
-        strength: 0.7,
-      }).catch(() => {});
+      try {
+        const res = await invoke<{ segment_id?: string }>("timeline_add_annotation", {
+          kind: "arrow",
+          rect,
+          color: "#ef4444",
+          strength: 0.45,
+        });
+        await fetchAnnotations();
+        if (res?.segment_id) setSelectedId(res.segment_id);
+      } catch {
+        // Static preview fallback.
+      }
       onZoomAdded?.();
       return;
     }
@@ -144,7 +303,10 @@ export function PreviewSlot({
     const top = Math.min(m.y0, m.y1);
     const width = Math.abs(m.x1 - m.x0);
     const height = Math.abs(m.y1 - m.y0);
-    if (width < 12 || height < 12) return;
+    if (width < 12 || height < 12) {
+      setSelectedId(null);
+      return;
+    }
     const rect: [number, number, number, number] = [
       left / r.width,
       top / r.height,
@@ -152,18 +314,32 @@ export function PreviewSlot({
       height / r.height,
     ];
     if (tool === "zoom") {
+      setSelectedId(null);
       await invoke("timeline_add_manual_zoom", { rect }).catch(() => {});
     } else {
       const color = tool === "highlight" ? "#22c55e" : "#f59e0b";
-      await invoke("timeline_add_annotation", {
-        kind: tool,
-        rect,
-        color,
-        strength: tool === "mosaic" || tool === "blur" ? 0.75 : 0.7,
-      }).catch(() => {});
+      const strength = tool === "mosaic" || tool === "blur" ? 0.75 : 0.45;
+      try {
+        const res = await invoke<{ segment_id?: string }>("timeline_add_annotation", {
+          kind: tool,
+          rect,
+          color,
+          strength,
+        });
+        await fetchAnnotations();
+        if (res?.segment_id) setSelectedId(res.segment_id);
+      } catch {
+        // Static preview fallback.
+      }
     }
     onZoomAdded?.();
   };
+
+  const selectedAnnotation = annotations.find((a) => a.id === selectedId) ?? null;
+
+  useEffect(() => {
+    onSelectionChange?.(Boolean(selectedAnnotation));
+  }, [selectedAnnotation, onSelectionChange]);
 
   const boxStyle = marquee
     ? {
@@ -176,20 +352,16 @@ export function PreviewSlot({
 
   return (
     <div className="stage" ref={stageRef}>
-      <div className="stage-tool-pill" aria-live="polite">
-        <span className="stage-tool-dot" aria-hidden="true" />
-        <span>
-          {t(lang, "canvasActiveToolPrefix")}：{toolLabel}
-        </span>
-        <span className="stage-tool-sep" aria-hidden="true">
-          ·
-        </span>
-        <span className="stage-tool-gesture">
-          {t(lang, tool === "zoom" ? "canvasActiveGestureZoom" : "canvasActiveGestureAnnotate")}
-        </span>
-      </div>
+      {selectedAnnotation && (
+        <AnnotationStyleBar
+          lang={lang}
+          annotation={selectedAnnotation}
+          onUpdateStyle={handleUpdateStyle}
+          onDelete={() => void handleDeleteSelected()}
+        />
+      )}
       <div
-        className="slot"
+        className={`slot${staticFallback ? " preview-backdrop" : ""}`}
         ref={slotRef}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -203,6 +375,13 @@ export function PreviewSlot({
         <span className="slot-tick tr" aria-hidden="true" />
         <span className="slot-tick bl" aria-hidden="true" />
         <span className="slot-tick br" aria-hidden="true" />
+        <AnnotationOverlay
+          annotations={annotations}
+          selectedId={selectedId}
+          staticPreview={staticFallback}
+          onSelect={setSelectedId}
+          onCommitRect={handleCommitRect}
+        />
         {marquee &&
           (tool === "arrow" ? (
             <svg

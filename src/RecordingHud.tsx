@@ -90,6 +90,7 @@ function fmtElapsed(secs: number): string {
 export function RecordingHud() {
   const { setMode: setThemeMode } = useTheme();
   const isPreviewSources = new URLSearchParams(window.location.search).get("preview") === "sources";
+  const isPreviewTooltip = new URLSearchParams(window.location.search).get("preview") === "tooltip";
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_HUD_SETTINGS);
   const [catalog, setCatalog] = useState<CaptureSourceCatalog>(
     isPreviewSources ? PREVIEW_CATALOG : { displays: [], windows: [] },
@@ -408,7 +409,7 @@ export function RecordingHud() {
   }
 
   return (
-    <div className="vf-root">
+    <div className={`vf-root${sourceMenuOpen ? " drawer-open" : ""}`}>
       {error && (
         <div className="vf-error" role="alert">
           {error}
@@ -455,7 +456,9 @@ export function RecordingHud() {
                   <span className="vf-source-row-dims mono">
                     {d.width}×{d.height}
                   </span>
-                  {active && <span className="vf-active-led" aria-hidden="true" />}
+                  <span className="vf-active-slot" aria-hidden="true">
+                    {active && <span className="vf-active-led" />}
+                  </span>
                 </button>
               );
             })}
@@ -503,7 +506,9 @@ export function RecordingHud() {
                       <span className="vf-source-row-dims mono">
                         {w.width}×{w.height}
                       </span>
-                      {active && <span className="vf-active-led" aria-hidden="true" />}
+                      <span className="vf-active-slot" aria-hidden="true">
+                        {active && <span className="vf-active-led" />}
+                      </span>
                     </button>
                   );
                 })
@@ -531,6 +536,7 @@ export function RecordingHud() {
             type="button"
             className={`vf-source-trigger${sourceMenuOpen ? " open" : ""}`}
             disabled={recording || finalizing}
+            aria-label={t(lang, "hudSourceLabel")}
             aria-expanded={sourceMenuOpen}
             onClick={() => void setMenuOpenSynced(!sourceMenuOpen)}
           >
@@ -554,14 +560,16 @@ export function RecordingHud() {
             <svg className="vf-chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
               <path d={sourceMenuOpen ? "M6 9l6 6 6-6" : "M6 15l6-6 6 6"} />
             </svg>
+            <span className="vf-tooltip align-left" role="tooltip">
+              {t(lang, "hudSourceLabel")}
+            </span>
           </button>
 
           <button
             type="button"
-            className={`vf-switch${selected.target.kind === "region" ? " active" : ""}`}
+            className={`vf-switch${selected.target.kind === "region" ? " active" : ""}${isPreviewTooltip ? " preview-hover" : ""}`}
             disabled={recording || finalizing}
             aria-label={t(lang, "hudRegionSelectBtn")}
-            title={t(lang, "hudRegionSelectBtn")}
             onClick={() => void onOpenRegionSelector()}
           >
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
@@ -569,6 +577,9 @@ export function RecordingHud() {
               <circle cx="12" cy="12" r="2" />
             </svg>
             <span className="vf-led" aria-hidden="true" />
+            <span className={`vf-tooltip${isPreviewTooltip ? " force-show" : ""}`} role="tooltip">
+              {t(lang, "hudRegionSelectBtn")}
+            </span>
           </button>
         </div>
 
@@ -580,7 +591,6 @@ export function RecordingHud() {
             className={`vf-switch${mic ? " active" : ""}`}
             aria-label={t(lang, "recordMicToggle")}
             aria-pressed={mic}
-            title={t(lang, "recordMicToggle")}
             disabled={recording || finalizing}
             onClick={() => {
               const next = !mic;
@@ -594,6 +604,9 @@ export function RecordingHud() {
               {!mic && <path d="M4 4l16 16" strokeWidth="1.8" />}
             </svg>
             <span className="vf-led" aria-hidden="true" />
+            <span className="vf-tooltip" role="tooltip">
+              {t(lang, "recordMicToggle")}
+            </span>
           </button>
 
           <button
@@ -601,7 +614,6 @@ export function RecordingHud() {
             className={`vf-switch${systemAudio ? " active" : ""}`}
             aria-label={t(lang, "recordSystemToggle")}
             aria-pressed={systemAudio}
-            title={t(lang, "recordSystemToggle")}
             disabled={recording || finalizing}
             onClick={() => {
               const next = !systemAudio;
@@ -618,6 +630,9 @@ export function RecordingHud() {
               )}
             </svg>
             <span className="vf-led" aria-hidden="true" />
+            <span className="vf-tooltip" role="tooltip">
+              {t(lang, "recordSystemToggle")}
+            </span>
           </button>
 
           <button
@@ -625,7 +640,6 @@ export function RecordingHud() {
             className={`vf-switch${camera ? " active" : ""}`}
             aria-label={t(lang, "recordCameraToggle")}
             aria-pressed={camera}
-            title={t(lang, "recordCameraToggle")}
             onClick={() => void onToggleCamera()}
           >
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
@@ -634,6 +648,9 @@ export function RecordingHud() {
               {!camera && <path d="M3 4l18 16" strokeWidth="1.8" />}
             </svg>
             <span className="vf-led" aria-hidden="true" />
+            <span className="vf-tooltip" role="tooltip">
+              {t(lang, "recordCameraToggle")}
+            </span>
           </button>
 
           <button
@@ -641,7 +658,6 @@ export function RecordingHud() {
             className={`vf-switch${teleprompterOpen ? " active" : ""}`}
             aria-label={t(lang, "hudTeleprompterBtn")}
             aria-pressed={teleprompterOpen}
-            title={t(lang, "hudTeleprompterBtn")}
             onClick={() => void onToggleTeleprompter()}
           >
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
@@ -649,18 +665,23 @@ export function RecordingHud() {
               <path d="M8 9h8M8 13h8M8 17h5" />
             </svg>
             <span className="vf-led" aria-hidden="true" />
+            <span className="vf-tooltip" role="tooltip">
+              {t(lang, "hudTeleprompterBtn")}
+            </span>
           </button>
 
           <button
             type="button"
             className={`vf-switch vf-delay-btn${countdownSetting > 0 ? " active" : ""}`}
             aria-label={t(lang, "settingsCountdownLabel")}
-            title={`${t(lang, "settingsCountdownLabel")}: ${countdownSetting === 0 ? t(lang, "settingsCountdownOff") : `${countdownSetting}s`}`}
             disabled={recording || finalizing}
             onClick={onCycleCountdown}
           >
             <span className="mono">{countdownSetting}s</span>
             <span className="vf-led" aria-hidden="true" />
+            <span className="vf-tooltip" role="tooltip">
+              {t(lang, "hudTooltipDelayPrefix")} · {countdownSetting === 0 ? t(lang, "settingsCountdownOff") : `${countdownSetting}s`}
+            </span>
           </button>
         </div>
 
@@ -669,9 +690,9 @@ export function RecordingHud() {
         <div className="vf-right">
           <button
             type="button"
-            className={`vf-shutter${recording ? " recording" : ""}${countdownLeft !== null ? " countdown" : ""}`}
+            className={`vf-shutter${recording ? " recording" : ""}${countdownLeft !== null ? " countdown" : ""}${!recording && !finalizing && countdownLeft === null ? " icon-only" : ""}`}
             disabled={finalizing}
-            title={
+            aria-label={
               countdownLeft !== null
                 ? t(lang, "hudCancelCountdown")
                 : recording
@@ -690,31 +711,39 @@ export function RecordingHud() {
             ) : finalizing ? (
               <span>{t(lang, "recordFinalizing")}</span>
             ) : (
-              <>
-                <span className="vf-aperture-dot" aria-hidden="true" />
-                <span>{t(lang, "hudShutterRecord")}</span>
-              </>
+              <svg className="vf-shutter-glyph" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="1.75" />
+                <circle cx="8" cy="8" r="2.75" fill="currentColor" />
+              </svg>
             )}
+            <span className="vf-tooltip" role="tooltip">
+              {countdownLeft !== null
+                ? t(lang, "hudCancelCountdown")
+                : recording
+                  ? t(lang, "recordStopBtn")
+                  : t(lang, "recordStartBtn")}
+            </span>
           </button>
 
           <button
             type="button"
             className="vf-util-btn"
             aria-label={t(lang, "hudHomeBtn")}
-            title={t(lang, "hudHomeBtn")}
             disabled={recording || finalizing || countdownLeft !== null}
             onClick={onHome}
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
               <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9.5Z" />
             </svg>
+            <span className="vf-tooltip align-right" role="tooltip">
+              {t(lang, "hudHomeBtn")}
+            </span>
           </button>
 
           <button
             type="button"
             className="vf-util-btn"
-            aria-label={recording ? t(lang, "hudHideBtn") : t(lang, "teleprompterCloseBtn")}
-            title={recording ? t(lang, "hudHideBtn") : t(lang, "teleprompterCloseBtn")}
+            aria-label={recording ? t(lang, "hudHideBtn") : t(lang, "hudTooltipClose")}
             onClick={onHideOrClose}
           >
             {recording ? (
@@ -726,6 +755,9 @@ export function RecordingHud() {
                 <path d="M6 6l12 12M18 6L6 18" />
               </svg>
             )}
+            <span className="vf-tooltip align-right" role="tooltip">
+              {recording ? t(lang, "hudHideBtn") : t(lang, "hudTooltipClose")}
+            </span>
           </button>
         </div>
       </div>

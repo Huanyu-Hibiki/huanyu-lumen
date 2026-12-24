@@ -193,6 +193,26 @@ impl TimelineSession {
         color: &str,
         strength: f32,
     ) -> Result<TimelineState, TimelineSessionError> {
+        let (_, state) = self.add_annotation_returning_id(
+            source_start_us,
+            source_end_us,
+            kind,
+            rect,
+            color,
+            strength,
+        )?;
+        Ok(state)
+    }
+
+    pub fn add_annotation_returning_id(
+        &mut self,
+        source_start_us: i64,
+        source_end_us: i64,
+        kind: lumen_ir::AnnotationKind,
+        rect: [f32; 4],
+        color: &str,
+        strength: f32,
+    ) -> Result<(String, TimelineState), TimelineSessionError> {
         let ir = self.session_ir();
         let mat_id = ir
             .materials
@@ -209,13 +229,66 @@ impl TimelineSession {
             n += 1;
         };
         let segment = lumen_ir::annotation_from_rect(
-            id,
+            id.clone(),
             mat_id,
             [TimeUs(source_start_us), TimeUs(source_end_us)],
             kind,
             rect,
             color,
             strength,
+        );
+        self.commit(Command::UpsertAnnotation { segment })?;
+        Ok((id, self.state()))
+    }
+
+    pub fn update_annotation(
+        &mut self,
+        segment_id: &str,
+        rect: Option<[f32; 4]>,
+        color: Option<&str>,
+        strength: Option<f32>,
+    ) -> Result<TimelineState, TimelineSessionError> {
+        let (material_id, source, kind, next_rect, next_color, next_strength) = {
+            let ir = self.session_ir();
+            let seg = ir
+                .track(lumen_ir::TrackKind::Annotation)
+                .and_then(|t| t.segments.iter().find(|s| s.id == segment_id))
+                .ok_or_else(|| {
+                    TimelineSessionError::Rejected(format!(
+                        "unknown annotation segment: {segment_id}"
+                    ))
+                })?;
+            let (
+                SegmentAnchor::Derived { anchor },
+                Payload::Annotation {
+                    kind,
+                    rect: old_rect,
+                    color: old_color,
+                    strength: old_strength,
+                },
+            ) = (&seg.anchor, &seg.payload)
+            else {
+                return Err(TimelineSessionError::Rejected(format!(
+                    "segment is not an annotation: {segment_id}"
+                )));
+            };
+            (
+                anchor.material_id.clone(),
+                anchor.source,
+                *kind,
+                rect.unwrap_or(*old_rect),
+                color.unwrap_or(old_color.as_str()).to_owned(),
+                strength.unwrap_or(*old_strength),
+            )
+        };
+        let segment = lumen_ir::annotation_from_rect(
+            segment_id,
+            material_id,
+            source,
+            kind,
+            next_rect,
+            next_color,
+            next_strength,
         );
         self.commit(Command::UpsertAnnotation { segment })?;
         Ok(self.state())

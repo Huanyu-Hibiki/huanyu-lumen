@@ -197,13 +197,14 @@ export function AsrPanel({
         ? t(lang, "settingsAsrAliyun")
         : overview?.backend ?? "—";
 
+  const engineActive = isCloud ? Boolean(overview?.cloud_configured) : Boolean(overview?.engine_available);
   return (
     <div className="asr-box">
       <div className="asr-header">
         <span className="asr-title">
           {isCloud ? t(lang, "asrCloudSectionTitle") : t(lang, "asrSectionTitle")}
         </span>
-        <span className="asr-badge">
+        <span className={`asr-badge${engineActive ? " active" : ""}`}>
           {t(lang, "asrBackendLabel")}: {providerBadge}
         </span>
       </div>

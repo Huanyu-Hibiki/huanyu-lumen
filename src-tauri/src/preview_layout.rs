@@ -21,16 +21,7 @@ pub fn fit_stage(
     (w.floor(), h.floor())
 }
 
-/// Converts a drag rect reported in raw `PreviewSlot` UV coords (`0..=1`) into
-/// source-video UV coords by inverting card padding, letterboxing, and zoom.
-#[allow(dead_code)]
-pub(crate) fn slot_rect_to_source_uv(
-    canvas: &lumen_ir::Canvas,
-    video_aspect: f32,
-    zoom: lumen_ir::EvaluatedZoom,
-    rect: [f32; 4],
-    is_arrow: bool,
-) -> [f32; 4] {
+fn card_uv_bounds(canvas: &lumen_ir::Canvas, video_aspect: f32) -> (f32, f32, f32, f32) {
     let cw = canvas.width.max(1) as f32;
     let ch = canvas.height.max(1) as f32;
     let aspect = if video_aspect.is_finite() && video_aspect > 0.0 {
@@ -51,6 +42,20 @@ pub(crate) fn slot_rect_to_source_uv(
     let origin_y = (box_y + (box_h - h) * 0.5) / ch;
     let size_w = (w / cw).max(1e-4);
     let size_h = (h / ch).max(1e-4);
+    (origin_x, origin_y, size_w, size_h)
+}
+
+/// Converts a drag rect reported in raw `PreviewSlot` UV coords (`0..=1`) into
+/// source-video UV coords by inverting card padding, letterboxing, and zoom.
+#[allow(dead_code)]
+pub(crate) fn slot_rect_to_source_uv(
+    canvas: &lumen_ir::Canvas,
+    video_aspect: f32,
+    zoom: lumen_ir::EvaluatedZoom,
+    rect: [f32; 4],
+    is_arrow: bool,
+) -> [f32; 4] {
+    let (origin_x, origin_y, size_w, size_h) = card_uv_bounds(canvas, video_aspect);
     let scale = zoom.scale.max(1.0);
     let map_pt = |u: f32, v: f32| -> (f32, f32) {
         let cu = (u - origin_x) / size_w;
@@ -72,13 +77,40 @@ pub(crate) fn slot_rect_to_source_uv(
     }
 }
 
+/// Exact inverse of [`slot_rect_to_source_uv`]: projects a source-video UV
+/// annotation rect into raw `PreviewSlot` UV coords (`0..=1`) under `zoom`.
+#[allow(dead_code)]
+pub(crate) fn source_uv_to_slot_rect(
+    canvas: &lumen_ir::Canvas,
+    video_aspect: f32,
+    zoom: lumen_ir::EvaluatedZoom,
+    rect: [f32; 4],
+    is_arrow: bool,
+) -> [f32; 4] {
+    let (origin_x, origin_y, size_w, size_h) = card_uv_bounds(canvas, video_aspect);
+    let scale = zoom.scale.max(1.0);
+    let map_pt = |su: f32, sv: f32| -> (f32, f32) {
+        let cu = (su - zoom.center_x) * scale + 0.5;
+        let cv = (sv - zoom.center_y) * scale + 0.5;
+        (origin_x + cu * size_w, origin_y + cv * size_h)
+    };
+    if is_arrow {
+        let (x0, y0) = map_pt(rect[0], rect[1]);
+        let (x1, y1) = map_pt(rect[2], rect[3]);
+        [x0, y0, x1, y1]
+    } else {
+        let (x0, y0) = map_pt(rect[0], rect[1]);
+        let (x1, y1) = map_pt(rect[0] + rect[2], rect[1] + rect[3]);
+        [x0, y0, (x1 - x0).max(0.005), (y1 - y0).max(0.005)]
+    }
+}
+
 #[cfg(test)]
 mod coord_tests {
-    use super::slot_rect_to_source_uv;
+    use super::{slot_rect_to_source_uv, source_uv_to_slot_rect};
 
-    #[test]
-    fn inverts_padding_and_active_zoom() {
-        let canvas = lumen_ir::Canvas {
+    fn test_canvas() -> lumen_ir::Canvas {
+        lumen_ir::Canvas {
             width: 1920,
             height: 1080,
             fps: 60,
@@ -91,7 +123,12 @@ mod coord_tests {
             padding_ratio: 0.06,
             corner_radius_px: 16.0,
             shadow_intensity: 0.0,
-        };
+        }
+    }
+
+    #[test]
+    fn inverts_padding_and_active_zoom() {
+        let canvas = test_canvas();
         let mapped = slot_rect_to_source_uv(
             &canvas,
             16.0 / 9.0,
@@ -114,6 +151,48 @@ mod coord_tests {
             false,
         );
         assert!((zoomed[0] - 0.25).abs() < 1e-4 && (zoomed[2] - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn roundtrips_box_and_arrow_across_zooms() {
+        let canvas = test_canvas();
+        let cases = [
+            (
+                lumen_ir::EvaluatedZoom::IDENTITY,
+                [0.22, 0.28, 0.31, 0.24],
+                false,
+            ),
+            (
+                lumen_ir::EvaluatedZoom {
+                    center_x: 0.45,
+                    center_y: 0.52,
+                    scale: 2.0,
+                },
+                [0.25, 0.30, 0.28, 0.22],
+                false,
+            ),
+            (
+                lumen_ir::EvaluatedZoom {
+                    center_x: 0.5,
+                    center_y: 0.5,
+                    scale: 1.5,
+                },
+                [0.20, 0.30, 0.72, 0.65],
+                true,
+            ),
+        ];
+        for (zoom, slot_rect, is_arrow) in cases {
+            let src = slot_rect_to_source_uv(&canvas, 16.0 / 9.0, zoom, slot_rect, is_arrow);
+            let back = source_uv_to_slot_rect(&canvas, 16.0 / 9.0, zoom, src, is_arrow);
+            for i in 0..4 {
+                assert!(
+                    (back[i] - slot_rect[i]).abs() < 1e-4,
+                    "roundtrip mismatch idx={i}: got={} expected={}",
+                    back[i],
+                    slot_rect[i]
+                );
+            }
+        }
     }
 }
 

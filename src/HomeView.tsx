@@ -41,6 +41,39 @@ function fmtDate(ms: number, lang: Lang): string {
   }
 }
 
+const PREVIEW_CARDS: ProjectCard[] = [
+  {
+    path: "/Users/demo/Movies/huanyu-lumen/rec-1798083982",
+    name: "rec-1798083982",
+    duration_us: 142_000_000,
+    modified_ms: Date.now() - 18 * 60 * 1000,
+    zoom_count: 6,
+    step_count: 4,
+    subtitle_count: 28,
+    has_camera: true,
+  },
+  {
+    path: "/Users/demo/Movies/huanyu-lumen/product-walkthrough",
+    name: "product-walkthrough",
+    duration_us: 268_000_000,
+    modified_ms: Date.now() - 26 * 3600 * 1000,
+    zoom_count: 9,
+    step_count: 7,
+    subtitle_count: 54,
+    has_camera: true,
+  },
+  {
+    path: "/Users/demo/Movies/huanyu-lumen/cli-bugfix-demo",
+    name: "cli-bugfix-demo",
+    duration_us: 64_000_000,
+    modified_ms: Date.now() - 3 * 24 * 3600 * 1000,
+    zoom_count: 3,
+    step_count: 2,
+    subtitle_count: 14,
+    has_camera: false,
+  },
+];
+
 export function HomeView({
   lang,
   themeMode,
@@ -58,7 +91,17 @@ export function HomeView({
   onNewRecording: () => void;
   onOpenSettings: () => void;
 }) {
-  const [overview, setOverview] = useState<ProjectsOverview | null>(null);
+  const isPreviewCards =
+    new URLSearchParams(window.location.search).get("preview") === "cards";
+  const [overview, setOverview] = useState<ProjectsOverview | null>(
+    isPreviewCards
+      ? {
+          projects: PREVIEW_CARDS,
+          projects_dir: "~/Movies/huanyu-lumen",
+          sample_available: true,
+        }
+      : null,
+  );
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "week">("all");
   const [showImport, setShowImport] = useState(false);
@@ -73,9 +116,17 @@ export function HomeView({
       const data = await invoke<ProjectsOverview>("projects_list");
       setOverview(data);
     } catch {
-      setOverview({ projects: [], projects_dir: "", sample_available: false });
+      setOverview(
+        isPreviewCards
+          ? {
+              projects: PREVIEW_CARDS,
+              projects_dir: "~/Movies/huanyu-lumen",
+              sample_available: true,
+            }
+          : { projects: [], projects_dir: "", sample_available: false },
+      );
     }
-  }, []);
+  }, [isPreviewCards]);
 
   useEffect(() => {
     void load();
@@ -222,13 +273,19 @@ export function HomeView({
         </header>
 
         <div className="home-toolbar">
-          <input
-            type="text"
-            className="home-search"
-            value={query}
-            placeholder={t(lang, "homeSearchPlaceholder")}
-            onChange={(e) => setQuery(e.target.value)}
-          />
+          <div className="home-search-wrap">
+            <svg className="home-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="M20 20l-3.5-3.5" />
+            </svg>
+            <input
+              type="text"
+              className="home-search"
+              value={query}
+              placeholder={t(lang, "homeSearchPlaceholder")}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
           <div className="home-filters">
             <button
               type="button"
@@ -284,18 +341,18 @@ export function HomeView({
           </div>
         ) : (
           <div className="home-grid">
-            {filtered.map((card) => (
+            {filtered.map((card, idx) => (
               <article key={card.path} className="project-card">
                 <button
                   type="button"
                   className="project-thumb"
+                  data-preview-variant={isPreviewCards ? String(idx % 3) : undefined}
                   onClick={() => void onOpenProject(card.path)}
                 >
                   <div className="project-thumb-reticle" aria-hidden="true">
                     <span className="slot-tick tl" />
                     <span className="slot-tick tr" />
                     <span className="slot-tick bl" />
-                    <span className="slot-tick br" />
                     <svg width="34" height="34" viewBox="0 0 256 256">
                       <path className="lumen-mark-primary" d="M32 114 L112 34 V92 L32 172 Z M62 172 L112 122 V172 L62 222 Z" />
                       <path className="lumen-mark-accent" d="M224 114 L144 34 V92 L224 172 Z M194 172 L144 122 V172 L194 222 Z" />
@@ -333,20 +390,26 @@ export function HomeView({
 
                   <div className="project-sub">
                     <span>{fmtDate(card.modified_ms, lang)}</span>
-                    <span className="project-badge">{t(lang, "homeLocalBadge")}</span>
                   </div>
 
                   <div className="project-chips mono">
                     <span>
                       {card.zoom_count} {t(lang, "homeMetaZoom")}
                     </span>
+                    <span className="meta-dot" aria-hidden="true">·</span>
                     <span>
                       {card.step_count} {t(lang, "homeMetaStep")}
                     </span>
+                    <span className="meta-dot" aria-hidden="true">·</span>
                     <span>
                       {card.subtitle_count} {t(lang, "homeMetaSub")}
                     </span>
-                    {card.has_camera && <span>{t(lang, "homeMetaCam")}</span>}
+                    {card.has_camera && (
+                      <>
+                        <span className="meta-dot" aria-hidden="true">·</span>
+                        <span>{t(lang, "homeMetaCam")}</span>
+                      </>
+                    )}
                   </div>
 
                   <div className="project-actions">

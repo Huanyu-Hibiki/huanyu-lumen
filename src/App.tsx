@@ -94,7 +94,12 @@ export function App() {
   const [rev, setRev] = useState(0);
   const [cameraLayout, setCameraLayout] = useState("pip_auto_avoid");
   const [cameraCutout, setCameraCutout] = useState(false);
-  const [canvasTool, setCanvasTool] = useState<CanvasTool>("zoom");
+  const [canvasTool, setCanvasTool] = useState<CanvasTool>(() =>
+    new URLSearchParams(window.location.search).get("preview") === "annotation"
+      ? "highlight"
+      : "zoom",
+  );
+  const [hasAnnSelection, setHasAnnSelection] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportStatus, setExportStatus] = useState("");
   const [enableMic, setEnableMic] = useState(true);
@@ -480,8 +485,6 @@ export function App() {
     },
   ];
 
-  const activeToolItem = toolItems.find((item) => item.id === canvasTool) ?? toolItems[0];
-
   const cameraLayoutText = (() => {
     switch (cameraLayout) {
       case "pip_fixed":
@@ -531,7 +534,7 @@ export function App() {
         <div className="brand-group">
           <button
             type="button"
-            className="topbar-icon-btn"
+            className="topbar-icon-btn topbar-ghost-btn"
             aria-label={t(lang, "backToHomeBtn")}
             title={t(lang, "backToHomeBtn")}
             onClick={() => void goHome()}
@@ -622,28 +625,21 @@ export function App() {
               {exportStatus}
             </span>
           )}
-          <button
-            type="button"
-            className={`rec-btn${capture.recording ? " recording" : ""}`}
-            disabled={capture.finalizing || exporting}
-            onClick={() => {
-              if (capture.recording) {
-                void onToggleRecord();
-              } else {
-                void openFloatingHud();
-              }
-            }}
-          >
-            <span className="rec-dot" aria-hidden="true" />
-            {capture.finalizing
-              ? t(lang, "recordFinalizing")
-              : capture.recording
-                ? t(lang, "recordStopBtn")
-                : t(lang, "recordStartBtn")}
-          </button>
+          {capture.recording || capture.finalizing ? (
+            <button
+              type="button"
+              className={`rec-btn${capture.recording ? " recording" : ""}`}
+              disabled={capture.finalizing || exporting}
+              onClick={() => void onToggleRecord()}
+            >
+              <span className="rec-dot" aria-hidden="true" />
+              {capture.finalizing ? t(lang, "recordFinalizing") : t(lang, "recordStopBtn")}
+            </button>
+          ) : null}
           {capture.recording && <span className="rec-badge mono">{t(lang, "recordLiveBadge")}</span>}
           <button
             type="button"
+            className="topbar-ghost-btn"
             onClick={() => void invoke("teleprompter_toggle").catch(() => {})}
           >
             {t(lang, "teleprompterBtn")}
@@ -651,7 +647,7 @@ export function App() {
           <div className="theme-wrap" data-popover-root>
             <button
               type="button"
-              className={`theme-btn${openPopover === "theme" ? " open" : ""}`}
+              className={`theme-btn topbar-ghost-btn${openPopover === "theme" ? " open" : ""}`}
               title={t(lang, "themeBtn")}
               aria-label={t(lang, "themeBtn")}
               aria-expanded={openPopover === "theme"}
@@ -687,7 +683,7 @@ export function App() {
           </div>
           <button
             type="button"
-            className="topbar-icon-btn"
+            className="topbar-icon-btn topbar-ghost-btn"
             aria-label={t(lang, "settingsBtn")}
             title={t(lang, "settingsBtn")}
             onClick={() => openSettings("editor")}
@@ -697,7 +693,12 @@ export function App() {
               <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
             </svg>
           </button>
-          <button type="button" disabled={exporting || recBusy} onClick={() => void onExportSrt()}>
+          <button
+            type="button"
+            className="topbar-secondary-btn"
+            disabled={exporting || recBusy}
+            onClick={() => void onExportSrt()}
+          >
             {t(lang, "exportSrtBtn")}
           </button>
           <button
@@ -779,8 +780,9 @@ export function App() {
       <PreviewSlot
         lang={lang}
         tool={canvasTool}
-        toolLabel={activeToolItem.label}
+        refreshKey={rev}
         onZoomAdded={() => setRev((r) => r + 1)}
+        onSelectionChange={setHasAnnSelection}
       />
 
       <Timeline
@@ -794,7 +796,14 @@ export function App() {
 
       <footer className="hintbar">
         <span className="hint">
-          {t(lang, canvasTool === "zoom" ? "canvasMarqueeHint" : "canvasAnnotationHint")}
+          {t(
+            lang,
+            hasAnnSelection
+              ? "annDragHint"
+              : canvasTool === "zoom"
+                ? "canvasMarqueeHint"
+                : "canvasAnnotationHint",
+          )}
         </span>
         <span className="hint-meta">
           {t(lang, "cameraLayoutLabel")} · {cameraLayoutText}

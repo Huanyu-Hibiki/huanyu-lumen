@@ -76,3 +76,119 @@ fn step_labels_pauses_and_transcript_linked_ripple_work_on_sample() {
         Some(4_400_000)
     );
 }
+
+#[test]
+fn annotation_add_update_undo_redo_and_delete_roundtrip() {
+    let mut session = TimelineSession::open_package(sample_root().as_ref()).expect("open sample");
+    let (id, added) = session
+        .add_annotation_returning_id(
+            1_000_000,
+            4_000_000,
+            lumen_ir::AnnotationKind::Highlight,
+            [0.15, 0.20, 0.30, 0.25],
+            "#22c55e",
+            0.45,
+        )
+        .expect("add annotation");
+    assert!(
+        added
+            .tracks
+            .iter()
+            .find(|t| t.kind == "annotation")
+            .unwrap()
+            .segments
+            .iter()
+            .any(|s| s.id == id)
+    );
+
+    session
+        .update_annotation(
+            &id,
+            Some([0.25, 0.30, 0.40, 0.20]),
+            Some("#ef4444"),
+            Some(0.72),
+        )
+        .expect("update annotation");
+    let snap = session.ir_snapshot();
+    let seg = snap
+        .track(lumen_ir::TrackKind::Annotation)
+        .unwrap()
+        .segments
+        .iter()
+        .find(|s| s.id == id)
+        .expect("updated annotation present");
+    match &seg.payload {
+        lumen_ir::Payload::Annotation {
+            rect,
+            color,
+            strength,
+            ..
+        } => {
+            assert!((rect[0] - 0.25).abs() < 1e-4 && (rect[2] - 0.40).abs() < 1e-4);
+            assert_eq!(color, "#ef4444");
+            assert!((strength - 0.72).abs() < 1e-4);
+        }
+        other => panic!("unexpected payload: {other:?}"),
+    }
+
+    // Color-only update keeps rect untouched.
+    session
+        .update_annotation(&id, None, Some("#38bdf8"), None)
+        .expect("recolor annotation");
+    let snap = session.ir_snapshot();
+    let seg = snap
+        .track(lumen_ir::TrackKind::Annotation)
+        .unwrap()
+        .segments
+        .iter()
+        .find(|s| s.id == id)
+        .unwrap();
+    match &seg.payload {
+        lumen_ir::Payload::Annotation {
+            rect,
+            color,
+            strength,
+            ..
+        } => {
+            assert!((rect[0] - 0.25).abs() < 1e-4 && (rect[2] - 0.40).abs() < 1e-4);
+            assert_eq!(color, "#38bdf8");
+            assert!((strength - 0.72).abs() < 1e-4);
+        }
+        other => panic!("unexpected payload: {other:?}"),
+    }
+
+    // Undo reverts color-only update, then redo restores it.
+    session.undo().expect("undo color");
+    let snap = session.ir_snapshot();
+    let seg = snap
+        .track(lumen_ir::TrackKind::Annotation)
+        .unwrap()
+        .segments
+        .iter()
+        .find(|s| s.id == id)
+        .unwrap();
+    assert!(matches!(
+        &seg.payload,
+        lumen_ir::Payload::Annotation { color, .. } if color == "#ef4444"
+    ));
+    session.redo().expect("redo color");
+    let snap = session.ir_snapshot();
+    let seg = snap
+        .track(lumen_ir::TrackKind::Annotation)
+        .unwrap()
+        .segments
+        .iter()
+        .find(|s| s.id == id)
+        .unwrap();
+    assert!(matches!(
+        &seg.payload,
+        lumen_ir::Payload::Annotation { color, .. } if color == "#38bdf8"
+    ));
+
+    session.delete(&id).expect("delete annotation");
+    let snap = session.ir_snapshot();
+    assert!(
+        snap.track(lumen_ir::TrackKind::Annotation)
+            .is_none_or(|t| t.segments.iter().all(|s| s.id != id))
+    );
+}

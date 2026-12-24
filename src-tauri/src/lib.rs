@@ -2,6 +2,7 @@
 //! channel (Windows E5' (a1) / macOS E5'-Mac CAMetalLayer), timeline session,
 //! live IR evaluation, playback controls, local Whisper ASR service, and export commands.
 
+pub mod annotation_cmds;
 pub mod asr_cloud;
 pub mod asr_cmds;
 pub mod asr_service;
@@ -183,7 +184,9 @@ pub fn run() {
                 text_cmds::timeline_set_step_range,
                 text_cmds::timeline_ripple_delete_range,
                 text_cmds::timeline_delete_transcript_words,
-                text_cmds::timeline_add_annotation,
+                annotation_cmds::timeline_add_annotation,
+                annotation_cmds::timeline_active_annotations,
+                annotation_cmds::timeline_update_annotation,
                 text_cmds::timeline_set_camera_cutout,
                 review_cmds::timeline_pending_proposal,
                 review_cmds::timeline_accept_proposal,

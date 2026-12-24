@@ -126,9 +126,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             return vec4<f32>(lin * a, a);
         }
 
-        // Highlight box: soft translucent fill + crisp 3 px inner border.
-        let border_a = saturate(0.5 - (abs(d + 1.5) - 1.5)) * 0.95;
-        let fill_a = inside_a * (0.22 * (0.5 + 0.5 * u.zoom.w));
+        // Highlight box: soft translucent fill + crisp strength-scaled inner border.
+        let half_bw = min(1.0 + 4.5 * u.zoom.w, min(bsize.x, bsize.y) * 0.25);
+        let border_a = saturate(0.5 - (abs(d + half_bw) - half_bw)) * 0.95;
+        let fill_a = inside_a * 0.14;
         let a = (border_a + fill_a * (1.0 - border_a)) * card_alpha;
         return vec4<f32>(u.color.rgb * a, a);
     }
@@ -140,10 +141,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let len = max(length(delta), 1.0);
     let dir = delta / len;
     let perp = vec2<f32>(-dir.y, dir.x);
-    let head_len = min(len * 0.65, 18.0 + 14.0 * u.zoom.w);
+    let head_len = min(len * 0.65, 14.0 + 18.0 * u.zoom.w);
     let head_hw = head_len * 0.45;
     let base = p1 - dir * head_len;
-    let half_w = 2.0 + 3.0 * u.zoom.w;
+    let half_w = 1.2 + 4.8 * u.zoom.w;
     let d_shaft = sd_segment(in.pos.xy, p0, base) - half_w;
 
     let rel = in.pos.xy - base;
