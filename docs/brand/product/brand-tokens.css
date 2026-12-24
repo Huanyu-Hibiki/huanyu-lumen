@@ -1,0 +1,26 @@
+/* huanyu-sigil generated tokens for Lumen (lumen)
+ * WCAG contrast: ink/paper=16.9:1 · accent/paper=3.6:1 · accent_dark/dark=9.1:1
+ */
+:root {
+  --sigil-ink: #14171D;
+  --sigil-accent: #C86A08;
+  --sigil-surface: #F7F8FA;
+  --sigil-radius-ratio: 0.0;
+  --sigil-font-cjk: PingFang SC, Noto Sans SC, sans-serif;
+  --sigil-font-latin: Inter, system-ui, -apple-system, sans-serif;
+  --sigil-font-mono: JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --sigil-ink: #F5F6F8;
+    --sigil-accent: #F59E0B;
+    --sigil-surface: #0B0C0E;
+  }
+}
+
+[data-theme="dark"] {
+  --sigil-ink: #F5F6F8;
+  --sigil-accent: #F59E0B;
+  --sigil-surface: #0B0C0E;
+}

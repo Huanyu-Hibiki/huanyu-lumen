@@ -56,8 +56,18 @@ export function PreviewSlot({
         if (slot.style.width !== nextW) slot.style.width = nextW;
         if (slot.style.height !== nextH) slot.style.height = nextH;
       } catch {
-        slot.style.width = "640px";
-        slot.style.height = "360px";
+        // Mirror backend 16:9 stage fit when running outside the Tauri shell.
+        const availW = Math.max(160, stage.clientWidth - 48);
+        const availH = Math.max(90, stage.clientHeight - 40);
+        const aspect = 16 / 9;
+        let fitW = availW;
+        let fitH = fitW / aspect;
+        if (fitH > availH) {
+          fitH = availH;
+          fitW = fitH * aspect;
+        }
+        slot.style.width = `${Math.max(1, Math.floor(fitW))}px`;
+        slot.style.height = `${Math.max(1, Math.floor(fitH))}px`;
       }
       sync();
     };
@@ -172,6 +182,10 @@ export function PreviewSlot({
           setMarquee(null);
         }}
       >
+        <span className="slot-tick tl" aria-hidden="true" />
+        <span className="slot-tick tr" aria-hidden="true" />
+        <span className="slot-tick bl" aria-hidden="true" />
+        <span className="slot-tick br" aria-hidden="true" />
         {marquee &&
           (tool === "arrow" ? (
             <svg
@@ -188,10 +202,10 @@ export function PreviewSlot({
                 y1={marquee.y0}
                 x2={marquee.x1}
                 y2={marquee.y1}
-                stroke="#ef4444"
-                strokeWidth={3}
+                stroke="#f59e0b"
+                strokeWidth={2.5}
               />
-              <circle cx={marquee.x1} cy={marquee.y1} r={4} fill="#ef4444" />
+              <circle cx={marquee.x1} cy={marquee.y1} r={4} fill="#f59e0b" />
             </svg>
           ) : (
             <div className="marquee-box" style={boxStyle} />

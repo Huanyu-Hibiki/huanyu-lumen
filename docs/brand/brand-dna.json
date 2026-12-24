@@ -1,0 +1,52 @@
+{
+  "schema_version": "1.0",
+  "slug": "lumen",
+  "name": "Lumen",
+  "name_en": "Lumen",
+  "handle": "huanyu-lumen",
+  "tagline": "Semantic Screen Capture & Intelligent Focus Editor",
+  "entity_type": "personal-product",
+  "inheritance": "endorsed",
+  "endorsed_by": "huanyu",
+  "archetype": "custom-svg",
+  "params": {
+    "corner_ratio": 0.0,
+    "stroke_ratio": 0.16,
+    "gap_ratio": 0.125,
+    "optical_offset_y": 0.0,
+    "seal_style": "yang",
+    "motif": "arch-gate",
+    "glyph": "H",
+    "cut_angle_deg": 30,
+    "fold_angle": 30,
+    "inner_offset": 0.06,
+    "opening_ratio": 0.36,
+    "slab_count": 3,
+    "step_offset": 0.08,
+    "ear_style": "cat",
+    "expression": "calm",
+    "eye_scale": 1.0,
+    "custom_svg_path": "/Users/kabuto/Desktop/huanyu-hibiki/coding/repos/huanyu-lumen/.scratch/sigil-explore/wing-src.svg"
+  },
+  "palette": {
+    "ink": "#14171D",
+    "accent": "#C86A08",
+    "accent_dark": "#F59E0B",
+    "paper": "#F7F8FA",
+    "dark_surface": "#0B0C0E"
+  },
+  "typography": {
+    "cjk_font": "PingFang SC, Noto Sans SC, sans-serif",
+    "latin_font": "Inter, system-ui, -apple-system, sans-serif",
+    "mono_font": "JetBrains Mono, SF Mono, ui-monospace, Menlo, monospace"
+  },
+  "motion": "fold-unfold",
+  "container_style": "squircle",
+  "cliche_blacklist": [
+    "纯红点套圆圈",
+    "摄影机与镜头光圈",
+    "胶片齿孔",
+    "剪刀与播放三角",
+    "AI四角星与紫蓝霓虹"
+  ]
+}

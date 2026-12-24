@@ -193,11 +193,15 @@ export function AsrPanel({ lang, onChanged }: { lang: Lang; onChanged: () => voi
           disabled={jobRunning}
           onChange={(e) => setSelectedModel(e.target.value)}
         >
-          {(overview?.models ?? []).map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.id}
-            </option>
-          ))}
+          {overview && overview.models.length > 0 ? (
+            overview.models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.id}
+              </option>
+            ))
+          ) : (
+            <option value={selectedModel}>{selectedModel}</option>
+          )}
         </select>
         {jobRunning ? (
           <button onClick={() => void onCancelTranscribe()}>{t(lang, "asrCancelBtn")}</button>

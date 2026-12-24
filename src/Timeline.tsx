@@ -2,11 +2,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t, trackLabel, type Lang } from "./i18n";
+import type { ResolvedTheme } from "./theme";
+
+type ZoomOrigin = "semantic_auto" | "user_manual";
 
 interface SegmentView {
   id: string;
   kind: string;
   label?: string;
+  origin?: ZoomOrigin;
   timeline_x_us: number;
   timeline_w_us: number;
   speed: number;
@@ -26,26 +30,172 @@ interface TimelineStateJson {
 }
 
 const PPS = 100;
+const HEADER_W = 52;
+const CHAPTER_H = 22;
 const RULER_H = 22;
-const TRACK_H = 38;
+const TRACK_H = 28;
 const DRAG_THRESHOLD_PX = 4;
 const SPEED_OPTIONS = [0.5, 1, 1.5, 2];
-const KIND_COLORS: Record<string, string> = {
-  main_video: "#22335c",
-  camera: "#1d4a3a",
-  audio: "#3a2a1d",
-  zoom: "#4a1d3a",
-  subtitle: "#1d3a4a",
-  step: "#3a3a1d",
-  annotation: "#4a331d",
+const IDLE_TRACK_KINDS = ["main_video", "audio", "zoom", "subtitle"] as const;
+
+interface KindStyle {
+  fill: string;
+  stroke: string;
+  text: string;
+  pill?: boolean;
+}
+
+interface CanvasPalette {
+  bg: string;
+  rulerBg: string;
+  headerBg: string;
+  hairline: string;
+  tick: string;
+  label: string;
+  laneEven: string;
+  laneOdd: string;
+  playhead: string;
+  playheadGlow: string;
+  zoomAuto: KindStyle;
+  zoomManual: KindStyle;
+  chapter: {
+    bg: string;
+    chipFill: string;
+    chipStroke: string;
+    chipBar: string;
+    chipText: string;
+  };
+  kinds: Record<string, KindStyle>;
+}
+
+const DARK_CANVAS: CanvasPalette = {
+  bg: "#0e1014",
+  rulerBg: "#121418",
+  headerBg: "#121418",
+  hairline: "rgba(255,255,255,0.08)",
+  tick: "rgba(255,255,255,0.16)",
+  label: "#9aa2b1",
+  laneEven: "#12151a",
+  laneOdd: "#101318",
+  playhead: "#f59e0b",
+  playheadGlow: "rgba(245,158,11,0.75)",
+  zoomAuto: { fill: "rgba(56,189,248,0.14)", stroke: "#38bdf8", text: "#bae6fd", pill: true },
+  zoomManual: { fill: "rgba(245,158,11,0.20)", stroke: "#f59e0b", text: "#fde68a", pill: true },
+  chapter: {
+    bg: "#101216",
+    chipFill: "rgba(245,158,11,0.10)",
+    chipStroke: "rgba(245,158,11,0.34)",
+    chipBar: "#f59e0b",
+    chipText: "#e2e8f0",
+  },
+  kinds: {
+    main_video: { fill: "#1e2430", stroke: "rgba(255,255,255,0.14)", text: "#e2e8f0" },
+    camera: { fill: "#182625", stroke: "rgba(45,212,191,0.32)", text: "#ccfbf1" },
+    audio: { fill: "#201e1a", stroke: "rgba(180,150,110,0.3)", text: "#e7e5e4" },
+    zoom: { fill: "rgba(245,158,11,0.20)", stroke: "#f59e0b", text: "#fde68a", pill: true },
+    subtitle: { fill: "#1a1e26", stroke: "rgba(148,163,184,0.22)", text: "#d4d8e0" },
+    step: { fill: "rgba(56,189,248,0.12)", stroke: "#38bdf8", text: "#bae6fd" },
+    annotation: { fill: "rgba(245,158,11,0.12)", stroke: "rgba(245,158,11,0.5)", text: "#fde68a" },
+  },
 };
+
+const LIGHT_CANVAS: CanvasPalette = {
+  bg: "#eef0f4",
+  rulerBg: "#f7f8fa",
+  headerBg: "#f7f8fa",
+  hairline: "rgba(15,23,42,0.10)",
+  tick: "rgba(15,23,42,0.22)",
+  label: "#4b5563",
+  laneEven: "#f4f6f9",
+  laneOdd: "#edf0f4",
+  playhead: "#d97706",
+  playheadGlow: "rgba(217,119,6,0.45)",
+  zoomAuto: { fill: "rgba(2,132,199,0.10)", stroke: "#0284c7", text: "#075985", pill: true },
+  zoomManual: { fill: "rgba(217,119,6,0.16)", stroke: "#d97706", text: "#92400e", pill: true },
+  chapter: {
+    bg: "#f2f4f8",
+    chipFill: "rgba(217,119,6,0.10)",
+    chipStroke: "rgba(180,83,9,0.28)",
+    chipBar: "#d97706",
+    chipText: "#14171d",
+  },
+  kinds: {
+    main_video: { fill: "#ffffff", stroke: "rgba(15,23,42,0.18)", text: "#14171d" },
+    camera: { fill: "#ecfdf5", stroke: "rgba(15,118,110,0.38)", text: "#115e59" },
+    audio: { fill: "#f5f5f4", stroke: "rgba(120,113,108,0.35)", text: "#292524" },
+    zoom: { fill: "rgba(217,119,6,0.16)", stroke: "#d97706", text: "#92400e", pill: true },
+    subtitle: { fill: "#ffffff", stroke: "rgba(15,23,42,0.16)", text: "#1e293b" },
+    step: { fill: "rgba(2,132,199,0.10)", stroke: "#0284c7", text: "#075985" },
+    annotation: { fill: "rgba(217,119,6,0.10)", stroke: "rgba(217,119,6,0.48)", text: "#92400e" },
+  },
+};
+
+function fmtTimecode(us: number): string {
+  const safe = Math.max(0, us) / 1e6;
+  const mins = Math.floor(safe / 60);
+  const secs = (safe % 60).toFixed(2).padStart(5, "0");
+  return `${String(mins).padStart(2, "0")}:${secs}`;
+}
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+function chapterChipBounds(
+  stepSegments: SegmentView[],
+  index: number,
+  scrollLeft: number,
+): { x: number; w: number } {
+  const seg = stepSegments[index];
+  const next = stepSegments[index + 1];
+  const x = HEADER_W + (seg.timeline_x_us / 1e6) * PPS - scrollLeft;
+  const nextX = next ? HEADER_W + (next.timeline_x_us / 1e6) * PPS - scrollLeft : Infinity;
+  const rawW = Math.max((seg.timeline_w_us / 1e6) * PPS - 2, 56);
+  const w = Math.max(24, Math.min(rawW, nextX - x - 3));
+  return { x, w };
+}
+
+function getTimelineLayout(state: TimelineStateJson | null) {
+  const stepTrack = state?.tracks.find((tr) => tr.kind === "step");
+  const stepSegments = (stepTrack?.segments ?? [])
+    .filter((s) => s.timeline_w_us > 0)
+    .sort((a, b) => a.timeline_x_us - b.timeline_x_us);
+  const chapterH = stepSegments.length > 0 ? CHAPTER_H : 0;
+  const tracksTop = chapterH + RULER_H;
+  const laneTracks = state
+    ? stepSegments.length > 0
+      ? state.tracks.filter((tr) => tr.kind !== "step")
+      : state.tracks
+    : [];
+  return { stepSegments, chapterH, tracksTop, laneTracks };
+}
 
 export function Timeline({
   lang,
+  theme = "dark",
   refreshKey = 0,
   onChanged,
 }: {
   lang: Lang;
+  theme?: ResolvedTheme;
   refreshKey?: number;
   onChanged?: () => void;
 }) {
@@ -53,12 +203,16 @@ export function Timeline({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragRef = useRef<{ id: string; trackKind: string; startX: number } | null>(null);
   const [state, setState] = useState<TimelineStateJson | null>(null);
-  const [selected, setSelected] = useState<{ id: string; trackKind: string; speed: number } | null>(
-    null,
-  );
-  const [playhead, setPlayhead] = useState(-1);
-  const [paused, setPaused] = useState(false);
+  const [selected, setSelected] = useState<{
+    id: string;
+    trackKind: string;
+    speed: number;
+    origin?: ZoomOrigin;
+  } | null>(null);
+  const [playhead, setPlayhead] = useState(0);
+  const [paused, setPaused] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [pointerCursor, setPointerCursor] = useState(false);
   const [viewport, setViewport] = useState({ w: 800, h: 196 });
   const [scrollPos, setScrollPos] = useState({ left: 0, top: 0 });
 
@@ -106,101 +260,277 @@ export function Timeline({
   // Draw only the visible slice of the timeline inside the viewport canvas.
   useEffect(() => {
     const cv = canvasRef.current;
-    if (!cv || !state) return;
+    if (!cv) return;
     const ctx = cv.getContext("2d");
     if (!ctx) return;
     const dpr = window.devicePixelRatio || 1;
     const { w: vw, h: vh } = viewport;
     const { left: sx, top: sy } = scrollPos;
+    const pal = theme === "light" ? LIGHT_CANVAS : DARK_CANVAS;
+    const { stepSegments, chapterH, tracksTop, laneTracks } = getTimelineLayout(state);
+
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = "#0d1220";
+    ctx.fillStyle = pal.bg;
     ctx.fillRect(0, 0, vw, vh);
 
-    // Ruler bar (fixed to top of viewport).
-    ctx.fillStyle = "#101827";
-    ctx.fillRect(0, 0, vw, RULER_H);
-    const firstSec = Math.max(0, Math.floor(sx / PPS));
-    const lastSec = Math.ceil((sx + vw) / PPS);
-    ctx.strokeStyle = "#334155";
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = "10px sans-serif";
-    for (let sec = firstSec; sec <= lastSec; sec++) {
-      const rx = sec * PPS - sx;
+    // 1. Optional clickable Steps chapter band above the time ruler.
+    if (chapterH > 0) {
+      ctx.fillStyle = pal.chapter.bg;
+      ctx.fillRect(0, 0, vw, chapterH);
+      ctx.strokeStyle = pal.hairline;
       ctx.beginPath();
-      ctx.moveTo(rx, RULER_H - 6);
-      ctx.lineTo(rx, RULER_H);
+      ctx.moveTo(0, chapterH - 0.5);
+      ctx.lineTo(vw, chapterH - 0.5);
       ctx.stroke();
-      ctx.fillText(`${sec}s`, rx + 3, 13);
-    }
 
-    // Track rows (clipped below ruler).
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, RULER_H, vw, Math.max(0, vh - RULER_H));
-    ctx.clip();
-
-    state.tracks.forEach((track, ti) => {
-      const y = RULER_H + ti * TRACK_H - sy;
-      if (y + TRACK_H < RULER_H || y > vh) return;
-      ctx.fillStyle = "#141c30";
-      ctx.fillRect(0, y, vw, TRACK_H - 4);
-      for (const seg of track.segments) {
-        if (seg.timeline_w_us <= 0) continue;
-        const x = (seg.timeline_x_us / 1e6) * PPS - sx;
-        const w = Math.max((seg.timeline_w_us / 1e6) * PPS, 6);
-        if (x + w < 0 || x > vw) continue;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(HEADER_W, 0, Math.max(0, vw - HEADER_W), chapterH);
+      ctx.clip();
+      stepSegments.forEach((seg, idx) => {
+        const { x, w } = chapterChipBounds(stepSegments, idx, sx);
+        if (x + w < HEADER_W || x > vw) return;
         const isSel = selected?.id === seg.id;
-        ctx.fillStyle = KIND_COLORS[track.kind] ?? "#22335c";
-        ctx.fillRect(x, y + 14, w, TRACK_H - 20);
-        ctx.strokeStyle = isSel ? "#60a5fa" : "#3b82f6";
-        ctx.lineWidth = isSel ? 2 : 1;
-        ctx.strokeRect(x, y + 14, w, TRACK_H - 20);
-        ctx.fillStyle = "#e6edf7";
-        ctx.font = "10px sans-serif";
+        const chipY = 2;
+        const chipH = chapterH - 4;
+        drawRoundedRect(ctx, x, chipY, w, chipH, 4);
+        ctx.fillStyle = pal.chapter.chipFill;
+        ctx.fill();
+        ctx.strokeStyle = isSel ? pal.playhead : pal.chapter.chipStroke;
+        ctx.lineWidth = isSel ? 1.5 : 1;
+        ctx.stroke();
+
+        // 2px left accent bar inside the chip.
+        ctx.fillStyle = pal.chapter.chipBar;
+        ctx.fillRect(x + 1, chipY + 2, 2, Math.max(0, chipH - 4));
+
         ctx.save();
         ctx.beginPath();
-        ctx.rect(x + 2, y + 14, Math.max(0, w - 4), TRACK_H - 20);
+        ctx.rect(x + 5, chipY, Math.max(0, w - 8), chipH);
         ctx.clip();
-        ctx.fillText(seg.label || seg.id, Math.max(4, x + 4), y + 28);
+        ctx.fillStyle = pal.chapter.chipText;
+        ctx.font = '11px "PingFang SC", "Inter", system-ui, sans-serif';
+        const num = String(idx + 1).padStart(2, "0");
+        ctx.fillText(`${num} ${seg.label || seg.id}`, Math.max(HEADER_W + 4, x + 6), chipY + 12.5);
         ctx.restore();
-      }
-      ctx.fillStyle = "#93a3c7";
-      ctx.font = "10px sans-serif";
-      ctx.fillText(trackLabel(lang, track.kind), 6, y + 11);
-    });
+      });
+      ctx.restore();
+    }
+
+    // 2. Time ruler bar (anchored right of HEADER_W so 0s aligns with left tool rail).
+    ctx.fillStyle = pal.rulerBg;
+    ctx.fillRect(0, chapterH, vw, RULER_H);
+    ctx.strokeStyle = pal.hairline;
+    ctx.beginPath();
+    ctx.moveTo(0, tracksTop - 0.5);
+    ctx.lineTo(vw, tracksTop - 0.5);
+    ctx.stroke();
+
+    const firstSec = Math.max(0, Math.floor(sx / PPS));
+    const lastSec = Math.ceil((sx + vw) / PPS);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(HEADER_W, chapterH, Math.max(0, vw - HEADER_W), RULER_H);
+    ctx.clip();
+    ctx.strokeStyle = pal.tick;
+    ctx.fillStyle = pal.label;
+    ctx.font = '11px "JetBrains Mono", "SF Mono", ui-monospace, monospace';
+    for (let sec = firstSec; sec <= lastSec; sec++) {
+      const rx = HEADER_W + sec * PPS - sx;
+      ctx.beginPath();
+      ctx.moveTo(rx, tracksTop - 6);
+      ctx.lineTo(rx, tracksTop);
+      ctx.stroke();
+      ctx.fillText(`${sec}s`, rx + 5, chapterH + 14.5);
+    }
     ctx.restore();
 
-    if (playhead >= 0) {
-      const px = (playhead / 1e6) * PPS - sx;
-      if (px >= 0 && px <= vw) {
-        ctx.strokeStyle = "#f87171";
-        ctx.lineWidth = 2;
+    const drawPlayhead = () => {
+      const px = HEADER_W + (Math.max(0, playhead) / 1e6) * PPS - sx;
+      if (px >= HEADER_W && px <= vw) {
+        ctx.save();
+        ctx.strokeStyle = pal.playhead;
+        ctx.lineWidth = 1.6;
+        ctx.shadowColor = pal.playheadGlow;
+        ctx.shadowBlur = 8;
         ctx.beginPath();
         ctx.moveTo(px, 0);
         ctx.lineTo(px, vh);
         ctx.stroke();
+        ctx.fillStyle = pal.playhead;
+        ctx.beginPath();
+        ctx.moveTo(px - 5, chapterH);
+        ctx.lineTo(px + 5, chapterH);
+        ctx.lineTo(px + 5, chapterH + 5);
+        ctx.lineTo(px, chapterH + 10);
+        ctx.lineTo(px - 5, chapterH + 5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
       }
+    };
+
+    const drawHeaderColumn = (kinds: readonly string[]) => {
+      // Top-left header cell(s) for chapter band and ruler.
+      ctx.fillStyle = pal.headerBg;
+      ctx.fillRect(0, 0, HEADER_W, vh);
+      if (chapterH > 0) {
+        ctx.fillStyle = pal.chapter.bg;
+        ctx.fillRect(0, 0, HEADER_W, chapterH);
+        ctx.fillStyle = pal.label;
+        ctx.font = '11px "PingFang SC", "Inter", system-ui, sans-serif';
+        ctx.fillText(trackLabel(lang, "step"), 8, 14.5, HEADER_W - 12);
+        ctx.strokeStyle = pal.hairline;
+        ctx.beginPath();
+        ctx.moveTo(0, chapterH - 0.5);
+        ctx.lineTo(HEADER_W, chapterH - 0.5);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = pal.hairline;
+      ctx.beginPath();
+      ctx.moveTo(0, tracksTop - 0.5);
+      ctx.lineTo(HEADER_W, tracksTop - 0.5);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(HEADER_W - 0.5, 0);
+      ctx.lineTo(HEADER_W - 0.5, vh);
+      ctx.stroke();
+
+      ctx.fillStyle = pal.label;
+      ctx.font = '11px "PingFang SC", "Inter", system-ui, sans-serif';
+      kinds.forEach((kind, i) => {
+        const y = tracksTop + i * TRACK_H - sy;
+        if (y + TRACK_H < tracksTop || y > vh) return;
+        ctx.fillText(trackLabel(lang, kind), 8, y + 18, HEADER_W - 12);
+      });
+    };
+
+    if (!state) {
+      IDLE_TRACK_KINDS.forEach((_, i) => {
+        const y = tracksTop + i * TRACK_H;
+        if (y > vh) return;
+        ctx.fillStyle = i % 2 === 0 ? pal.laneEven : pal.laneOdd;
+        ctx.fillRect(HEADER_W, y, Math.max(0, vw - HEADER_W), TRACK_H - 2);
+      });
+      drawHeaderColumn(IDLE_TRACK_KINDS);
+      drawPlayhead();
+      return;
     }
-  }, [state, selected, playhead, viewport, scrollPos, lang]);
+
+    // 3. Track rows (clipped to timeline area right of HEADER_W and below ruler).
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(HEADER_W, tracksTop, Math.max(0, vw - HEADER_W), Math.max(0, vh - tracksTop));
+    ctx.clip();
+
+    laneTracks.forEach((track, ti) => {
+      const y = tracksTop + ti * TRACK_H - sy;
+      if (y + TRACK_H < tracksTop || y > vh) return;
+      ctx.fillStyle = ti % 2 === 0 ? pal.laneEven : pal.laneOdd;
+      ctx.fillRect(HEADER_W, y, Math.max(0, vw - HEADER_W), TRACK_H - 2);
+      const baseStyle = pal.kinds[track.kind] ?? pal.kinds.main_video;
+      for (const seg of track.segments) {
+        if (seg.timeline_w_us <= 0) continue;
+        const x = HEADER_W + (seg.timeline_x_us / 1e6) * PPS - sx;
+        const w = Math.max((seg.timeline_w_us / 1e6) * PPS, 8);
+        if (x + w < HEADER_W || x > vw) continue;
+        const isSel = selected?.id === seg.id;
+        const isZoom = track.kind === "zoom";
+        const isAutoZoom = isZoom && seg.origin === "semantic_auto";
+        const st = isZoom ? (isAutoZoom ? pal.zoomAuto : pal.zoomManual) : baseStyle;
+
+        const segY = y + 4;
+        const segH = TRACK_H - 8;
+        drawRoundedRect(ctx, x, segY, w, segH, st.pill ? segH / 2 : 4);
+        ctx.fillStyle = st.fill;
+        ctx.fill();
+        ctx.strokeStyle = isSel ? pal.playhead : st.stroke;
+        if (isAutoZoom) {
+          ctx.lineWidth = isSel ? 1.8 : 1.2;
+          ctx.setLineDash([4, 3]);
+        } else if (isZoom) {
+          ctx.lineWidth = isSel ? 2.0 : 1.4;
+          ctx.setLineDash([]);
+        } else {
+          ctx.lineWidth = isSel ? 1.8 : 1;
+          ctx.setLineDash([]);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const showLockDot = isZoom && !isAutoZoom && w >= 18;
+        if (showLockDot) {
+          ctx.fillStyle = st.stroke;
+          ctx.fillRect(x + 7, segY + (segH - 4) / 2, 4, 4);
+        }
+
+        ctx.fillStyle = st.text;
+        ctx.font = '11px "PingFang SC", "Inter", system-ui, sans-serif';
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x + 4, segY, Math.max(0, w - 8), segH);
+        ctx.clip();
+        const textPad = showLockDot ? 15 : 6;
+        ctx.fillText(seg.label || seg.id, Math.max(HEADER_W + 6, x + textPad), segY + 13.5);
+        ctx.restore();
+      }
+    });
+    ctx.restore();
+
+    drawHeaderColumn(laneTracks.map((tr) => tr.kind));
+    drawPlayhead();
+  }, [state, selected, playhead, viewport, scrollPos, lang, theme]);
 
   const hitTest = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!state) return null;
     const rect = e.currentTarget.getBoundingClientRect();
     const localX = e.clientX - rect.left;
     const localY = e.clientY - rect.top;
-    const contentX = localX + scrollPos.left;
-    if (localY < RULER_H) {
-      return { ruler: true as const, tUs: Math.max(0, Math.round((contentX / PPS) * 1e6)) };
+    if (localX < HEADER_W) return null;
+    const { stepSegments, chapterH, tracksTop, laneTracks } = getTimelineLayout(state);
+
+    if (chapterH > 0 && localY < chapterH) {
+      for (let i = 0; i < stepSegments.length; i++) {
+        const { x, w } = chapterChipBounds(stepSegments, i, scrollPos.left);
+        if (localX >= x && localX <= x + w) {
+          return { chapter: true as const, seg: stepSegments[i] };
+        }
+      }
+      return null;
     }
-    const contentY = localY - RULER_H + scrollPos.top;
+
+    const contentX = localX - HEADER_W + scrollPos.left;
+    if (localY < tracksTop) {
+      return {
+        chapter: false as const,
+        ruler: true as const,
+        tUs: Math.max(0, Math.round((contentX / PPS) * 1e6)),
+      };
+    }
+    const contentY = localY - tracksTop + scrollPos.top;
     const row = Math.floor(contentY / TRACK_H);
-    const track = state.tracks[row];
+    const track = laneTracks[row];
     if (!track) return null;
     const tUs = Math.round((contentX / PPS) * 1e6);
     const seg = track.segments.find(
       (s) => s.timeline_w_us > 0 && tUs >= s.timeline_x_us && tUs <= s.timeline_x_us + s.timeline_w_us,
     );
-    return seg ? { ruler: false as const, track, seg, contentX } : null;
+    return seg
+      ? { chapter: false as const, ruler: false as const, track, seg, contentX }
+      : null;
+  };
+
+  const onMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!state) {
+      if (pointerCursor) setPointerCursor(false);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const localX = e.clientX - rect.left;
+    const localY = e.clientY - rect.top;
+    const { chapterH, tracksTop } = getTimelineLayout(state);
+    const next = localX >= HEADER_W && (localY < tracksTop || (chapterH > 0 && localY < chapterH));
+    if (next !== pointerCursor) setPointerCursor(next);
   };
 
   const onMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -209,12 +539,23 @@ export function Timeline({
       setSelected(null);
       return;
     }
+    if (hit.chapter) {
+      void invoke("playback_seek", { tUs: hit.seg.timeline_x_us }).catch(() => {});
+      setPlayhead(hit.seg.timeline_x_us);
+      setSelected({ id: hit.seg.id, trackKind: "step", speed: 1 });
+      return;
+    }
     if (hit.ruler) {
       void invoke("playback_seek", { tUs: hit.tUs }).catch(() => {});
       setPlayhead(hit.tUs);
       return;
     }
-    setSelected({ id: hit.seg.id, trackKind: hit.track.kind, speed: hit.seg.speed });
+    setSelected({
+      id: hit.seg.id,
+      trackKind: hit.track.kind,
+      speed: hit.seg.speed,
+      origin: hit.seg.origin,
+    });
     if (hit.track.kind === "main_video") {
       dragRef.current = { id: hit.seg.id, trackKind: hit.track.kind, startX: hit.contentX };
     }
@@ -225,7 +566,7 @@ export function Timeline({
     dragRef.current = null;
     if (!drag || drag.trackKind !== "main_video") return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const dropPx = e.clientX - rect.left + scrollPos.left;
+    const dropPx = e.clientX - rect.left - HEADER_W + scrollPos.left;
     if (dropPx < 0 || Math.abs(dropPx - drag.startX) < DRAG_THRESHOLD_PX) return;
     await run(
       invoke("timeline_move_at_px", {
@@ -245,22 +586,52 @@ export function Timeline({
     onChanged?.();
   };
 
-  const contentW = Math.max(viewport.w, Math.ceil(((state?.duration_us ?? 0) / 1e6) * PPS) + 120);
-  const contentH = Math.max(viewport.h, RULER_H + (state?.tracks.length ?? 0) * TRACK_H + 8);
+  const { tracksTop, laneTracks } = getTimelineLayout(state);
+  const contentW = Math.max(
+    viewport.w,
+    HEADER_W + Math.ceil(((state?.duration_us ?? 0) / 1e6) * PPS) + 120,
+  );
+  const contentH = Math.max(viewport.h, tracksTop + laneTracks.length * TRACK_H + 8);
   const isMainSelected = selected?.trackKind === "main_video";
+
+  const hintText = (() => {
+    if (!selected) return t(lang, "dragHint");
+    if (selected.trackKind === "zoom") {
+      const originKey =
+        selected.origin === "semantic_auto" ? "zoomOriginAuto" : "zoomOriginManual";
+      return `${t(lang, "selectedLabel")}: ${selected.id} · ${t(lang, originKey)}`;
+    }
+    return `${t(lang, "selectedLabel")}: ${selected.id}`;
+  })();
 
   return (
     <div className="timeline">
       <div className="timeline-toolbar">
         <button
+          className="play-btn"
           onClick={() => {
             void invoke<boolean>("playback_toggle_pause")
               .then(setPaused)
               .catch(() => {});
           }}
         >
+          {paused ? (
+            <svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+              <path d="M3 2l7 4-7 4V2z" />
+            </svg>
+          ) : (
+            <svg width="10" height="10" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+              <rect x="2.5" y="2" width="2.5" height="8" rx="0.6" />
+              <rect x="7" y="2" width="2.5" height="8" rx="0.6" />
+            </svg>
+          )}
           {paused ? t(lang, "playBtn") : t(lang, "pauseBtn")}
         </button>
+        <span className="timeline-clock mono">
+          {fmtTimecode(Math.max(0, playhead))}{" "}
+          <span className="timeline-clock-total">/ {fmtTimecode(state?.duration_us ?? 0)}</span>
+        </span>
+        <span className="toolbar-sep" aria-hidden="true" />
         <button
           onClick={() =>
             void run(
@@ -313,9 +684,7 @@ export function Timeline({
         >
           {t(lang, "redoBtn")}
         </button>
-        <span className="timeline-hint">
-          {selected ? `${t(lang, "selectedLabel")}: ${selected.id}` : t(lang, "dragHint")}
-        </span>
+        <span className="timeline-hint">{hintText}</span>
       </div>
       <div
         className="timeline-scroll"
@@ -328,6 +697,9 @@ export function Timeline({
           <canvas
             ref={canvasRef}
             className="timeline-canvas"
+            style={{ cursor: pointerCursor ? "pointer" : "default" }}
+            onMouseMove={onMouseMove}
+            onMouseLeave={() => setPointerCursor(false)}
             onMouseDown={onMouseDown}
             onMouseUp={onMouseUp}
           />

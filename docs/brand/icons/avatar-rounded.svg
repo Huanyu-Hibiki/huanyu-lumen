@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256"><title>Lumen rounded avatar</title><rect width="256" height="256" rx="57.6" fill="#F7F8FA"/><g transform="translate(43.52 43.52) scale(0.66)"><g class="sigil-root">
+  <path class="sigil-primary" fill="#14171D" d="M32 114 L112 34 V92 L32 172 Z M62 172 L112 122 V172 L62 222 Z"/>
+  <path class="sigil-accent" fill="#C86A08" d="M224 114 L144 34 V92 L224 172 Z M194 172 L144 122 V172 L194 222 Z"/>
+  </g></g></svg>
