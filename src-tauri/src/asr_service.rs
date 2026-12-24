@@ -1,5 +1,5 @@
-//! Cross-platform local ASR service coordinating `ModelStore`, `P2AsrWorker`,
-//! and `.lumenproj` manifest persistence (ADR-0004: zero LLM BYOK).
+//! Cross-platform ASR service coordinating `ModelStore`, `P2AsrWorker`, optional
+//! Cloud ASR providers (Volcengine / Aliyun), and `.lumenproj` persistence (ADR-0004).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,11 +7,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use lumen_asr::{
     AsrEngine, AsrError, AsrJobStatus, CancelToken, LanguageHint, ModelStatus, ModelStore,
-    P2AsrWorker, SystemCurlDownloader, transcript_to_subtitle_segments,
+    P2AsrWorker, SystemCurlDownloader,
 };
-use lumen_ir::{DirProjectStore, MaterialKind, ProjectIr, ProjectPackage};
+use lumen_ir::{MaterialKind, ProjectIr};
 use serde::Serialize;
 
+use crate::asr_cloud;
+use crate::settings::AppSettings;
 use crate::timeline_session::{TimelineSession, TimelineState};
 
 /// Model download state exposed to the UI.
@@ -45,9 +47,11 @@ impl Default for DownloadSnapshot {
     }
 }
 
-/// Combined status snapshot for local ASR backend, models, job, and download.
+/// Combined status snapshot for ASR backend, cloud provider, models, job, and download.
 #[derive(Debug, Clone, Serialize)]
 pub struct AsrOverview {
+    pub provider: String,
+    pub cloud_configured: bool,
     pub backend: String,
     pub engine_available: bool,
     pub models_dir: String,
@@ -129,10 +133,28 @@ impl AsrService {
     }
 
     pub fn overview(&self) -> AsrOverview {
-        let engine = self.resolve_engine();
+        self.overview_for(&AppSettings::default())
+    }
+
+    pub fn overview_for(&self, settings: &AppSettings) -> AsrOverview {
         let worker = self.resolve_worker();
         let download = self.download.lock().map(|d| d.clone()).unwrap_or_default();
+        if let Some((provider, configured)) = asr_cloud::cloud_provider_status(settings) {
+            return AsrOverview {
+                provider: provider.to_owned(),
+                cloud_configured: configured,
+                backend: provider.to_owned(),
+                engine_available: configured,
+                models_dir: self.model_store.dir().display().to_string(),
+                models: self.model_store.list_statuses(),
+                job: worker.status(),
+                download,
+            };
+        }
+        let engine = self.resolve_engine();
         AsrOverview {
+            provider: "local_whisper".to_owned(),
+            cloud_configured: false,
             backend: engine.backend_id().to_owned(),
             engine_available: engine.is_available(),
             models_dir: self.model_store.dir().display().to_string(),
@@ -234,6 +256,23 @@ impl AsrService {
         model_id: &str,
         language: LanguageHint,
     ) -> Result<u64, String> {
+        self.start_transcription_for(
+            &AppSettings::default(),
+            project_root,
+            ir,
+            model_id,
+            language,
+        )
+    }
+
+    pub fn start_transcription_for(
+        &self,
+        settings: &AppSettings,
+        project_root: &Path,
+        ir: &ProjectIr,
+        model_id: &str,
+        language: LanguageHint,
+    ) -> Result<u64, String> {
         let (_, mic) = ir
             .materials
             .iter()
@@ -241,8 +280,29 @@ impl AsrService {
             .ok_or_else(|| "project has no mic_audio material".to_owned())?;
         let wav_path = project_root.join(&mic.rel_path);
         let engine = self.resolve_engine();
-        let model_path = if engine.backend_id() == "mock" {
-            None
+        let job_id = if engine.backend_id() == "mock" {
+            self.resolve_worker().submit_wav_file(
+                wav_path,
+                model_id.to_owned(),
+                None,
+                language,
+                None,
+            )
+        } else if let Some(cloud_res) = asr_cloud::resolve_cloud_engine(settings) {
+            let cloud_engine = cloud_res?;
+            let cloud_model = if settings.asr_provider == "aliyun" {
+                settings.aliyun_model.clone()
+            } else {
+                settings.volc_resource_id.clone()
+            };
+            self.resolve_worker().submit_wav_file_with_engine(
+                cloud_engine,
+                wav_path,
+                cloud_model,
+                None,
+                language,
+                None,
+            )
         } else {
             if !engine.is_available() {
                 return Err(format!(
@@ -250,19 +310,18 @@ impl AsrService {
                     engine.backend_id()
                 ));
             }
-            Some(
-                self.model_store
-                    .resolve_verified(model_id)
-                    .map_err(|e| e.to_string())?,
+            let model_path = self
+                .model_store
+                .resolve_verified(model_id)
+                .map_err(|e| e.to_string())?;
+            self.resolve_worker().submit_wav_file(
+                wav_path,
+                model_id.to_owned(),
+                Some(model_path),
+                language,
+                None,
             )
         };
-        let job_id = self.resolve_worker().submit_wav_file(
-            wav_path,
-            model_id.to_owned(),
-            model_path,
-            language,
-            None,
-        );
         *self.submitted_root.lock().map_err(|e| e.to_string())? =
             Some((job_id, project_root.to_path_buf()));
         Ok(job_id)
@@ -322,35 +381,7 @@ impl AsrService {
             });
         }
 
-        let ir = timeline.ir_snapshot();
-        let mic_id = ir
-            .materials
-            .iter()
-            .find(|(_, m)| m.kind == MaterialKind::MicAudio)
-            .map(|(id, _)| id.clone())
-            .unwrap_or_else(|| "m_mic".to_owned());
-        let rel_path = ir.transcript.rel_path.clone();
-        let bytes = serde_json::to_vec_pretty(document).map_err(|e| e.to_string())?;
-        let mut store = DirProjectStore::open(project_root);
-        let new_ctx_fp = ProjectPackage::persist_transcript(&mut store, &rel_path, &bytes)
-            .map_err(|e| e.to_string())?;
-        let raw_segments = transcript_to_subtitle_segments(document, &mic_id);
-        let semantic_path = project_root.join(&ir.telemetry.semantic);
-        let segments = match std::fs::read(&semantic_path) {
-            Ok(sem_bytes) => {
-                let vocab = lumen_ir::parse_semantic_vocabulary(&sem_bytes);
-                lumen_ir::calibrate_subtitles(&raw_segments, &vocab).segments
-            }
-            Err(_) => raw_segments,
-        };
-        let state = timeline
-            .apply_transcript(
-                document.engine.clone(),
-                document.model.clone(),
-                segments,
-                Some(new_ctx_fp),
-            )
-            .map_err(|e| e.to_string())?;
+        let state = asr_cloud::persist_and_apply_transcript(project_root, timeline, document)?;
         *applied = Some(job_id);
         Ok(AsrPollResult {
             job,

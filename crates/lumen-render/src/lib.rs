@@ -12,6 +12,8 @@ mod export_nv12;
 mod geometry;
 #[cfg(target_os = "macos")]
 mod host_macos;
+#[cfg(target_os = "macos")]
+mod host_macos_rect;
 mod host_offscreen;
 #[cfg(windows)]
 mod host_windows;

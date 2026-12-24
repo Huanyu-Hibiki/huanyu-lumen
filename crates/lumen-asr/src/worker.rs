@@ -48,6 +48,7 @@ enum JobInput {
 struct PendingJob {
     job_id: u64,
     input: JobInput,
+    engine_override: Option<Arc<dyn AsrEngine>>,
     model_id: String,
     model_path: Option<PathBuf>,
     language: LanguageHint,
@@ -106,6 +107,26 @@ impl P2AsrWorker {
     ) -> u64 {
         self.submit(
             JobInput::WavFile(wav_path),
+            None,
+            model_id,
+            model_path,
+            language,
+            prompt,
+        )
+    }
+
+    pub fn submit_wav_file_with_engine(
+        &self,
+        engine: Arc<dyn AsrEngine>,
+        wav_path: PathBuf,
+        model_id: String,
+        model_path: Option<PathBuf>,
+        language: LanguageHint,
+        prompt: Option<String>,
+    ) -> u64 {
+        self.submit(
+            JobInput::WavFile(wav_path),
+            Some(engine),
             model_id,
             model_path,
             language,
@@ -121,12 +142,20 @@ impl P2AsrWorker {
         language: LanguageHint,
         prompt: Option<String>,
     ) -> u64 {
-        self.submit(JobInput::Pcm(audio), model_id, model_path, language, prompt)
+        self.submit(
+            JobInput::Pcm(audio),
+            None,
+            model_id,
+            model_path,
+            language,
+            prompt,
+        )
     }
 
     fn submit(
         &self,
         input: JobInput,
+        engine_override: Option<Arc<dyn AsrEngine>>,
         model_id: String,
         model_path: Option<PathBuf>,
         language: LanguageHint,
@@ -148,6 +177,7 @@ impl P2AsrWorker {
         st.pending = Some(PendingJob {
             job_id,
             input,
+            engine_override,
             model_id,
             model_path,
             language,
@@ -220,7 +250,8 @@ fn worker_loop(engine: Arc<dyn AsrEngine>, shared: Arc<Shared>) {
             st.pending.take().expect("pending job checked")
         };
 
-        let result = run_job(engine.as_ref(), &shared, &job);
+        let active_engine = job.engine_override.as_deref().unwrap_or(engine.as_ref());
+        let result = run_job(active_engine, &shared, &job);
         let mut st = shared.state.lock().expect("asr worker lock");
         if st.active_job_id == Some(job.job_id) {
             st.active_cancel = None;

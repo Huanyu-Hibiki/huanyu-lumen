@@ -49,6 +49,18 @@ fn default_asr_model() -> String {
     "ggml-small".into()
 }
 
+fn default_volc_resource_id() -> String {
+    "volc.bigasr.auc_turbo".into()
+}
+
+fn default_aliyun_model() -> String {
+    "paraformer-v2".into()
+}
+
+fn default_aliyun_base_url() -> String {
+    "https://dashscope.aliyuncs.com".into()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
     #[serde(default = "default_language")]
@@ -71,6 +83,18 @@ pub struct AppSettings {
     pub asr_provider: String,
     #[serde(default = "default_asr_model")]
     pub asr_default_model: String,
+    #[serde(default)]
+    pub volc_app_id: String,
+    #[serde(default)]
+    pub volc_access_token: String,
+    #[serde(default = "default_volc_resource_id")]
+    pub volc_resource_id: String,
+    #[serde(default)]
+    pub aliyun_api_key: String,
+    #[serde(default = "default_aliyun_model")]
+    pub aliyun_model: String,
+    #[serde(default = "default_aliyun_base_url")]
+    pub aliyun_base_url: String,
 }
 
 impl Default for AppSettings {
@@ -86,6 +110,12 @@ impl Default for AppSettings {
             auto_show_teleprompter: false,
             asr_provider: default_asr_provider(),
             asr_default_model: default_asr_model(),
+            volc_app_id: String::new(),
+            volc_access_token: String::new(),
+            volc_resource_id: default_volc_resource_id(),
+            aliyun_api_key: String::new(),
+            aliyun_model: default_aliyun_model(),
+            aliyun_base_url: default_aliyun_base_url(),
         }
     }
 }
@@ -113,6 +143,15 @@ impl AppSettings {
         }
         if self.asr_default_model.trim().is_empty() {
             self.asr_default_model = default_asr_model();
+        }
+        if self.volc_resource_id.trim().is_empty() {
+            self.volc_resource_id = default_volc_resource_id();
+        }
+        if self.aliyun_model.trim().is_empty() {
+            self.aliyun_model = default_aliyun_model();
+        }
+        if self.aliyun_base_url.trim().is_empty() {
+            self.aliyun_base_url = default_aliyun_base_url();
         }
         self
     }
@@ -194,6 +233,24 @@ pub fn load_settings_from(path: &Path) -> AppSettings {
     if let Some(v) = obj.get("asr_default_model").and_then(|v| v.as_str()) {
         s.asr_default_model = v.to_owned();
     }
+    if let Some(v) = obj.get("volc_app_id").and_then(|v| v.as_str()) {
+        s.volc_app_id = v.to_owned();
+    }
+    if let Some(v) = obj.get("volc_access_token").and_then(|v| v.as_str()) {
+        s.volc_access_token = v.to_owned();
+    }
+    if let Some(v) = obj.get("volc_resource_id").and_then(|v| v.as_str()) {
+        s.volc_resource_id = v.to_owned();
+    }
+    if let Some(v) = obj.get("aliyun_api_key").and_then(|v| v.as_str()) {
+        s.aliyun_api_key = v.to_owned();
+    }
+    if let Some(v) = obj.get("aliyun_model").and_then(|v| v.as_str()) {
+        s.aliyun_model = v.to_owned();
+    }
+    if let Some(v) = obj.get("aliyun_base_url").and_then(|v| v.as_str()) {
+        s.aliyun_base_url = v.to_owned();
+    }
     s.normalized()
 }
 
@@ -208,7 +265,25 @@ pub fn save_settings_to(path: &Path, settings: &AppSettings) -> Result<AppSettin
     }
     let tmp = path.with_extension("json.tmp");
     let body = serde_json::to_vec_pretty(&clean).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        f.write_all(&body).map_err(|e| e.to_string())?;
+        f.flush().map_err(|e| e.to_string())?;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
+    }
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
     Ok(clean)
 }
@@ -248,16 +323,28 @@ mod tests {
             default_camera: true,
             countdown_secs: 5,
             auto_show_teleprompter: true,
-            asr_provider: "local_whisper".into(),
+            asr_provider: "volcengine".into(),
             asr_default_model: "ggml-large-v3-turbo".into(),
+            volc_app_id: "app-01".into(),
+            volc_access_token: "secret-tok".into(),
+            volc_resource_id: "volc.bigasr.auc_turbo".into(),
+            aliyun_api_key: "sk-test".into(),
+            aliyun_model: "paraformer-v2".into(),
+            aliyun_base_url: "https://dashscope.aliyuncs.com".into(),
         };
         let saved = save_settings_to(&path, &input).expect("save succeeds");
         assert_eq!(load_settings_from(&path), saved);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
 
         // Corrupt a single field; other fields must survive.
         std::fs::write(
             &path,
-            r#"{"language":"en","theme":"neon","countdown_secs":"bad","default_camera":true}"#,
+            r#"{"language":"en","theme":"neon","countdown_secs":"bad","default_camera":true,"asr_provider":"aliyun","aliyun_api_key":"sk-survive"}"#,
         )
         .unwrap();
         let loaded = load_settings_from(&path);
@@ -265,5 +352,8 @@ mod tests {
         assert_eq!(loaded.theme, "system");
         assert_eq!(loaded.countdown_secs, 3);
         assert!(loaded.default_camera);
+        assert_eq!(loaded.asr_provider, "aliyun");
+        assert_eq!(loaded.aliyun_api_key, "sk-survive");
+        assert_eq!(loaded.aliyun_model, "paraformer-v2");
     }
 }

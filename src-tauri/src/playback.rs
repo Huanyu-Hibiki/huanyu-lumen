@@ -160,8 +160,6 @@ pub(crate) fn render_loop(
     timeline: Arc<Mutex<Option<crate::timeline_session::TimelineSession>>>,
 ) {
     use lumen_render::{FrameInput, SurfaceHost, ZoomState};
-    use std::sync::atomic::Ordering as AtomicOrdering;
-    use tauri::Emitter as _;
 
     let initial_target = timeline
         .lock()
@@ -323,19 +321,8 @@ pub(crate) fn render_loop(
                 )
             })
             .unwrap_or((None, None));
-        let camera_video = cam_frame.map(|f| lumen_render::Nv12Frame {
-            width: f.width,
-            height: f.height,
-            y: &f.y,
-            y_stride: f.y_stride,
-            uv: &f.uv,
-            uv_stride: f.uv_stride,
-        });
-        let camera_matte = cam_matte.map(|m| lumen_render::AlphaMatteFrame {
-            width: m.width,
-            height: m.height,
-            alpha: &m.alpha,
-        });
+        let (camera_video, camera_matte) =
+            crate::playback_camera::extract_frame_input(cam_frame, cam_matte);
 
         let video = {
             let mut guard = playback.lock().expect("playback lock");
@@ -347,18 +334,13 @@ pub(crate) fn render_loop(
             last_video = Some(frame);
         }
 
-        if last_playhead_emit.elapsed() >= std::time::Duration::from_millis(100) {
-            last_playhead_emit = std::time::Instant::now();
-            let _ = handle.emit("playhead", clock_pos);
-            let _ = handle.emit(
-                "playback_state",
-                serde_json::json!({
-                    "position_us": clock_pos.max(0),
-                    "paused": is_paused,
-                    "duration_us": dur_us,
-                }),
-            );
-        }
+        crate::playback_camera::emit_playhead_and_state(
+            &handle,
+            &mut last_playhead_emit,
+            clock_pos,
+            is_paused,
+            dur_us,
+        );
 
         let frame_pts = video.as_ref().map(|f| f.pts_us).unwrap_or(-1);
         if crate::playback_camera::maybe_record_playback_diag(
@@ -409,20 +391,8 @@ pub(crate) fn render_loop(
         if let Err(e) = rendered {
             eprintln!("[lumen] render: {e}");
             std::thread::sleep(std::time::Duration::from_millis(100));
-        } else if let Some(d) = crate::DIAG.get() {
-            let idx = d.size_idx.load(AtomicOrdering::Relaxed);
-            let mut last = d.last_present.lock().expect("last_present lock");
-            let now = std::time::Instant::now();
-            match *last {
-                Some((prev_idx, prev)) if prev_idx == idx => {
-                    d.intervals
-                        .lock()
-                        .expect("intervals lock")
-                        .push((idx, (now - prev).as_secs_f64() * 1000.0));
-                    *last = Some((idx, now));
-                }
-                _ => *last = Some((idx, now)),
-            }
+        } else {
+            crate::playback_camera::record_diag_interval();
         }
         // AutoVsync paces `present()`; no unconditional sleep on the happy path.
     }

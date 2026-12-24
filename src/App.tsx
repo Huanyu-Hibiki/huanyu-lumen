@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { HomeView } from "./HomeView";
 import { PreviewSlot, type CanvasTool } from "./PreviewSlot";
@@ -62,6 +63,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   auto_show_teleprompter: false,
   asr_provider: "local_whisper",
   asr_default_model: "ggml-small",
+  volc_app_id: "",
+  volc_access_token: "",
+  volc_resource_id: "volc.bigasr.auc_turbo",
+  aliyun_api_key: "",
+  aliyun_model: "paraformer-v2",
+  aliyun_base_url: "https://dashscope.aliyuncs.com",
 };
 
 function basename(path: string): string {
@@ -142,6 +149,34 @@ export function App() {
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Listen for floating HUD transitions back to the main editor or Home library.
+  useEffect(() => {
+    let disposed = false;
+    const unsubs: (() => void)[] = [];
+    void listen<{ project_dir?: string }>("project_opened", (ev) => {
+      if (disposed) return;
+      if (ev.payload?.project_dir) setProjectDir(ev.payload.project_dir);
+      setExportStatus(t(lang, "recordOpenedStatus"));
+      setRev((r) => r + 1);
+      setView("editor");
+    })
+      .then((fn) => unsubs.push(fn))
+      .catch(() => {});
+    void listen("navigate_home", () => {
+      if (disposed) return;
+      void invoke("project_close").catch(() => {});
+      setProjectDir(null);
+      setExportStatus("");
+      setView("home");
+    })
+      .then((fn) => unsubs.push(fn))
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      for (const fn of unsubs) fn();
+    };
+  }, [lang]);
 
   // Keep native preview slot hidden whenever Home or Settings is visible.
   useEffect(() => {
@@ -241,9 +276,19 @@ export function App() {
     setView("editor");
   };
 
+  const openFloatingHud = async () => {
+    setOpenPopover(null);
+    try {
+      await invoke("hud_open");
+    } catch {
+      // Static browser preview fallback when Tauri backend is absent.
+      setOpenPopover("record");
+      setView("editor");
+    }
+  };
+
   const startNewRecordingFromHome = () => {
-    setOpenPopover("record");
-    setView("editor");
+    void openFloatingHud();
   };
 
   const goHome = async () => {
@@ -507,7 +552,13 @@ export function App() {
           <button
             type="button"
             className={`mode-item${openPopover === "record" || capture.recording ? " active" : ""}`}
-            onClick={() => setOpenPopover((p) => (p === "record" ? null : "record"))}
+            onClick={() => {
+              if (capture.recording) {
+                setOpenPopover((p) => (p === "record" ? null : "record"));
+              } else {
+                void openFloatingHud();
+              }
+            }}
           >
             {t(lang, "modeRecord")}
           </button>
@@ -575,7 +626,13 @@ export function App() {
             type="button"
             className={`rec-btn${capture.recording ? " recording" : ""}`}
             disabled={capture.finalizing || exporting}
-            onClick={() => void onToggleRecord()}
+            onClick={() => {
+              if (capture.recording) {
+                void onToggleRecord();
+              } else {
+                void openFloatingHud();
+              }
+            }}
           >
             <span className="rec-dot" aria-hidden="true" />
             {capture.finalizing

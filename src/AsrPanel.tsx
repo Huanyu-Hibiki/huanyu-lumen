@@ -31,6 +31,8 @@ interface DownloadSnapshot {
 }
 
 interface AsrOverview {
+  provider?: string;
+  cloud_configured?: boolean;
   backend: string;
   engine_available: boolean;
   models_dir: string;
@@ -62,7 +64,17 @@ function stageLabel(lang: Lang, stage: Extract<AsrJobStatus, { state: "running" 
   }
 }
 
-export function AsrPanel({ lang, onChanged }: { lang: Lang; onChanged: () => void }) {
+export function AsrPanel({
+  lang,
+  providerOverride,
+  refreshKey = 0,
+  onChanged,
+}: {
+  lang: Lang;
+  providerOverride?: "local_whisper" | "volcengine" | "aliyun";
+  refreshKey?: number;
+  onChanged: () => void;
+}) {
   const [overview, setOverview] = useState<AsrOverview | null>(null);
   const [selectedModel, setSelectedModel] = useState("ggml-small");
   const [showModels, setShowModels] = useState(false);
@@ -81,10 +93,12 @@ export function AsrPanel({ lang, onChanged }: { lang: Lang; onChanged: () => voi
 
   useEffect(() => {
     void refreshOverview();
-  }, [refreshOverview]);
+  }, [refreshOverview, refreshKey]);
 
   const jobRunning = overview?.job.state === "running";
   const downloading = overview?.download.state === "downloading";
+  const provider = providerOverride ?? overview?.provider ?? "local_whisper";
+  const isCloud = provider === "volcengine" || provider === "aliyun";
 
   useEffect(() => {
     if (!jobRunning) return;
@@ -176,44 +190,67 @@ export function AsrPanel({ lang, onChanged }: { lang: Lang; onChanged: () => voi
     return "";
   })();
 
+  const providerBadge =
+    provider === "volcengine"
+      ? t(lang, "settingsAsrVolc")
+      : provider === "aliyun"
+        ? t(lang, "settingsAsrAliyun")
+        : overview?.backend ?? "—";
+
   return (
     <div className="asr-box">
       <div className="asr-header">
-        <span className="asr-title">{t(lang, "asrSectionTitle")}</span>
+        <span className="asr-title">
+          {isCloud ? t(lang, "asrCloudSectionTitle") : t(lang, "asrSectionTitle")}
+        </span>
         <span className="asr-badge">
-          {t(lang, "asrBackendLabel")}: {overview?.backend ?? "—"}
+          {t(lang, "asrBackendLabel")}: {providerBadge}
         </span>
       </div>
       {overview && !overview.engine_available && (
-        <div className="asr-hint">{t(lang, "asrEngineUnavailable")}</div>
+        <div className="asr-hint">
+          {isCloud ? t(lang, "asrCloudIncompleteHint") : t(lang, "asrEngineUnavailable")}
+        </div>
       )}
       <div className="asr-actions">
-        <select
-          value={selectedModel}
-          disabled={jobRunning}
-          onChange={(e) => setSelectedModel(e.target.value)}
-        >
-          {overview && overview.models.length > 0 ? (
-            overview.models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.id}
-              </option>
-            ))
-          ) : (
-            <option value={selectedModel}>{selectedModel}</option>
-          )}
-        </select>
-        {jobRunning ? (
-          <button onClick={() => void onCancelTranscribe()}>{t(lang, "asrCancelBtn")}</button>
-        ) : (
-          <button onClick={() => void onStartTranscribe()}>{t(lang, "asrTranscribeBtn")}</button>
+        {!isCloud && (
+          <select
+            value={selectedModel}
+            disabled={jobRunning}
+            onChange={(e) => setSelectedModel(e.target.value)}
+          >
+            {overview && overview.models.length > 0 ? (
+              overview.models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.id}
+                </option>
+              ))
+            ) : (
+              <option value={selectedModel}>{selectedModel}</option>
+            )}
+          </select>
         )}
-        <button onClick={() => setShowModels((v) => !v)}>
-          {showModels ? t(lang, "asrModelsHide") : t(lang, "asrModelsToggle")}
-        </button>
+        {jobRunning ? (
+          <button type="button" onClick={() => void onCancelTranscribe()}>
+            {t(lang, "asrCancelBtn")}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={isCloud && overview !== null && !overview.cloud_configured}
+            onClick={() => void onStartTranscribe()}
+          >
+            {isCloud ? t(lang, "asrCloudTranscribeBtn") : t(lang, "asrTranscribeBtn")}
+          </button>
+        )}
+        {!isCloud && (
+          <button type="button" onClick={() => setShowModels((v) => !v)}>
+            {showModels ? t(lang, "asrModelsHide") : t(lang, "asrModelsToggle")}
+          </button>
+        )}
       </div>
       {statusText && <div className="asr-status">{statusText}</div>}
-      {showModels && overview && (
+      {!isCloud && showModels && overview && (
         <div className="asr-models">
           {overview.models.map((m) => {
             const isDl = downloading && overview.download.model_id === m.id;
@@ -234,14 +271,20 @@ export function AsrPanel({ lang, onChanged }: { lang: Lang; onChanged: () => voi
                       <span className="asr-model-size">
                         {formatSize(overview.download.downloaded_bytes)} / {formatSize(m.size_bytes)}
                       </span>
-                      <button onClick={() => void onCancelDownload()}>
+                      <button type="button" onClick={() => void onCancelDownload()}>
                         {t(lang, "asrCancelDownloadBtn")}
                       </button>
                     </>
                   ) : m.installed ? (
-                    <button onClick={() => void onRemove(m.id)}>{t(lang, "asrRemoveBtn")}</button>
+                    <button type="button" onClick={() => void onRemove(m.id)}>
+                      {t(lang, "asrRemoveBtn")}
+                    </button>
                   ) : (
-                    <button disabled={downloading} onClick={() => void onDownload(m.id)}>
+                    <button
+                      type="button"
+                      disabled={downloading}
+                      onClick={() => void onDownload(m.id)}
+                    >
                       {t(lang, "asrDownloadBtn")}
                     </button>
                   )}
@@ -255,7 +298,9 @@ export function AsrPanel({ lang, onChanged }: { lang: Lang; onChanged: () => voi
                       setImportPath((prev) => ({ ...prev, [m.id]: e.target.value }))
                     }
                   />
-                  <button onClick={() => void onImport(m.id)}>{t(lang, "asrImportBtn")}</button>
+                  <button type="button" onClick={() => void onImport(m.id)}>
+                    {t(lang, "asrImportBtn")}
+                  </button>
                 </div>
               </div>
             );

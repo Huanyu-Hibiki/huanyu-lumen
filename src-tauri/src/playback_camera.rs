@@ -183,3 +183,69 @@ pub(crate) fn maybe_record_playback_diag(
     handle.exit(0);
     true
 }
+
+pub(crate) fn emit_playhead_and_state(
+    handle: &tauri::AppHandle,
+    last_emit: &mut std::time::Instant,
+    clock_pos: i64,
+    is_paused: bool,
+    dur_us: i64,
+) {
+    use tauri::Emitter as _;
+    if last_emit.elapsed() < std::time::Duration::from_millis(100) {
+        return;
+    }
+    *last_emit = std::time::Instant::now();
+    let _ = handle.emit("playhead", clock_pos);
+    let _ = handle.emit(
+        "playback_state",
+        serde_json::json!({
+            "position_us": clock_pos.max(0),
+            "paused": is_paused,
+            "duration_us": dur_us,
+        }),
+    );
+}
+
+pub(crate) fn record_diag_interval() {
+    use std::sync::atomic::Ordering;
+    let Some(d) = crate::DIAG.get() else {
+        return;
+    };
+    let idx = d.size_idx.load(Ordering::Relaxed);
+    let mut last = d.last_present.lock().expect("last_present lock");
+    let now = std::time::Instant::now();
+    match *last {
+        Some((prev_idx, prev)) if prev_idx == idx => {
+            d.intervals
+                .lock()
+                .expect("intervals lock")
+                .push((idx, (now - prev).as_secs_f64() * 1000.0));
+            *last = Some((idx, now));
+        }
+        _ => *last = Some((idx, now)),
+    }
+}
+
+pub(crate) fn extract_frame_input<'a>(
+    cam_frame: Option<&'a lumen_media::DecodedFrame>,
+    cam_matte: Option<&'a lumen_media::AlphaMatte>,
+) -> (
+    Option<lumen_render::Nv12Frame<'a>>,
+    Option<lumen_render::AlphaMatteFrame<'a>>,
+) {
+    let camera_video = cam_frame.map(|f| lumen_render::Nv12Frame {
+        width: f.width,
+        height: f.height,
+        y: &f.y,
+        y_stride: f.y_stride,
+        uv: &f.uv,
+        uv_stride: f.uv_stride,
+    });
+    let camera_matte = cam_matte.map(|m| lumen_render::AlphaMatteFrame {
+        width: m.width,
+        height: m.height,
+        alpha: &m.alpha,
+    });
+    (camera_video, camera_matte)
+}

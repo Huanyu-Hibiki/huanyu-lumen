@@ -1,12 +1,24 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
+import { RecordingHud } from "./RecordingHud";
 import { Teleprompter } from "./Teleprompter";
+import { WebcamBubble } from "./WebcamBubble";
 import "./styles.css";
 
-const isTeleprompter =
-  new URLSearchParams(window.location.search).get("mode") === "teleprompter";
+const mode = new URLSearchParams(window.location.search).get("mode");
+
+const view =
+  mode === "teleprompter" ? (
+    <Teleprompter />
+  ) : mode === "hud" ? (
+    <RecordingHud />
+  ) : mode === "webcam" ? (
+    <WebcamBubble />
+  ) : (
+    <App />
+  );
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>{isTeleprompter ? <Teleprompter /> : <App />}</React.StrictMode>,
+  <React.StrictMode>{view}</React.StrictMode>,
 );

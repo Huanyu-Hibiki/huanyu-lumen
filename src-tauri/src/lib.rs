@@ -2,18 +2,24 @@
 //! channel (Windows E5' (a1) / macOS E5'-Mac CAMetalLayer), timeline session,
 //! live IR evaluation, playback controls, local Whisper ASR service, and export commands.
 
+pub mod asr_cloud;
 pub mod asr_cmds;
 pub mod asr_service;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod capture_cmds;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod capture_post;
 pub mod commands;
 pub mod diag;
 pub mod export_diag;
 pub mod export_project;
 pub mod export_service;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod hud_cmds;
 pub mod playback;
 #[cfg(any(windows, target_os = "macos"))]
 mod playback_camera;
+pub mod playback_cmds;
 pub mod preview_layout;
 pub mod projects_cmds;
 pub mod review_cmds;
@@ -127,10 +133,10 @@ pub fn run() {
         tauri::Builder::default()
             .manage(app_state)
             .invoke_handler(tauri::generate_handler![
-                commands::sync_preview_slot,
-                commands::hide_preview_slot,
-                commands::preview_slot_size,
-                commands::report_ready,
+                playback_cmds::sync_preview_slot,
+                playback_cmds::hide_preview_slot,
+                playback_cmds::preview_slot_size,
+                playback_cmds::report_ready,
                 commands::timeline_state,
                 commands::timeline_split,
                 commands::timeline_delete,
@@ -147,10 +153,10 @@ pub fn run() {
                 commands::export_current_srt,
                 commands::timeline_undo,
                 commands::timeline_redo,
-                commands::playback_position_us,
-                commands::playback_status,
-                commands::playback_seek,
-                commands::playback_toggle_pause,
+                playback_cmds::playback_position_us,
+                playback_cmds::playback_status,
+                playback_cmds::playback_seek,
+                playback_cmds::playback_toggle_pause,
                 settings::settings_get,
                 settings::settings_save,
                 projects_cmds::projects_list,
@@ -182,6 +188,10 @@ pub fn run() {
                 capture_status,
                 capture_start,
                 capture_stop,
+                hud_cmds::hud_open,
+                hud_cmds::hud_close,
+                hud_cmds::hud_set_webcam,
+                hud_cmds::capture_list_sources,
                 teleprompter_status,
                 teleprompter_toggle,
                 teleprompter_close
@@ -274,8 +284,8 @@ pub fn run() {
     {
         tauri::Builder::default()
             .invoke_handler(tauri::generate_handler![
-                commands::preview_slot_size,
-                commands::report_ready
+                playback_cmds::preview_slot_size,
+                playback_cmds::report_ready
             ])
             .run(tauri::generate_context!())
             .expect("error while running huanyu-lumen");

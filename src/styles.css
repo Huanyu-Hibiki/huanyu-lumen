@@ -2102,3 +2102,426 @@ select {
   border: 1px solid var(--hairline-strong);
   border-radius: 5px;
 }
+
+/* Cloud ASR Credentials */
+.settings-cloud-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+}
+
+.settings-cloud-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.settings-status-pill {
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 999px;
+}
+
+.settings-status-pill.ok {
+  color: var(--lumen-text);
+  background: var(--lumen-soft);
+  border-color: var(--lumen-line);
+}
+
+.settings-cloud-grid {
+  display: grid;
+  grid-template-columns: 140px 1fr;
+  align-items: center;
+  gap: 10px 12px;
+}
+
+.settings-cloud-grid label {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.settings-cloud-grid input,
+.settings-cloud-grid select {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 6px;
+}
+
+.settings-cloud-grid input::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+.settings-secret-row {
+  display: flex;
+  gap: 6px;
+}
+
+.settings-secret-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-secret-row button {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+  color: var(--text-primary);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.settings-secret-row button:hover {
+  background: var(--bg-hover);
+}
+
+.settings-cloud-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-cloud-foot button {
+  height: 30px;
+  padding: 0 16px;
+  font-size: 12.5px;
+  font-weight: 600;
+  border-radius: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+/* Floating Recording HUD (?mode=hud) */
+.hud-root {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+}
+
+.hud-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 60px;
+  padding: 0 12px 0 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 999px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34), 0 0 0 1px rgba(255, 255, 255, 0.04);
+}
+
+:root[data-theme="light"] .hud-pill {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+.hud-pill-compact {
+  padding: 0 10px 0 8px;
+  gap: 8px;
+}
+
+.hud-rec-btn {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 2px 10px rgba(239, 68, 68, 0.4);
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+.hud-rec-btn:hover:not(:disabled) {
+  background: #dc2626;
+  transform: scale(1.03);
+}
+
+.hud-rec-btn.recording {
+  background: #dc2626;
+  animation: hud-pulse 1.4s ease-in-out infinite;
+}
+
+.hud-rec-btn.countdown {
+  background: #f59e0b;
+  color: #111317;
+}
+
+.hud-rec-core {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #ffffff;
+}
+
+.hud-rec-stop {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background: #ffffff;
+}
+
+.hud-countdown-num {
+  font-size: 19px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+@keyframes hud-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.48);
+  }
+  50% {
+    box-shadow: 0 0 0 7px rgba(239, 68, 68, 0);
+  }
+}
+
+.hud-source-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hud-source-btn:hover {
+  background: var(--bg-hover);
+}
+
+.hud-source-label {
+  white-space: nowrap;
+}
+
+.hud-live-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 78px;
+  padding: 0 10px;
+}
+
+.hud-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #ef4444;
+}
+
+.hud-timer {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.hud-divider {
+  width: 1px;
+  height: 24px;
+  margin: 0 4px;
+  background: var(--hairline-strong);
+  flex-shrink: 0;
+}
+
+.hud-icon-btn {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.hud-icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.hud-icon-btn.active {
+  color: #3b82f6;
+  background: rgba(59, 130, 246, 0.14);
+}
+
+:root[data-theme="dark"] .hud-icon-btn.active {
+  color: #60a5fa;
+  background: rgba(96, 165, 250, 0.18);
+}
+
+.hud-icon-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.hud-countdown-tag {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 2px;
+  border-radius: 999px;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 13px;
+  text-align: center;
+  border: 1px solid var(--hairline-strong);
+}
+
+.hud-error {
+  max-width: 600px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: #ffffff;
+  background: rgba(220, 38, 38, 0.94);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Floating Circular Webcam Monitor (?mode=webcam) */
+.webcam-root {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  overflow: hidden;
+}
+
+.webcam-circle {
+  position: relative;
+  width: 200px;
+  height: 200px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #171a21;
+  border: 2.5px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
+  cursor: grab;
+}
+
+.webcam-circle:active {
+  cursor: grabbing;
+}
+
+.webcam-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.webcam-video.visible {
+  opacity: 1;
+}
+
+.webcam-video.mirrored {
+  transform: scaleX(-1);
+}
+
+.webcam-fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  color: #cbd5e1;
+  background: radial-gradient(circle at 35% 30%, #272d3a, #11141a);
+  text-align: center;
+}
+
+.webcam-fallback-label {
+  font-size: 11px;
+  line-height: 1.35;
+  color: #cbd5e1;
+}
+
+.webcam-actions {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 6px;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.webcam-circle:hover .webcam-actions,
+.webcam-circle:focus-within .webcam-actions {
+  opacity: 1;
+}
+
+.webcam-action-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(15, 18, 24, 0.78);
+  color: #f8fafc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.webcam-action-btn:hover {
+  background: rgba(15, 18, 24, 0.94);
+}

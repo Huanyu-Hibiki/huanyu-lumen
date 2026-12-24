@@ -37,6 +37,11 @@ pub enum AsrError {
     EngineUnavailable { backend: &'static str, hint: String },
     #[error("whisper-cli exited with code {code:?}: {stderr}")]
     ProcessFailed { code: Option<i32>, stderr: String },
+    #[error("cloud ASR `{provider}` failed: {detail}")]
+    Cloud {
+        provider: &'static str,
+        detail: String,
+    },
     #[error("ASR job cancelled")]
     Cancelled,
     #[error("non-monotonic timestamp: {detail}")]

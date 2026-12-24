@@ -141,7 +141,7 @@ fn validate_rename_target(new_name: &str) -> Result<String, String> {
 }
 
 fn hide_slot(app: &tauri::AppHandle, state: &AppState) {
-    crate::commands::set_preview_slot_hidden(app, state, true);
+    crate::playback_cmds::set_preview_slot_hidden(app, state, true);
 }
 
 #[tauri::command]

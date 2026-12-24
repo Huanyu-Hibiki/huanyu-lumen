@@ -12,7 +12,8 @@ use crate::AppState;
 #[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn asr_overview(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
-    serde_json::to_value(state.asr.overview()).map_err(|e| e.to_string())
+    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    serde_json::to_value(state.asr.overview_for(&settings)).map_err(|e| e.to_string())
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -71,9 +72,10 @@ pub(crate) fn asr_start_transcribe(
         None | Some("") | Some("auto") => LanguageHint::Auto,
         Some(code) => LanguageHint::Code(code.to_owned()),
     };
+    let settings = state.settings.lock().map_err(|e| e.to_string())?.clone();
     state
         .asr
-        .start_transcription(&project_root, &ir, &model_id, lang)
+        .start_transcription_for(&settings, &project_root, &ir, &model_id, lang)
 }
 
 #[cfg(any(windows, target_os = "macos"))]
