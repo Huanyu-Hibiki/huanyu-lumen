@@ -24,10 +24,11 @@ pub use export_nv12::OffscreenNv12Pipeline;
 #[cfg(target_os = "macos")]
 pub use host_macos::{
     MacMetalSurfaceHost, MacPreviewSlotHandle, dom_slot_to_appkit_rect, place_mac_slot_on_main,
+    set_mac_slot_hidden_on_main,
 };
 pub use host_offscreen::OffscreenHeadlessHost;
 #[cfg(windows)]
-pub use host_windows::{WinPreviewSurfaceHost, place_child_slot};
+pub use host_windows::{WinPreviewSurfaceHost, place_child_slot, set_child_slot_visible};
 pub use zero_copy_dx12::SharedNv12Textures;
 
 pub use lumen_ir::{

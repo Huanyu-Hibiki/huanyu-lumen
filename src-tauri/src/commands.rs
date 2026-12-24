@@ -349,6 +349,39 @@ pub(crate) fn export_current_srt(
 }
 
 #[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn set_preview_slot_hidden(app: &tauri::AppHandle, state: &AppState, hidden: bool) {
+    #[cfg(windows)]
+    {
+        let _ = app;
+        if let Ok(guard) = state.child_hwnd.lock()
+            && let Some(hwnd) = *guard
+        {
+            lumen_render::set_child_slot_visible(hwnd, !hidden);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(guard) = state.mac_slot.lock()
+            && let Some(h) = guard.clone()
+        {
+            let _ = app.run_on_main_thread(move || {
+                let _ = lumen_render::set_mac_slot_hidden_on_main(&h, hidden);
+            });
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[tauri::command]
+pub(crate) fn hide_preview_slot(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    set_preview_slot_hidden(&app, &state, true);
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn playback_position_us(state: tauri::State<'_, AppState>) -> Result<i64, String> {
     Ok(state
@@ -357,6 +390,31 @@ pub(crate) fn playback_position_us(state: tauri::State<'_, AppState>) -> Result<
         .map_err(|e| e.to_string())?
         .as_ref()
         .map_or(-1, |session| session.position_us()))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[tauri::command]
+pub(crate) fn playback_status(
+    state: tauri::State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let guard = state.playback.lock().map_err(|e| e.to_string())?;
+    let payload = guard.as_ref().map_or_else(
+        || {
+            serde_json::json!({
+                "position_us": 0,
+                "paused": true,
+                "duration_us": 0,
+            })
+        },
+        |s| {
+            serde_json::json!({
+                "position_us": s.position_us().max(0),
+                "paused": s.is_paused(),
+                "duration_us": s.duration_us(),
+            })
+        },
+    );
+    Ok(payload)
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -370,9 +428,25 @@ pub(crate) fn playback_seek(state: tauri::State<'_, AppState>, t_us: i64) -> Res
 
 #[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
-pub(crate) fn playback_toggle_pause(state: tauri::State<'_, AppState>) -> Result<bool, String> {
-    let guard = state.playback.lock().map_err(|e| e.to_string())?;
-    Ok(guard.as_ref().is_some_and(|s| s.toggle_pause()))
+pub(crate) fn playback_toggle_pause(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<bool, String> {
+    use tauri::Emitter as _;
+    let mut guard = state.playback.lock().map_err(|e| e.to_string())?;
+    let Some(s) = guard.as_mut() else {
+        return Ok(true);
+    };
+    let paused = s.toggle_pause();
+    let _ = app.emit(
+        "playback_state",
+        serde_json::json!({
+            "position_us": s.position_us().max(0),
+            "paused": paused,
+            "duration_us": s.duration_us(),
+        }),
+    );
+    Ok(paused)
 }
 
 #[cfg(any(windows, target_os = "macos"))]

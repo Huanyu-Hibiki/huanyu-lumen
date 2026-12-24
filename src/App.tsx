@@ -1,7 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { HomeView } from "./HomeView";
 import { PreviewSlot, type CanvasTool } from "./PreviewSlot";
 import { ReviewBar } from "./ReviewBar";
+import { SettingsView, type AppSettings } from "./SettingsView";
 import { Timeline } from "./Timeline";
 import { TranscriptPanel } from "./TranscriptPanel";
 import { detectLang, t, type Lang } from "./i18n";
@@ -34,6 +36,10 @@ interface CaptureStopResp {
   snapshot: CaptureSnapshot;
 }
 
+interface OpenedProjectResp {
+  project_dir: string;
+}
+
 interface IrTrackJson {
   kind: string;
   segments: { payload?: { type?: string; layout?: string; cutout?: boolean } }[];
@@ -43,13 +49,41 @@ interface StateSnapshot {
   ir?: { tracks?: IrTrackJson[] };
 }
 
+type AppView = "home" | "editor" | "settings";
+
+const DEFAULT_SETTINGS: AppSettings = {
+  language: "auto",
+  theme: "system",
+  projects_dir: "",
+  default_mic: true,
+  default_system_audio: false,
+  default_camera: false,
+  countdown_secs: 3,
+  auto_show_teleprompter: false,
+  asr_provider: "local_whisper",
+  asr_default_model: "ggml-small",
+};
+
 function basename(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
+function readInitialView(): AppView {
+  try {
+    const raw = new URLSearchParams(window.location.search).get("view");
+    if (raw === "home" || raw === "editor" || raw === "settings") return raw;
+  } catch {
+    // Ignore malformed query strings.
+  }
+  return "home";
+}
+
 export function App() {
-  const [lang] = useState<Lang>(detectLang());
   const { mode: themeMode, resolved: resolvedTheme, setMode: setThemeMode } = useTheme();
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [view, setView] = useState<AppView>(readInitialView);
+  const [prevView, setPrevView] = useState<"home" | "editor">("home");
+  const [projectDir, setProjectDir] = useState<string | null>(null);
   const [rev, setRev] = useState(0);
   const [cameraLayout, setCameraLayout] = useState("pip_auto_avoid");
   const [cameraCutout, setCameraCutout] = useState(false);
@@ -70,12 +104,51 @@ export function App() {
     ocr_terms_added: 0,
   });
 
+  const lang: Lang =
+    settings.language === "zh-CN" || settings.language === "en" ? settings.language : detectLang();
+
   useEffect(() => {
     const id = requestAnimationFrame(() => {
       void invoke("report_ready").catch(() => {});
     });
     return () => cancelAnimationFrame(id);
   }, []);
+
+  // Load persisted user settings & detect whether a diag session preloaded a project.
+  useEffect(() => {
+    const hasExplicitView = new URLSearchParams(window.location.search).has("view");
+    invoke<AppSettings>("settings_get")
+      .then((s) => {
+        setSettings(s);
+        setEnableMic(s.default_mic);
+        setEnableSystem(s.default_system_audio);
+        setEnableCamera(s.default_camera);
+        if (!new URLSearchParams(window.location.search).has("theme")) {
+          if (s.theme === "system" || s.theme === "dark" || s.theme === "light") {
+            setThemeMode(s.theme);
+          }
+        }
+      })
+      .catch(() => {});
+
+    if (hasExplicitView) return;
+    invoke<StateSnapshot>("timeline_state")
+      .then(() => {
+        setView("editor");
+      })
+      .catch(() => {
+        setView("home");
+        void invoke("hide_preview_slot").catch(() => {});
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Keep native preview slot hidden whenever Home or Settings is visible.
+  useEffect(() => {
+    if (view !== "editor") {
+      void invoke("hide_preview_slot").catch(() => {});
+    }
+  }, [view]);
 
   // Dismiss open popovers on outside click or Escape.
   useEffect(() => {
@@ -122,6 +195,7 @@ export function App() {
 
   // Keep camera layout selector derived from the live IR (survives Undo/Redo).
   useEffect(() => {
+    if (view !== "editor") return;
     invoke<StateSnapshot>("timeline_state")
       .then((s) => {
         const cam = s?.ir?.tracks?.find((tr) => tr.kind === "camera");
@@ -130,7 +204,61 @@ export function App() {
         setCameraCutout(Boolean(cam?.segments?.[0]?.payload?.cutout));
       })
       .catch(() => {});
-  }, [rev]);
+  }, [rev, view]);
+
+  const handleSaveSettings = async (next: AppSettings) => {
+    setSettings(next);
+    setEnableMic(next.default_mic);
+    setEnableSystem(next.default_system_audio);
+    setEnableCamera(next.default_camera);
+    try {
+      const saved = await invoke<AppSettings>("settings_save", { settings: next });
+      setSettings(saved);
+    } catch {
+      // Running in static browser preview without Tauri backend.
+    }
+  };
+
+  const handleThemeChange = (next: ThemeMode) => {
+    setThemeMode(next);
+    setSettings((prev) => ({ ...prev, theme: next }));
+    void invoke("settings_save", { settings: { ...settings, theme: next } }).catch(() => {});
+  };
+
+  const openProject = async (path: string) => {
+    const resp = await invoke<OpenedProjectResp>("project_open", { path });
+    setProjectDir(resp.project_dir);
+    setExportStatus("");
+    setRev((r) => r + 1);
+    setView("editor");
+  };
+
+  const openSample = async () => {
+    const resp = await invoke<OpenedProjectResp>("project_open_sample");
+    setProjectDir(resp.project_dir);
+    setExportStatus("");
+    setRev((r) => r + 1);
+    setView("editor");
+  };
+
+  const startNewRecordingFromHome = () => {
+    setOpenPopover("record");
+    setView("editor");
+  };
+
+  const goHome = async () => {
+    setOpenPopover(null);
+    await invoke("project_close").catch(() => {});
+    setProjectDir(null);
+    setExportStatus("");
+    setView("home");
+  };
+
+  const openSettings = (from: "home" | "editor") => {
+    setOpenPopover(null);
+    setPrevView(from);
+    setView("settings");
+  };
 
   const onToggleRecord = async () => {
     if (!capture.recording) {
@@ -155,6 +283,7 @@ export function App() {
     try {
       const resp = await invoke<CaptureStopResp>("capture_stop");
       setCapture(resp.snapshot);
+      if (resp.snapshot.project_dir) setProjectDir(resp.snapshot.project_dir);
       setRev((r) => r + 1);
       setExportStatus(
         resp.snapshot.ocr_running
@@ -217,13 +346,42 @@ export function App() {
     }
   };
 
-  const recBusy = capture.recording || capture.finalizing;
-  const projectLabel = capture.project_dir ? basename(capture.project_dir) : null;
+  if (view === "home") {
+    return (
+      <HomeView
+        lang={lang}
+        themeMode={themeMode}
+        onThemeChange={handleThemeChange}
+        onOpenProject={openProject}
+        onOpenSample={openSample}
+        onNewRecording={startNewRecordingFromHome}
+        onOpenSettings={() => openSettings("home")}
+      />
+    );
+  }
 
-  const toolItems: { id: CanvasTool; label: string; icon: ReactNode }[] = [
+  if (view === "settings") {
+    return (
+      <SettingsView
+        lang={lang}
+        settings={settings}
+        onSave={handleSaveSettings}
+        onThemeChange={handleThemeChange}
+        onBack={() => setView(prevView)}
+        onAsrChanged={() => setRev((r) => r + 1)}
+      />
+    );
+  }
+
+  const recBusy = capture.recording || capture.finalizing;
+  const activeProjectPath = capture.project_dir ?? projectDir;
+  const projectLabel = activeProjectPath ? basename(activeProjectPath) : null;
+
+  const toolItems: { id: CanvasTool; label: string; tip: string; icon: ReactNode }[] = [
     {
       id: "zoom",
       label: t(lang, "toolZoom"),
+      tip: t(lang, "toolZoomTip"),
       icon: (
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6">
           <path d="M4 9V5a1 1 0 0 1 1-1h4M20 9V5a1 1 0 0 0-1-1h-4M4 15v4a1 1 0 0 0 1 1h4M20 15v4a1 1 0 0 1-1 1h-4" />
@@ -234,6 +392,7 @@ export function App() {
     {
       id: "mosaic",
       label: t(lang, "toolMosaic"),
+      tip: t(lang, "toolMosaicTip"),
       icon: (
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
           <rect x="4" y="4" width="6" height="6" />
@@ -246,6 +405,7 @@ export function App() {
     {
       id: "blur",
       label: t(lang, "toolBlur"),
+      tip: t(lang, "toolBlurTip"),
       icon: (
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
           <path d="M12 3.5c-3.8 4.6-6 7.8-6 10.7a6 6 0 0 0 12 0c0-2.9-2.2-6.1-6-10.7Z" />
@@ -256,6 +416,7 @@ export function App() {
     {
       id: "highlight",
       label: t(lang, "toolHighlight"),
+      tip: t(lang, "toolHighlightTip"),
       icon: (
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
           <rect x="4" y="6" width="16" height="12" rx="2" />
@@ -265,6 +426,7 @@ export function App() {
     {
       id: "arrow",
       label: t(lang, "toolArrow"),
+      tip: t(lang, "toolArrowTip"),
       icon: (
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
           <path d="M7 17L17 7M9 7h8v8" />
@@ -272,6 +434,8 @@ export function App() {
       ),
     },
   ];
+
+  const activeToolItem = toolItems.find((item) => item.id === canvasTool) ?? toolItems[0];
 
   const cameraLayoutText = (() => {
     switch (cameraLayout) {
@@ -320,21 +484,20 @@ export function App() {
     <div className="shell" ref={shellRef}>
       <header className="topbar">
         <div className="brand-group">
-          <svg
-            className="lumen-mark-svg"
-            width="22"
-            height="22"
-            viewBox="0 0 256 256"
-            aria-hidden="true"
+          <button
+            type="button"
+            className="topbar-icon-btn"
+            aria-label={t(lang, "backToHomeBtn")}
+            title={t(lang, "backToHomeBtn")}
+            onClick={() => void goHome()}
           >
-            <path
-              className="lumen-mark-primary"
-              d="M32 114 L112 34 V92 L32 172 Z M62 172 L112 122 V172 L62 222 Z"
-            />
-            <path
-              className="lumen-mark-accent"
-              d="M224 114 L144 34 V92 L224 172 Z M194 172 L144 122 V172 L194 222 Z"
-            />
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+              <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9.5Z" />
+            </svg>
+          </button>
+          <svg className="lumen-mark-svg" width="20" height="20" viewBox="0 0 256 256" aria-hidden="true">
+            <path className="lumen-mark-primary" d="M32 114 L112 34 V92 L32 172 Z M62 172 L112 122 V172 L62 222 Z" />
+            <path className="lumen-mark-accent" d="M224 114 L144 34 V92 L224 172 Z M194 172 L144 122 V172 L194 222 Z" />
           </svg>
           <span className="title">{t(lang, "appTitle")}</span>
           {projectLabel && <span className="project-crumb mono">/ {projectLabel}</span>}
@@ -450,7 +613,7 @@ export function App() {
                     aria-checked={themeMode === opt.id}
                     className={`theme-option${themeMode === opt.id ? " active" : ""}`}
                     onClick={() => {
-                      setThemeMode(opt.id);
+                      handleThemeChange(opt.id);
                       setOpenPopover(null);
                     }}
                   >
@@ -465,6 +628,18 @@ export function App() {
               </div>
             )}
           </div>
+          <button
+            type="button"
+            className="topbar-icon-btn"
+            aria-label={t(lang, "settingsBtn")}
+            title={t(lang, "settingsBtn")}
+            onClick={() => openSettings("editor")}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
+            </svg>
+          </button>
           <button type="button" disabled={exporting || recBusy} onClick={() => void onExportSrt()}>
             {t(lang, "exportSrtBtn")}
           </button>
@@ -487,19 +662,21 @@ export function App() {
             key={item.id}
             type="button"
             className={`rail-btn${canvasTool === item.id ? " active" : ""}`}
-            title={item.label}
             aria-label={item.label}
             aria-pressed={canvasTool === item.id}
             onClick={() => setCanvasTool(item.id)}
           >
             {item.icon}
+            <span className="rail-tooltip" role="tooltip">
+              <strong>{item.label}</strong>
+              <span className="rail-tooltip-sub">{item.tip}</span>
+            </span>
           </button>
         ))}
         <div className="rail-sep" />
         <button
           type="button"
           className={`rail-btn${openPopover === "camera" ? " open" : ""}`}
-          title={`${t(lang, "cameraLayoutLabel")} · ${cameraLayoutText}`}
           aria-label={t(lang, "cameraPopoverTitle")}
           aria-expanded={openPopover === "camera"}
           onClick={() => setOpenPopover((p) => (p === "camera" ? null : "camera"))}
@@ -508,6 +685,12 @@ export function App() {
             <circle cx="12" cy="9" r="3.5" />
             <path d="M5.5 19a6.5 6.5 0 0 1 13 0" />
           </svg>
+          {openPopover !== "camera" && (
+            <span className="rail-tooltip" role="tooltip">
+              <strong>{t(lang, "cameraPopoverTitle")}</strong>
+              <span className="rail-tooltip-sub">{t(lang, "toolCameraTip")}</span>
+            </span>
+          )}
         </button>
         {openPopover === "camera" && (
           <div className="popover popover-camera" role="dialog" aria-label={t(lang, "cameraPopoverTitle")}>
@@ -536,7 +719,12 @@ export function App() {
         )}
       </aside>
 
-      <PreviewSlot tool={canvasTool} onZoomAdded={() => setRev((r) => r + 1)} />
+      <PreviewSlot
+        lang={lang}
+        tool={canvasTool}
+        toolLabel={activeToolItem.label}
+        onZoomAdded={() => setRev((r) => r + 1)}
+      />
 
       <Timeline
         lang={lang}

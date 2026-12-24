@@ -217,8 +217,17 @@ export function Timeline({
   const [scrollPos, setScrollPos] = useState({ left: 0, top: 0 });
 
   const refresh = useCallback(async () => {
-    const s = await invoke<TimelineStateJson>("timeline_state").catch(() => null);
+    const [s, pb] = await Promise.all([
+      invoke<TimelineStateJson>("timeline_state").catch(() => null),
+      invoke<{ position_us: number; paused: boolean; duration_us: number }>("playback_status").catch(
+        () => null,
+      ),
+    ]);
     if (s) setState(s);
+    if (pb) {
+      setPlayhead(Math.max(0, pb.position_us));
+      setPaused(pb.paused);
+    }
   }, []);
 
   useEffect(() => {
@@ -226,12 +235,44 @@ export function Timeline({
   }, [refresh, refreshKey]);
 
   useEffect(() => {
-    const unlisten = listen<number>("playhead", (e) => setPlayhead(e.payload)).catch(
+    const unlistenPlayhead = listen<number>("playhead", (e) => setPlayhead(e.payload)).catch(
       () => () => {},
     );
+    const unlistenState = listen<{ position_us: number; paused: boolean }>(
+      "playback_state",
+      (e) => {
+        setPlayhead(Math.max(0, e.payload.position_us));
+        setPaused(e.payload.paused);
+      },
+    ).catch(() => () => {});
     return () => {
-      void unlisten.then((off) => off());
+      void unlistenPlayhead.then((off) => off());
+      void unlistenState.then((off) => off());
     };
+  }, []);
+
+  // Spacebar toggles play/pause when focus is not inside an interactive control.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== "Space" || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.tagName === "BUTTON" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      void invoke<boolean>("playback_toggle_pause")
+        .then(setPaused)
+        .catch(() => {});
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
   useEffect(() => {

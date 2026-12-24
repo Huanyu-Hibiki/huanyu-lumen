@@ -18,8 +18,9 @@ use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_HINSTANCE, GetClientRect,
-    GetWindowLongPtrW, HWND_BOTTOM, RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetWindowPos, WINDOW_EX_STYLE, WM_ERASEBKGND, WM_PAINT, WNDCLASSEXW, WS_CHILD, WS_VISIBLE,
+    GetWindowLongPtrW, HWND_BOTTOM, RegisterClassExW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_ERASEBKGND, WM_PAINT,
+    WNDCLASSEXW, WS_CHILD, WS_VISIBLE,
 };
 use windows::core::w;
 
@@ -158,6 +159,7 @@ pub fn place_child_slot(
         (height * dpr).round().max(1.0) as i32,
     );
     unsafe {
+        let _ = ShowWindow(HWND(child_hwnd as *mut _), SW_SHOWNA);
         SetWindowPos(
             HWND(child_hwnd as *mut _),
             Some(HWND_BOTTOM),
@@ -170,6 +172,14 @@ pub fn place_child_slot(
         .map_err(|e| RenderError::Window(e.to_string()))?;
     }
     Ok(())
+}
+
+/// Shows or hides the child preview HWND without activating it.
+pub fn set_child_slot_visible(child_hwnd: isize, visible: bool) {
+    unsafe {
+        let cmd = if visible { SW_SHOWNA } else { SW_HIDE };
+        let _ = ShowWindow(HWND(child_hwnd as *mut _), cmd);
+    }
 }
 
 impl WinPreviewSurfaceHost {

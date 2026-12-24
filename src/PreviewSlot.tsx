@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
+import { t, type Lang } from "./i18n";
 
 export type CanvasTool = "zoom" | "mosaic" | "blur" | "highlight" | "arrow";
 
@@ -16,10 +17,14 @@ interface Marquee {
  * creates a `user_manual` zoom cue or a Tier 2 annotation anchored in Source Time.
  */
 export function PreviewSlot({
+  lang,
   tool = "zoom",
+  toolLabel,
   onZoomAdded,
 }: {
+  lang: Lang;
   tool?: CanvasTool;
+  toolLabel: string;
   onZoomAdded?: () => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -171,6 +176,18 @@ export function PreviewSlot({
 
   return (
     <div className="stage" ref={stageRef}>
+      <div className="stage-tool-pill" aria-live="polite">
+        <span className="stage-tool-dot" aria-hidden="true" />
+        <span>
+          {t(lang, "canvasActiveToolPrefix")}：{toolLabel}
+        </span>
+        <span className="stage-tool-sep" aria-hidden="true">
+          ·
+        </span>
+        <span className="stage-tool-gesture">
+          {t(lang, tool === "zoom" ? "canvasActiveGestureZoom" : "canvasActiveGestureAnnotate")}
+        </span>
+      </div>
       <div
         className="slot"
         ref={slotRef}

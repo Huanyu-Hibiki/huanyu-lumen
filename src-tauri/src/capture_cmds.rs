@@ -171,6 +171,7 @@ pub fn open_project_into_editor(
 
     let next_playback = match PlaybackSession::open_project(project_root, &ir, muted) {
         Ok(mut pb) => {
+            pb.set_paused(true);
             if let Err(e) = pb.start_playback() {
                 eprintln!("[lumen-capture] playback prefetch start failed: {e}");
             }
@@ -268,10 +269,23 @@ pub(crate) async fn capture_start(
     }
 
     let opts = options.unwrap_or_default();
+    let configured_dir = state
+        .settings
+        .lock()
+        .map_err(|e| e.to_string())?
+        .projects_dir
+        .clone();
     let base_dir = opts
         .output_dir
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
+        .or_else(|| {
+            if configured_dir.trim().is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(configured_dir))
+            }
+        })
         .unwrap_or_else(default_recordings_dir);
     let (project_dir, project_id) = new_recording_target(&base_dir);
 

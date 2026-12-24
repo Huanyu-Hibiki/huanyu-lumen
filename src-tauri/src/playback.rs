@@ -115,6 +115,14 @@ impl PlaybackSession {
         self.clock.set_paused(paused);
     }
 
+    pub fn is_paused(&self) -> bool {
+        self.clock.is_paused()
+    }
+
+    pub fn duration_us(&self) -> i64 {
+        self.duration_us
+    }
+
     pub fn position_us(&self) -> i64 {
         self.pos_handle.load(Ordering::Acquire)
     }
@@ -123,10 +131,17 @@ impl PlaybackSession {
         self.clock.seek_to(timeline_us.clamp(0, self.duration_us));
     }
 
-    pub fn toggle_pause(&self) -> bool {
-        let next = !self.clock.is_paused();
-        self.clock.set_paused(next);
-        next
+    pub fn toggle_pause(&mut self) -> bool {
+        if self.clock.is_paused() {
+            if self.position_us() >= self.duration_us.saturating_sub(50_000) {
+                self.seek_to(0);
+            }
+            self.clock.set_paused(false);
+            false
+        } else {
+            self.clock.set_paused(true);
+            true
+        }
     }
 }
 
@@ -140,6 +155,7 @@ pub(crate) fn render_loop(
     mut host: LiveSurfaceHost,
     handle: tauri::AppHandle,
     muted: bool,
+    start_paused: bool,
     playback: Arc<Mutex<Option<PlaybackSession>>>,
     timeline: Arc<Mutex<Option<crate::timeline_session::TimelineSession>>>,
 ) {
@@ -155,8 +171,11 @@ pub(crate) fn render_loop(
     if let Some((root, ir)) = initial_target {
         match PlaybackSession::open_project(&root, &ir, muted) {
             Ok(session) => {
+                if start_paused {
+                    session.set_paused(true);
+                }
                 *playback.lock().expect("playback lock") = Some(session);
-                eprintln!("[lumen] playback session opened (muted={muted})");
+                eprintln!("[lumen] playback session opened (muted={muted}, paused={start_paused})");
             }
             Err(e) => eprintln!("[lumen] playback unavailable: {e}"),
         }
@@ -183,11 +202,28 @@ pub(crate) fn render_loop(
     }
 
     loop {
-        let (clock_pos, current_gen) = playback
+        let (clock_pos, current_gen, is_paused, dur_us, has_session) = playback
             .lock()
             .expect("playback lock")
             .as_ref()
-            .map_or((-1_i64, 0_u64), |s| (s.position_us(), s.generation));
+            .map_or((-1_i64, 0_u64, true, 0_i64, false), |s| {
+                (
+                    s.position_us(),
+                    s.generation,
+                    s.is_paused(),
+                    s.duration_us(),
+                    true,
+                )
+            });
+        let has_timeline = timeline.try_lock().is_ok_and(|g| g.is_some());
+        if !has_session && !has_timeline {
+            if last_generation != 0 {
+                last_video = None;
+                last_generation = 0;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            continue;
+        }
         if current_gen != last_generation {
             last_video = None;
             last_generation = current_gen;
@@ -314,6 +350,14 @@ pub(crate) fn render_loop(
         if last_playhead_emit.elapsed() >= std::time::Duration::from_millis(100) {
             last_playhead_emit = std::time::Instant::now();
             let _ = handle.emit("playhead", clock_pos);
+            let _ = handle.emit(
+                "playback_state",
+                serde_json::json!({
+                    "position_us": clock_pos.max(0),
+                    "paused": is_paused,
+                    "duration_us": dur_us,
+                }),
+            );
         }
 
         let frame_pts = video.as_ref().map(|f| f.pts_us).unwrap_or(-1);

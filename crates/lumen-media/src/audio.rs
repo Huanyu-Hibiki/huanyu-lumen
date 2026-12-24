@@ -61,6 +61,10 @@ impl AudioClock {
         self.paused.load(Ordering::Acquire)
     }
 
+    pub fn duration_us(&self) -> i64 {
+        self.duration_us
+    }
+
     /// Requests a seek to `target_us` (clamped to `[0, duration_us]`) and
     /// immediately reflects the target in `position_us` even while paused.
     pub fn seek_to(&self, target_us: i64) {
@@ -104,8 +108,15 @@ impl AudioClock {
                         let delta_us = now.saturating_duration_since(last).as_micros() as i64;
                         last = now;
                         if !paused_reader.load(Ordering::Acquire) {
-                            cur_us = cur_us.saturating_add(delta_us).min(duration_us);
-                            pos_writer.store(cur_us, Ordering::Release);
+                            let next_us = cur_us.saturating_add(delta_us);
+                            if next_us >= duration_us {
+                                cur_us = duration_us;
+                                pos_writer.store(duration_us, Ordering::Release);
+                                paused_reader.store(true, Ordering::Release);
+                            } else {
+                                cur_us = next_us;
+                                pos_writer.store(cur_us, Ordering::Release);
+                            }
                         }
                         std::thread::sleep(Duration::from_millis(5));
                     }
@@ -181,10 +192,12 @@ impl AudioClock {
                         return;
                     }
                     let mut local_played = played_frames;
+                    let mut reached_eof = false;
                     for out_frame in data.chunks_mut(channels.max(1)) {
                         let index = cursor as usize;
                         if index >= source_len {
                             out_frame.fill(0.0);
+                            reached_eof = true;
                             continue;
                         }
                         let value = if muted { 0.0 } else { samples[index] };
@@ -193,10 +206,14 @@ impl AudioClock {
                         local_played += 1;
                     }
                     played_frames = local_played;
-                    position_writer.store(
-                        (played_frames as i64 * 1_000_000) / out_rate.max(1) as i64,
-                        Ordering::Release,
-                    );
+                    if reached_eof {
+                        position_writer.store(duration_us, Ordering::Release);
+                        paused_reader.store(true, Ordering::Release);
+                    } else {
+                        let next_us = ((played_frames as i64 * 1_000_000) / out_rate.max(1) as i64)
+                            .min(duration_us);
+                        position_writer.store(next_us, Ordering::Release);
+                    }
                 },
                 error_printer,
                 None,
@@ -217,5 +234,29 @@ impl AudioClock {
 
     pub fn position_us(&self) -> i64 {
         self.position_us.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silent_clock_auto_pauses_at_eof_and_resumes_after_seek() {
+        let sample_rate = 8_000_u32;
+        let samples: Arc<[f32]> = Arc::from(vec![0.0_f32; 800]); // 100 ms
+        let clock = AudioClock::start(samples, sample_rate, true).expect("clock starts");
+        assert_eq!(clock.duration_us(), 100_000);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !clock.is_paused() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(clock.is_paused(), "clock must auto-pause at EOF");
+        assert_eq!(clock.position_us(), clock.duration_us());
+
+        clock.seek_to(0);
+        clock.set_paused(false);
+        assert!(!clock.is_paused());
+        assert!(clock.position_us() < clock.duration_us());
     }
 }

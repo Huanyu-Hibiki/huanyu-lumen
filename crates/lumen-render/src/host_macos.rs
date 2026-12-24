@@ -157,6 +157,7 @@ pub fn place_mac_slot_on_main(
 
     CATransaction::begin();
     CATransaction::setDisableActions(true);
+    preview_view.setHidden(false);
     preview_view.setFrame(CGRect::new(CGPoint::new(fx, fy), CGSize::new(fw, fh)));
     metal_layer.setContentsScale(scale);
     let _: () = unsafe {
@@ -166,6 +167,26 @@ pub fn place_mac_slot_on_main(
 
     handle.phys_size.store(pack_size(pw, ph), Ordering::Release);
     Ok((pw, ph))
+}
+
+/// Shows or hides the macOS preview `NSView` (`CAMetalLayer`) on the AppKit
+/// main thread (used when entering/leaving Home or Settings views).
+pub fn set_mac_slot_hidden_on_main(
+    handle: &MacPreviewSlotHandle,
+    hidden: bool,
+) -> Result<(), RenderError> {
+    let _mtm = MainThreadMarker::new().ok_or_else(|| {
+        RenderError::Window("set_mac_slot_hidden_on_main requires main thread".into())
+    })?;
+    if !handle.alive.load(Ordering::Acquire) || handle.preview_view_ptr == 0 {
+        return Ok(());
+    }
+    let preview_view: &NSView = unsafe { &*(handle.preview_view_ptr as *const NSView) };
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+    preview_view.setHidden(hidden);
+    CATransaction::commit();
+    Ok(())
 }
 
 /// Live preview host presenting the shared [`FrameComposer`] graph onto a

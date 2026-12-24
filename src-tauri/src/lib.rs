@@ -15,7 +15,9 @@ pub mod playback;
 #[cfg(any(windows, target_os = "macos"))]
 mod playback_camera;
 pub mod preview_layout;
+pub mod projects_cmds;
 pub mod review_cmds;
+pub mod settings;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod teleprompter_cmds;
 pub mod text_cmds;
@@ -72,6 +74,7 @@ struct AppState {
     playback: Arc<Mutex<Option<playback::PlaybackSession>>>,
     asr: Arc<asr_service::AsrService>,
     capture: Arc<capture_cmds::CaptureState>,
+    settings: Arc<Mutex<settings::AppSettings>>,
     playback_muted: bool,
 }
 
@@ -87,17 +90,27 @@ pub fn run() {
     {
         let sample_dir = std::path::PathBuf::from(SAMPLE_DIR);
         export_diag::run_export_gate_or_continue(&sample_dir);
-        let timeline_opened = timeline_session::TimelineSession::open_package(&sample_dir);
-        if let Err(e) = &timeline_opened {
-            eprintln!("[lumen] timeline session unavailable: {e}");
-        }
-        let timeline = Arc::new(Mutex::new(timeline_opened.ok()));
+        let diag_auto_play = std::env::var("LUMEN_DIAG_PLAYBACK").ok().as_deref() == Some("1")
+            || std::env::var("LUMEN_DIAG").ok().as_deref() == Some("1")
+            || std::env::var("LUMEN_DIAG_COLDSTART").ok().as_deref() == Some("1");
+        let diag_mode =
+            diag_auto_play || std::env::var("LUMEN_EXPORT_GATE").ok().as_deref() == Some("1");
+        // Normal launches open the Project Library Home with no preloaded sample.
+        let timeline_opened = if diag_mode {
+            let res = timeline_session::TimelineSession::open_package(&sample_dir);
+            if let Err(e) = &res {
+                eprintln!("[lumen] timeline session unavailable: {e}");
+            }
+            res.ok()
+        } else {
+            None
+        };
+        let timeline = Arc::new(Mutex::new(timeline_opened));
         let playback = Arc::new(Mutex::new(None::<playback::PlaybackSession>));
         let asr = Arc::new(asr_service::AsrService::default_runtime());
         let capture = Arc::new(capture_cmds::CaptureState::default());
-        let playback_muted = std::env::var("LUMEN_DIAG_PLAYBACK").ok().as_deref() == Some("1")
-            || std::env::var("LUMEN_DIAG").ok().as_deref() == Some("1")
-            || std::env::var("LUMEN_DIAG_COLDSTART").ok().as_deref() == Some("1");
+        let app_settings = Arc::new(Mutex::new(settings::load_settings()));
+        let playback_muted = diag_auto_play;
         let app_state = AppState {
             #[cfg(windows)]
             child_hwnd: Mutex::new(None),
@@ -108,12 +121,14 @@ pub fn run() {
             playback: Arc::clone(&playback),
             asr,
             capture,
+            settings: app_settings,
             playback_muted,
         };
         tauri::Builder::default()
             .manage(app_state)
             .invoke_handler(tauri::generate_handler![
                 commands::sync_preview_slot,
+                commands::hide_preview_slot,
                 commands::preview_slot_size,
                 commands::report_ready,
                 commands::timeline_state,
@@ -133,8 +148,18 @@ pub fn run() {
                 commands::timeline_undo,
                 commands::timeline_redo,
                 commands::playback_position_us,
+                commands::playback_status,
                 commands::playback_seek,
                 commands::playback_toggle_pause,
+                settings::settings_get,
+                settings::settings_save,
+                projects_cmds::projects_list,
+                projects_cmds::project_open,
+                projects_cmds::project_open_sample,
+                projects_cmds::project_close,
+                projects_cmds::project_rename,
+                projects_cmds::project_delete,
+                projects_cmds::project_reveal,
                 asr_cmds::asr_overview,
                 asr_cmds::asr_import_model,
                 asr_cmds::asr_download_model,
@@ -174,6 +199,9 @@ pub fn run() {
                     let host = lumen_render::WinPreviewSurfaceHost::new(main_raw)
                         .map_err(|e| e.to_string())?;
                     let child_raw = host.child_hwnd();
+                    if !diag_mode {
+                        lumen_render::set_child_slot_visible(child_raw, false);
+                    }
                     *app.state::<AppState>()
                         .child_hwnd
                         .lock()
@@ -199,16 +227,28 @@ pub fn run() {
                         .expect("parent window lock") = ns_win as isize;
                     let host = lumen_render::MacMetalSurfaceHost::new(ns_win)
                         .map_err(|e| e.to_string())?;
+                    let slot = host.slot_handle();
+                    if !diag_mode {
+                        let _ = lumen_render::set_mac_slot_hidden_on_main(&slot, true);
+                    }
                     *app.state::<AppState>()
                         .mac_slot
                         .lock()
-                        .expect("mac slot lock") = Some(host.slot_handle());
+                        .expect("mac slot lock") = Some(slot);
                     host
                 };
                 diag::init_playback_diag();
                 let handle = app.handle().clone();
+                let start_paused = !diag_auto_play;
                 std::thread::spawn(move || {
-                    playback::render_loop(host, handle, playback_muted, playback, timeline)
+                    playback::render_loop(
+                        host,
+                        handle,
+                        playback_muted,
+                        start_paused,
+                        playback,
+                        timeline,
+                    )
                 });
                 Ok(())
             })
