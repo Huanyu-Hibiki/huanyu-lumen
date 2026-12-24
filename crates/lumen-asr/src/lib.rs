@@ -21,6 +21,8 @@ mod private_file;
 pub mod schema;
 pub mod whisper_cli;
 pub mod whisper_json;
+#[cfg(windows)]
+mod windows_dacl;
 pub mod worker;
 
 pub use audio::{
@@ -47,4 +49,6 @@ pub use whisper_cli::{
     WhisperCliConfig, WhisperMetalEngine, WhisperVulkanEngine, detect_best_engine,
     discover_whisper_cli, parse_whisper_cli_json,
 };
+#[cfg(windows)]
+pub use windows_dacl::{create_private_file, is_owner_only_dacl, restrict_file_to_current_user};
 pub use worker::{AsrJobStatus, AsrStage, P2AsrWorker};

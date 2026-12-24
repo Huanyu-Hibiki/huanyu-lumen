@@ -11,25 +11,19 @@ use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
-use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
-use windows::Win32::Foundation::{HMODULE, RPC_E_CHANGED_MODE};
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
-use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
-    ID3D11DeviceContext, ID3D11Multithread,
-};
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
-use windows::Win32::System::Com::{CO_MTA_USAGE_COOKIE, CoDecrementMTAUsage, CoIncrementMTAUsage};
-use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
+use windows::Graphics::SizeInt32;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
-use windows::core::{IInspectable, Interface, Ref};
+use windows::core::{IInspectable, Ref};
 
 use crate::CaptureError;
 use crate::clock::{QpcClock, QpcOrigin};
-use crate::wgc_readback::{GpuState, readback_bgra};
+use crate::frame_guard::{accepted_bytes, report_rejection};
+use crate::session_config::CaptureTarget;
+use crate::wgc_readback::{
+    ContentSizeAction, GpuState, classify_content_size, init_wgc_d3d11, readback_bgra,
+};
+use crate::win_sources::{CropRect, ResolvedWgcTarget, resolve_wgc_target};
 
 fn os_err(ctx: &'static str) -> impl Fn(windows::core::Error) -> CaptureError {
     move |e| CaptureError::Os(format!("{ctx}: {e}"))
@@ -61,6 +55,28 @@ impl WinWgcCapture {
         origin: QpcOrigin,
         sink: SyncSender<WgcFrame>,
     ) -> Result<WinWgcCapture, CaptureError> {
+        Self::start_for_target(&CaptureTarget::PrimaryDisplay, clock, origin, sink)
+    }
+
+    /// Starts capturing the specified [`CaptureTarget`] (primary display,
+    /// secondary display, specific window, or cropped monitor region).
+    pub fn start_for_target(
+        target: &CaptureTarget,
+        clock: QpcClock,
+        origin: QpcOrigin,
+        sink: SyncSender<WgcFrame>,
+    ) -> Result<WinWgcCapture, CaptureError> {
+        Self::start_for_target_with_recycle(target, clock, origin, sink, None)
+    }
+
+    pub(crate) fn start_for_target_with_recycle(
+        target: &CaptureTarget,
+        clock: QpcClock,
+        origin: QpcOrigin,
+        sink: SyncSender<WgcFrame>,
+        recycle_rx: Option<mpsc::Receiver<Vec<u8>>>,
+    ) -> Result<WinWgcCapture, CaptureError> {
+        let target = target.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let dropped_frames = Arc::new(AtomicU64::new(0));
         let last_error = Arc::new(Mutex::new(None));
@@ -73,9 +89,11 @@ impl WinWgcCapture {
             .spawn(move || {
                 let mut ready_tx = Some(ready_tx);
                 if let Err(e) = capture_session(
+                    target,
                     clock,
                     origin,
                     sink,
+                    recycle_rx,
                     &thread_stop,
                     thread_dropped,
                     Arc::clone(&thread_error),
@@ -130,28 +148,13 @@ impl Drop for WinWgcCapture {
     }
 }
 
-struct MtaUsage {
-    cookie: CO_MTA_USAGE_COOKIE,
-    ro_initialized: bool,
-}
-// SAFETY: opaque handle scoped strictly to the capture worker thread.
-unsafe impl Send for MtaUsage {}
-impl Drop for MtaUsage {
-    fn drop(&mut self) {
-        unsafe {
-            if self.ro_initialized {
-                RoUninitialize();
-            }
-            let _ = CoDecrementMTAUsage(self.cookie);
-        }
-    }
-}
-
 struct ProcessingState {
     gpu: Mutex<GpuState>,
     sink: SyncSender<WgcFrame>,
     dropped_frames: Arc<AtomicU64>,
     last_error: Arc<Mutex<Option<String>>>,
+    fatal: Arc<AtomicBool>,
+    crop: Option<CropRect>,
     clock: QpcClock,
     origin: QpcOrigin,
 }
@@ -164,58 +167,22 @@ fn record_error(slot: &Mutex<Option<String>>, msg: String) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn capture_session(
+    target: CaptureTarget,
     clock: QpcClock,
     origin: QpcOrigin,
     sink: SyncSender<WgcFrame>,
+    recycle_rx: Option<mpsc::Receiver<Vec<u8>>>,
     stop: &AtomicBool,
     dropped_frames: Arc<AtomicU64>,
     last_error: Arc<Mutex<Option<String>>>,
     ready_tx: &mut Option<SyncSender<Result<(), CaptureError>>>,
 ) -> Result<(), CaptureError> {
-    // WinRT/WGC delivery requires an initialized MTA apartment on this thread.
-    // SAFETY: RoInitialize on this thread; RPC_E_CHANGED_MODE is fine when
-    // the thread is already MTA.
-    let hr = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
-    let ro_initialized = match hr {
-        Ok(()) => true,
-        Err(e) if e.code() == RPC_E_CHANGED_MODE => false,
-        Err(e) => return Err(CaptureError::Os(format!("RoInitialize failed: {e}"))),
-    };
-    let cookie = unsafe { CoIncrementMTAUsage() }.map_err(os_err("CoIncrementMTAUsage"))?;
-    let _keep_mta_alive = MtaUsage {
-        cookie,
-        ro_initialized,
-    };
+    let (_keep_mta_alive, context, winrt_device) = init_wgc_d3d11()?;
 
     unsafe {
-        let mut device: Option<ID3D11Device> = None;
-        let mut context: Option<ID3D11DeviceContext> = None;
-        D3D11CreateDevice(
-            None,
-            D3D_DRIVER_TYPE_HARDWARE,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            None,
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut context),
-        )
-        .map_err(os_err("D3D11CreateDevice"))?;
-        let device = device.expect("D3D11CreateDevice returns a device");
-        let context = context.expect("D3D11CreateDevice returns a context");
-        if let Ok(mt) = device.cast::<ID3D11Multithread>() {
-            let _ = mt.SetMultithreadProtected(true);
-        }
-
-        let dxgi_device: IDXGIDevice = device.cast().map_err(os_err("cast IDXGIDevice"))?;
-        let inspectable = CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device)
-            .map_err(os_err("CreateDirect3D11DeviceFromDXGIDevice"))?;
-        let winrt_device: IDirect3DDevice =
-            inspectable.cast().map_err(os_err("cast IDirect3DDevice"))?;
-
-        let monitor = MonitorFromPoint(Default::default(), MONITOR_DEFAULTTOPRIMARY);
+        let resolved = resolve_wgc_target(&target)?;
         let interop: IGraphicsCaptureItemInterop =
             windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
                 .map_err(os_err("capture interop factory"))?;
@@ -224,9 +191,20 @@ fn capture_session(
                 "WGC is not supported on this system".into(),
             ));
         }
-        let item: GraphicsCaptureItem = interop
-            .CreateForMonitor(monitor)
-            .map_err(os_err("CreateForMonitor"))?;
+        let (item, crop): (GraphicsCaptureItem, Option<CropRect>) = match resolved {
+            ResolvedWgcTarget::Monitor { hmonitor, crop } => (
+                interop
+                    .CreateForMonitor(hmonitor)
+                    .map_err(os_err("CreateForMonitor"))?,
+                crop,
+            ),
+            ResolvedWgcTarget::Window { hwnd } => (
+                interop
+                    .CreateForWindow(hwnd)
+                    .map_err(os_err("CreateForWindow"))?,
+                None,
+            ),
+        };
         let size = item.Size().map_err(os_err("capture item Size"))?;
 
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
@@ -245,14 +223,20 @@ fn capture_session(
         // Best-effort borderless capture; verified on AMD Radeon 780M (32.0.32031.5009).
         let _ = session.SetIsBorderRequired(false);
 
+        let fatal = Arc::new(AtomicBool::new(false));
         let handler_state = Arc::new(ProcessingState {
             gpu: Mutex::new(GpuState {
+                winrt_device,
+                pool_size: (size.Width.max(1) as u32, size.Height.max(1) as u32),
                 context,
                 staging: None,
+                recycle_rx,
             }),
             sink,
             dropped_frames,
             last_error,
+            fatal: Arc::clone(&fatal),
+            crop,
             clock,
             origin,
         });
@@ -276,7 +260,7 @@ fn capture_session(
             "[lumen-capture] wgc session started: {}x{}",
             size.Width, size.Height
         );
-        while !stop.load(Ordering::Acquire) {
+        while !stop.load(Ordering::Acquire) && !fatal.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(20));
         }
         let _ = pool.RemoveFrameArrived(token);
@@ -295,17 +279,60 @@ fn drain_frames(pool: &Direct3D11CaptureFramePool, state: &Arc<ProcessingState>)
             break;
         };
         let t_us = state.clock.since_us(&state.origin);
+        let raw_cs = frame.ContentSize().ok().map(|s| (s.Width, s.Height));
+        let content_size = match classify_content_size(raw_cs, gpu.pool_size.0, gpu.pool_size.1) {
+            Some(ContentSizeAction::SkipDegenerate) => {
+                let _ = frame.Close();
+                state.dropped_frames.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            Some(ContentSizeAction::RecreatePool(nw, nh)) => {
+                let _ = frame.Close();
+                let new_size = SizeInt32 {
+                    Width: nw as i32,
+                    Height: nh as i32,
+                };
+                match pool.Recreate(
+                    &gpu.winrt_device,
+                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    3,
+                    new_size,
+                ) {
+                    Ok(()) => {
+                        gpu.pool_size = (nw, nh);
+                        continue;
+                    }
+                    Err(e) => {
+                        record_error(
+                            &state.last_error,
+                            format!("Recreate({nw}x{nh}) failed: {e}"),
+                        );
+                        state.dropped_frames.fetch_add(1, Ordering::Relaxed);
+                        state.fatal.store(true, Ordering::Release);
+                        break;
+                    }
+                }
+            }
+            Some(ContentSizeAction::Readback(cw, ch)) => Some((cw, ch)),
+            None => None,
+        };
         let readback = frame
             .Surface()
             .map_err(|e| CaptureError::Os(format!("frame.Surface: {e}")))
             .and_then(|surface| {
-                let res = readback_bgra(&mut gpu, &surface);
+                let res = readback_bgra(&mut gpu, &surface, content_size, state.crop);
                 drop(surface);
                 res
             });
         let _ = frame.Close();
         match readback {
-            Ok((bgra, width, height)) => {
+            Ok((mut bgra, width, height)) => {
+                let Some(expected) = accepted_bytes(bgra.len(), width, height, false) else {
+                    report_rejection(&state.last_error, bgra.len(), width, height, false);
+                    state.dropped_frames.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                };
+                bgra.truncate(expected);
                 match state.sink.try_send(WgcFrame {
                     bgra,
                     width,
@@ -321,6 +348,7 @@ fn drain_frames(pool: &Direct3D11CaptureFramePool, state: &Arc<ProcessingState>)
             }
             Err(e) => {
                 record_error(&state.last_error, e.to_string());
+                state.dropped_frames.fetch_add(1, Ordering::Relaxed);
                 eprintln!("[lumen-capture] frame readback failed: {e}");
             }
         }

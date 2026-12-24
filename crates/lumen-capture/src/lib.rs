@@ -55,6 +55,10 @@ pub mod telemetry;
 pub mod wgc;
 #[cfg(windows)]
 mod wgc_readback;
+#[cfg(windows)]
+pub mod win_sources;
+#[cfg(windows)]
+mod win_windows;
 pub mod window_exclusion;
 
 pub use classify::{
@@ -108,6 +112,8 @@ pub use sync::{
 pub use telemetry::{ScreenMap, TelemetryEvent, TelemetryWriter, telemetry_line};
 #[cfg(windows)]
 pub use wgc::{WgcFrame, WinWgcCapture};
+#[cfg(windows)]
+pub use win_sources::{list_capture_sources, screen_map_for_target};
 pub use window_exclusion::{
     CaptureExclusionGuard, is_window_capture_excluded, set_window_capture_excluded,
 };

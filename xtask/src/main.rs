@@ -2,12 +2,15 @@
 //!
 //!   cargo xtask check-guardrails [--root <path>]
 //!   cargo xtask sample gen [--out <dir.lumenproj>] [--null-encoder] [--frames <n>]
+//!   cargo xtask cross-ssim render --project <dir.lumenproj> --out <dir> [--seconds <n>]
+//!   cargo xtask cross-ssim compare --a <dir_a> --b <dir_b> [--min-ssim <f64>]
 //!
 //! Exit code is non-zero on any error; guardrail warnings never fail.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use xtask::cross_ssim;
 use xtask::sample;
 use xtask::{Severity, check_guardrails};
 
@@ -17,9 +20,12 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("sample") => sample_command(&args[1..]),
+        Some("cross-ssim") => cross_ssim_command(&args[1..]),
         Some("check-guardrails") | None => guardrails_command(&args),
         Some(other) => {
-            eprintln!("unknown command `{other}`; expected `check-guardrails` or `sample gen`");
+            eprintln!(
+                "unknown command `{other}`; expected `check-guardrails`, `sample gen`, or `cross-ssim`"
+            );
             ExitCode::from(2)
         }
     }
@@ -171,4 +177,107 @@ fn flag_error(message: &str) -> ExitCode {
         "usage: cargo xtask sample gen [--out <dir.lumenproj>] [--null-encoder] [--frames <n>]"
     );
     ExitCode::from(2)
+}
+
+fn cross_ssim_command(args: &[String]) -> ExitCode {
+    match args.first().map(String::as_str) {
+        Some("render") => cross_ssim_render(&args[1..]),
+        Some("compare") => cross_ssim_compare(&args[1..]),
+        _ => {
+            eprintln!(
+                "usage:\n  cargo xtask cross-ssim render --project <dir.lumenproj> --out <dir> [--seconds <n>]\n  cargo xtask cross-ssim compare --a <dir_a> --b <dir_b> [--min-ssim <f64>]"
+            );
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn cross_ssim_render(args: &[String]) -> ExitCode {
+    let mut project: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut seconds: i64 = 2;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--project" => project = rest.next().map(PathBuf::from),
+            "--out" => out = rest.next().map(PathBuf::from),
+            "--seconds" => match rest.next().and_then(|v| v.parse::<i64>().ok()) {
+                Some(s) if s > 0 => seconds = s,
+                _ => {
+                    eprintln!("--seconds needs a positive integer");
+                    return ExitCode::from(2);
+                }
+            },
+            other => {
+                eprintln!("unknown flag `{other}`");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let (Some(project), Some(out)) = (project, out) else {
+        eprintln!("--project and --out are required");
+        return ExitCode::from(2);
+    };
+    match cross_ssim::render_golden_pack(&project, &out, seconds, cross_ssim::DEFAULT_SAMPLE_FRAMES)
+    {
+        Ok(man) => {
+            println!(
+                "cross-ssim rendered {} frames ({}x{}, {} / {}) -> {}",
+                man.frames.len(),
+                man.width,
+                man.height,
+                man.platform,
+                man.encoder_backend,
+                out.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("cross-ssim render failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cross_ssim_compare(args: &[String]) -> ExitCode {
+    let mut dir_a: Option<PathBuf> = None;
+    let mut dir_b: Option<PathBuf> = None;
+    let mut min_ssim: f64 = cross_ssim::DEFAULT_MIN_SSIM;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--a" => dir_a = rest.next().map(PathBuf::from),
+            "--b" => dir_b = rest.next().map(PathBuf::from),
+            "--min-ssim" => match rest.next().and_then(|v| v.parse::<f64>().ok()) {
+                Some(v) if (0.0..=1.0).contains(&v) => min_ssim = v,
+                _ => {
+                    eprintln!("--min-ssim must be in [0.0, 1.0]");
+                    return ExitCode::from(2);
+                }
+            },
+            other => {
+                eprintln!("unknown flag `{other}`");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let (Some(dir_a), Some(dir_b)) = (dir_a, dir_b) else {
+        eprintln!("--a and --b are required");
+        return ExitCode::from(2);
+    };
+    match cross_ssim::compare_golden_packs(&dir_a, &dir_b, min_ssim) {
+        Ok(results) => {
+            for r in &results {
+                println!(
+                    "frame {} ({}us): SSIM = {:.5} (>= {:.4})",
+                    r.index, r.pts_us, r.ssim, min_ssim
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
 }

@@ -46,7 +46,8 @@ fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
-fn make_audio_ir(
+fn make_audio_ir_for_duration(
+    duration_us: i64,
     mic_muted: bool,
     mic_gain_db: f32,
     sys_muted: bool,
@@ -58,7 +59,7 @@ fn make_audio_ir(
         Material {
             kind: MaterialKind::ScreenVideo,
             rel_path: "media/screen.mp4".into(),
-            duration_us: TimeUs(500_000),
+            duration_us: TimeUs(duration_us),
             origin_us: TimeUs(0),
             width: Some(320),
             height: Some(180),
@@ -72,7 +73,7 @@ fn make_audio_ir(
         Material {
             kind: MaterialKind::MicAudio,
             rel_path: "media/mic.wav".into(),
-            duration_us: TimeUs(500_000),
+            duration_us: TimeUs(duration_us),
             origin_us: TimeUs(0),
             width: None,
             height: None,
@@ -86,7 +87,7 @@ fn make_audio_ir(
         Material {
             kind: MaterialKind::SystemAudio,
             rel_path: "media/system.wav".into(),
-            duration_us: TimeUs(500_000),
+            duration_us: TimeUs(duration_us),
             origin_us: TimeUs(0),
             width: None,
             height: None,
@@ -137,7 +138,7 @@ fn make_audio_ir(
                     id: "s_main".into(),
                     anchor: SegmentAnchor::Media {
                         material_id: "m_screen".into(),
-                        source: [TimeUs(0), TimeUs(500_000)],
+                        source: [TimeUs(0), TimeUs(duration_us)],
                         speed: 1.0,
                     },
                     payload: Payload::Plain,
@@ -150,7 +151,7 @@ fn make_audio_ir(
                     id: "s_mic".into(),
                     anchor: SegmentAnchor::Media {
                         material_id: "m_mic".into(),
-                        source: [TimeUs(0), TimeUs(500_000)],
+                        source: [TimeUs(0), TimeUs(duration_us)],
                         speed: 1.0,
                     },
                     payload: Payload::Audio {
@@ -166,7 +167,7 @@ fn make_audio_ir(
                     id: "s_sys".into(),
                     anchor: SegmentAnchor::Media {
                         material_id: "m_system".into(),
-                        source: [TimeUs(0), TimeUs(500_000)],
+                        source: [TimeUs(0), TimeUs(duration_us)],
                         speed: 1.0,
                     },
                     payload: Payload::Audio {
@@ -184,7 +185,7 @@ fn make_audio_ir(
                         anchor: SourceAnchor {
                             kind: AnchorKind::Source,
                             material_id: "m_screen".into(),
-                            source: [TimeUs(0), TimeUs(100_000)],
+                            source: [TimeUs(0), TimeUs(duration_us.min(100_000))],
                         },
                     },
                     payload: Payload::Zoom {
@@ -198,6 +199,15 @@ fn make_audio_ir(
             },
         ],
     }
+}
+
+fn make_audio_ir(
+    mic_muted: bool,
+    mic_gain_db: f32,
+    sys_muted: bool,
+    sys_gain_db: f32,
+) -> ProjectIr {
+    make_audio_ir_for_duration(500_000, mic_muted, mic_gain_db, sys_muted, sys_gain_db)
 }
 
 #[test]
@@ -235,7 +245,7 @@ fn mix_project_audio_respects_mute_and_gain_db() {
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn write_synth_screen_mp4(path: &Path) {
+fn write_synth_screen_mp4_frames(path: &Path, frames: u32) {
     use lumen_media::{EncoderConfig, open_video_encoder};
     let width = 320_u32;
     let height = 180_u32;
@@ -248,12 +258,17 @@ fn write_synth_screen_mp4(path: &Path) {
     let mut enc = open_video_encoder(path, cfg, None).expect("create screen encoder");
     let y_len = (width * height) as usize;
     let mut nv12 = vec![128_u8; y_len + y_len / 2];
-    for idx in 0..30_u32 {
+    for idx in 0..frames {
         nv12[..y_len].fill(60_u8.wrapping_add(idx as u8));
         enc.write_frame((i64::from(idx) * 1_000_000) / 60, &nv12)
             .expect("write screen frame");
     }
     enc.finalize().expect("finalize screen mp4");
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn write_synth_screen_mp4(path: &Path) {
+    write_synth_screen_mp4_frames(path, 30);
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -289,4 +304,51 @@ fn export_project_muxes_dual_track_audio_into_mp4_and_keeps_ssim() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn export_project_flushes_sub_chunk_and_partial_tail_audio_cleanly() {
+    for (tag, duration_us, video_frames, audio_frames) in [
+        // Sub-chunk (< 4800 frames = 100 ms): flushed exclusively via `flush_remaining`.
+        ("subchunk", 80_000_i64, 5_u32, 3_840_usize),
+        // Non-multiple of 4800 frames (350 ms = 3 full chunks + 2400 tail frames).
+        ("partial", 350_000_i64, 21_u32, 16_800_usize),
+    ] {
+        let dir = temp_dir(tag);
+        write_synth_screen_mp4_frames(&dir.join("media/screen.mp4"), video_frames);
+        std::fs::write(
+            dir.join("media/mic.wav"),
+            build_wav_mono_s16(48_000, audio_frames, 440.0, 0.35),
+        )
+        .expect("write mic.wav");
+        std::fs::write(
+            dir.join("media/system.wav"),
+            build_wav_mono_s16(48_000, audio_frames, 880.0, 0.25),
+        )
+        .expect("write system.wav");
+
+        let ir = make_audio_ir_for_duration(duration_us, false, 0.0, false, -6.0);
+        let out = dir.join("out.mp4");
+        let res = lumen_export::export_project::export_project(&dir, &ir, &out, 4_000_000)
+            .unwrap_or_else(|e| panic!("export_project ({tag}) failed: {e}"));
+        assert!(res.has_audio, "{tag}: expected has_audio");
+        assert!(
+            res.ssim_frame0 >= 0.995,
+            "{tag}: expected ssim >= 0.995, got {}",
+            res.ssim_frame0
+        );
+        let bytes = std::fs::read(&out).expect("read exported MP4");
+        assert!(
+            lumen_media::mp4_has_audio_track(&bytes),
+            "{tag}: exported MP4 must contain an AAC `soun` track"
+        );
+        let mp4_dur_us = lumen_media::mp4_duration_us(&bytes).expect("mp4 duration");
+        let diff_us = (mp4_dur_us - duration_us).abs();
+        assert!(
+            diff_us <= 80_000,
+            "{tag}: mp4 duration {mp4_dur_us}us drifted >80ms from target {duration_us}us"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

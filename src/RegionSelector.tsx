@@ -99,6 +99,7 @@ export function RegionSelector() {
         clientY,
         originRef.current,
         catalogRef.current.windows,
+        displayId,
       );
       if (win) {
         void invoke("region_selector_confirm", {
@@ -164,7 +165,9 @@ export function RegionSelector() {
       }
       return;
     }
-    setHovered(hitWindowInGlobalSpace(e.clientX, e.clientY, origin, catalog.windows));
+    setHovered(
+      hitWindowInGlobalSpace(e.clientX, e.clientY, origin, catalog.windows, resolveDisplayId()),
+    );
   };
 
   const box: RegionRect | null = dragRect

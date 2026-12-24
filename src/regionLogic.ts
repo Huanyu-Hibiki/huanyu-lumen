@@ -20,6 +20,7 @@ export interface WindowBox {
   y: number;
   width: number;
   height: number;
+  display_id?: number | null;
 }
 
 /** Reads per-display overlay coordinates from the window URL query string. */
@@ -38,16 +39,24 @@ export function parseRegionQuery(search: string): DisplayOrigin | null {
   return { displayId, ox, oy };
 }
 
-/** Hits a window in global logical space using this overlay's display origin. */
+/**
+ * Hits a window in global logical space using this overlay's display origin.
+ * When `displayId` is provided and a window carries `display_id` (Windows
+ * mixed-DPI catalogs), only windows belonging to that display are matched.
+ */
 export function hitWindowInGlobalSpace(
   localX: number,
   localY: number,
   origin: { x: number; y: number },
   windows: readonly WindowBox[],
+  displayId?: number,
 ): WindowBox | null {
   const gx = localX + origin.x;
   const gy = localY + origin.y;
   for (const w of windows) {
+    if (displayId !== undefined && w.display_id != null && w.display_id !== displayId) {
+      continue;
+    }
     if (gx >= w.x && gx <= w.x + w.width && gy >= w.y && gy <= w.y + w.height) {
       return w;
     }

@@ -28,3 +28,15 @@ test("window hit test and region payload preserve secondary display ID and negat
   });
   assert.equal(buildRegionPayload(3, 10, 10, 40, 40, "Region"), null);
 });
+
+test("mixed-DPI Windows overlays isolate window hits by display_id despite overlapping logical origins", () => {
+  // Primary: 1920x1080 @ 100% (ox=0), Secondary: 3840x2160 @ 200% (phys_x=1920 -> ox=960)
+  const windows = [
+    { window_id: 1, pid: 10, app_name: "Editor", title: "Main", x: 1100, y: 100, width: 600, height: 500, display_id: 1 },
+    { window_id: 2, pid: 20, app_name: "Browser", title: "Secondary", x: 1160, y: 100, width: 800, height: 600, display_id: 2 },
+  ];
+  // Hover on secondary at localX=200 (gx=960+200=1160) must hit ONLY display 2's window.
+  assert.equal(hitWindowInGlobalSpace(200, 200, { x: 960, y: 0 }, windows, 2)?.window_id, 2);
+  // Hover on primary at localX=1200 (gx=1200) must hit ONLY display 1's window.
+  assert.equal(hitWindowInGlobalSpace(1200, 200, { x: 0, y: 0 }, windows, 1)?.window_id, 1);
+});

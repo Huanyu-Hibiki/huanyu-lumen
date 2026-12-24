@@ -3,6 +3,7 @@
 //! Single deep entry point: [`check_guardrails`] walks a repository root and
 //! returns every violation. The `xtask` binary is a thin exit-code wrapper.
 
+pub mod cross_ssim;
 mod repo_checks;
 pub mod sample;
 

@@ -32,6 +32,7 @@ export interface CaptureWindowInfo {
   y: number;
   width: number;
   height: number;
+  display_id?: number | null;
 }
 
 export interface CaptureSourceCatalog {

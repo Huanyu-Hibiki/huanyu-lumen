@@ -142,7 +142,8 @@ pub struct WinPreviewSurfaceHost {
 
 /// CSS-px slot (React-measured) mapped to physical pixels (× dpr, rounded)
 /// and applied to the child window relative to the parent client area,
-/// keeping the bottom sibling z-order.
+/// keeping the bottom sibling z-order without changing visibility (visibility
+/// is strictly controlled by [`set_child_slot_visible`]).
 pub fn place_child_slot(
     child_hwnd: isize,
     x: f64,
@@ -151,6 +152,17 @@ pub fn place_child_slot(
     height: f64,
     dpr: f64,
 ) -> Result<(), RenderError> {
+    if !x.is_finite()
+        || !y.is_finite()
+        || !width.is_finite()
+        || !height.is_finite()
+        || !dpr.is_finite()
+        || dpr <= 0.0
+    {
+        return Err(RenderError::Window(
+            "non-finite preview slot coordinates".into(),
+        ));
+    }
     // Same rounding per edge as the E5' spike (`apply_slot`); JS `Math.round`
     // and Rust `f64::round` agree for positive CSS values.
     let (px, py) = ((x * dpr).round() as i32, (y * dpr).round() as i32);
@@ -159,7 +171,6 @@ pub fn place_child_slot(
         (height * dpr).round().max(1.0) as i32,
     );
     unsafe {
-        let _ = ShowWindow(HWND(child_hwnd as *mut _), SW_SHOWNA);
         SetWindowPos(
             HWND(child_hwnd as *mut _),
             Some(HWND_BOTTOM),
@@ -352,3 +363,7 @@ impl Drop for WinPreviewSurfaceHost {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "host_windows_tests.rs"]
+mod tests;

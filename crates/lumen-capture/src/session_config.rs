@@ -41,6 +41,16 @@ pub struct CaptureDisplayInfo {
     pub height: u32,
     pub scale_factor: f64,
     pub is_primary: bool,
+    /// Optional physical virtual-screen coordinates (populated on Windows so
+    /// overlay windows align exactly under mixed-DPI / fractional scaling).
+    #[serde(default)]
+    pub phys_x: Option<i32>,
+    #[serde(default)]
+    pub phys_y: Option<i32>,
+    #[serde(default)]
+    pub phys_width: Option<u32>,
+    #[serde(default)]
+    pub phys_height: Option<u32>,
 }
 
 /// Shareable on-screen application window descriptor (logical coordinates).
@@ -54,6 +64,10 @@ pub struct CaptureWindowInfo {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+    /// Owning display ID (populated on Windows to isolate hit-testing under
+    /// mixed-DPI displays whose per-monitor logical origins can overlap).
+    #[serde(default)]
+    pub display_id: Option<u32>,
 }
 
 /// Snapshot of shareable displays and open windows for the source picker & overlay.

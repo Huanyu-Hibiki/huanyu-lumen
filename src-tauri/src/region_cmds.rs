@@ -3,7 +3,10 @@
 #![cfg(any(windows, target_os = "macos"))]
 
 use lumen_capture::CaptureDisplayInfo;
-use tauri::{Emitter, LogicalPosition, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    Emitter, LogicalPosition, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
+    WebviewWindowBuilder,
+};
 
 use crate::hud_cmds::{
     HUD_LABEL, WEBCAM_LABEL, exclude_window_from_capture, resize_hud_anchored_bottom,
@@ -39,16 +42,13 @@ fn restore_recording_overlays(app: &tauri::AppHandle) {
 }
 
 async fn resolve_displays(app: &tauri::AppHandle) -> Vec<CaptureDisplayInfo> {
-    #[cfg(target_os = "macos")]
+    if let Ok(cat) = tauri::async_runtime::spawn_blocking(|| {
+        lumen_capture::list_capture_sources(std::process::id())
+    })
+    .await
+        && !cat.displays.is_empty()
     {
-        if let Ok(cat) = tauri::async_runtime::spawn_blocking(|| {
-            lumen_capture::list_capture_sources(std::process::id())
-        })
-        .await
-            && !cat.displays.is_empty()
-        {
-            return cat.displays;
-        }
+        return cat.displays;
     }
     tauri_fallback_displays(app)
 }
@@ -88,6 +88,10 @@ pub(crate) async fn region_selector_open(app: tauri::AppHandle) -> Result<(), St
                 height: 956,
                 scale_factor: 2.0,
                 is_primary: true,
+                phys_x: None,
+                phys_y: None,
+                phys_width: None,
+                phys_height: None,
             }]
         } else {
             displays
@@ -126,7 +130,14 @@ pub(crate) async fn region_selector_open(app: tauri::AppHandle) -> Result<(), St
                 restore_recording_overlays(&app_clone);
                 return Err(e);
             }
-            let _ = win.set_position(LogicalPosition::new(f64::from(d.x), f64::from(d.y)));
+            if let (Some(px), Some(py), Some(pw), Some(ph)) =
+                (d.phys_x, d.phys_y, d.phys_width, d.phys_height)
+            {
+                let _ = win.set_position(PhysicalPosition::new(px, py));
+                let _ = win.set_size(PhysicalSize::new(pw.max(64), ph.max(64)));
+            } else {
+                let _ = win.set_position(LogicalPosition::new(f64::from(d.x), f64::from(d.y)));
+            }
             if let Err(e) = win.show() {
                 let _ = win.close();
                 close_all_region_windows(&app_clone);

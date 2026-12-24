@@ -9,8 +9,10 @@ publish.workspace = true
 description = "huanyu-lumen engineering guardrails: AGENTS.md size cap, source file length hint, LGPL FFmpeg build-config purity."
 
 [dependencies]
+lumen-export = { workspace = true }
 lumen-ir = { workspace = true }
 lumen-media = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

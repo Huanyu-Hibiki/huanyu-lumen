@@ -15,7 +15,10 @@ use crate::clock::{QpcClock, QpcOrigin};
 use crate::session_config::CaptureTarget;
 
 pub(crate) enum FramePixels {
+    #[cfg_attr(windows, allow(dead_code))]
     Bgra(Vec<u8>),
+    #[cfg(windows)]
+    BgraPooled(Vec<u8>, SyncSender<Vec<u8>>),
     #[cfg_attr(windows, allow(dead_code))]
     Nv12(Vec<u8>),
 }
@@ -33,6 +36,12 @@ impl CapturedFrame {
             FramePixels::Nv12(nv12) => nv12,
             FramePixels::Bgra(bgra) => {
                 bgra_to_nv12(&bgra, self.width as usize, self.height as usize)
+            }
+            #[cfg(windows)]
+            FramePixels::BgraPooled(bgra, recycle) => {
+                let nv12 = bgra_to_nv12(&bgra, self.width as usize, self.height as usize);
+                let _ = recycle.try_send(bgra);
+                nv12
             }
         }
     }
@@ -75,10 +84,16 @@ impl PlatformScreenCapture {
                 enable_system_audio,
                 system_wav_path,
                 flush_interval,
-                target,
             );
             let (wgc_tx, wgc_rx) = std::sync::mpsc::sync_channel::<crate::wgc::WgcFrame>(64);
-            let inner = crate::wgc::WinWgcCapture::start(clock, origin, wgc_tx)?;
+            let (recycle_tx, recycle_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
+            let inner = crate::wgc::WinWgcCapture::start_for_target_with_recycle(
+                target,
+                clock,
+                origin,
+                wgc_tx,
+                Some(recycle_rx),
+            )?;
             let bridge_stop = std::sync::Arc::new(AtomicBool::new(false));
             let bridge_dropped = std::sync::Arc::new(AtomicU64::new(0));
             let stop_flag = std::sync::Arc::clone(&bridge_stop);
@@ -91,14 +106,17 @@ impl PlatformScreenCapture {
                             break;
                         }
                         let out = CapturedFrame {
-                            pixels: FramePixels::Bgra(frame.bgra),
+                            pixels: FramePixels::BgraPooled(frame.bgra, recycle_tx.clone()),
                             width: frame.width,
                             height: frame.height,
                             t_us: frame.t_us,
                         };
                         match sink.try_send(out) {
                             Ok(()) => {}
-                            Err(TrySendError::Full(_)) => {
+                            Err(TrySendError::Full(dropped)) => {
+                                if let FramePixels::BgraPooled(bgra, tx) = dropped.pixels {
+                                    let _ = tx.try_send(bgra);
+                                }
                                 dropped_counter.fetch_add(1, Ordering::Relaxed);
                             }
                             Err(TrySendError::Disconnected(_)) => break,

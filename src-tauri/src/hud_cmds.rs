@@ -162,6 +162,10 @@ pub(crate) fn tauri_fallback_displays(app: &tauri::AppHandle) -> Vec<CaptureDisp
                 height: (f64::from(size.height) / scale).round().max(1.0) as u32,
                 scale_factor: scale,
                 is_primary,
+                phys_x: Some(pos.x),
+                phys_y: Some(pos.y),
+                phys_width: Some(size.width),
+                phys_height: Some(size.height),
             });
         }
     }
@@ -172,25 +176,15 @@ pub(crate) fn tauri_fallback_displays(app: &tauri::AppHandle) -> Vec<CaptureDisp
 pub(crate) async fn capture_list_sources(
     app: tauri::AppHandle,
 ) -> Result<CaptureSourceCatalog, String> {
-    #[cfg(target_os = "macos")]
-    {
-        let mut catalog = tauri::async_runtime::spawn_blocking(|| {
-            lumen_capture::list_capture_sources(std::process::id())
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-        if catalog.displays.is_empty() {
-            catalog.displays = tauri_fallback_displays(&app);
-        }
-        Ok(catalog)
+    let mut catalog = tauri::async_runtime::spawn_blocking(|| {
+        lumen_capture::list_capture_sources(std::process::id())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if catalog.displays.is_empty() {
+        catalog.displays = tauri_fallback_displays(&app);
     }
-    #[cfg(windows)]
-    {
-        Ok(CaptureSourceCatalog {
-            displays: tauri_fallback_displays(&app),
-            windows: Vec::new(),
-        })
-    }
+    Ok(catalog)
 }
 
 pub(crate) fn resize_hud_anchored_bottom(app: &tauri::AppHandle, expanded: bool) {

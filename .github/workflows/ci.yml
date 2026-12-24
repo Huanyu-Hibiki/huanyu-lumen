@@ -56,6 +56,20 @@ jobs:
       - name: Workspace tests
         run: cargo test --workspace --no-fail-fast
 
+      - name: Generate Windows cross-platform interop sample
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- sample gen --frames 120 --out "${{ runner.temp }}/cross-interop/win-sample.lumenproj"
+
+      - name: Render Windows cross-platform golden frames
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim render --project "${{ runner.temp }}/cross-interop/win-sample.lumenproj" --out "${{ runner.temp }}/cross-interop/win-golden" --seconds 2
+
+      - name: Upload Windows interop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-interop-windows
+          path: ${{ runner.temp }}/cross-interop/
+          if-no-files-found: error
+          retention-days: 3
+
   macos-checks:
     runs-on: macos-15
     steps:
@@ -98,6 +112,70 @@ jobs:
 
       - name: Workspace tests
         run: cargo test --workspace --no-fail-fast
+
+      - name: Generate macOS cross-platform interop sample
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- sample gen --frames 120 --out "${{ runner.temp }}/cross-interop/mac-sample.lumenproj"
+
+      - name: Render macOS cross-platform golden frames
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim render --project "${{ runner.temp }}/cross-interop/mac-sample.lumenproj" --out "${{ runner.temp }}/cross-interop/mac-golden" --seconds 2
+
+      - name: Upload macOS interop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-interop-macos
+          path: ${{ runner.temp }}/cross-interop/
+          if-no-files-found: error
+          retention-days: 3
+
+  cross-interop-win-opens-mac:
+    needs: [windows-checks, macos-checks]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cross-interop-windows
+          path: ${{ runner.temp }}/cross-interop
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cross-interop-macos
+          path: ${{ runner.temp }}/cross-interop
+
+      - name: Windows opens & exports macOS .lumenproj
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim render --project "${{ runner.temp }}/cross-interop/mac-sample.lumenproj" --out "${{ runner.temp }}/cross-interop/win-from-mac-golden" --seconds 2
+
+      - name: Compare Mac-exported vs Win-exported macOS .lumenproj (SSIM >= 0.99)
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim compare --a "${{ runner.temp }}/cross-interop/mac-golden" --b "${{ runner.temp }}/cross-interop/win-from-mac-golden" --min-ssim 0.99
+
+      - name: Compare Win-exported vs Mac-exported sample parity (SSIM >= 0.99)
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim compare --a "${{ runner.temp }}/cross-interop/win-golden" --b "${{ runner.temp }}/cross-interop/mac-golden" --min-ssim 0.99
+
+  cross-interop-mac-opens-win:
+    needs: [windows-checks, macos-checks]
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cross-interop-windows
+          path: ${{ runner.temp }}/cross-interop
+
+      - name: macOS opens & exports Windows .lumenproj
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim render --project "${{ runner.temp }}/cross-interop/win-sample.lumenproj" --out "${{ runner.temp }}/cross-interop/mac-from-win-golden" --seconds 2
+
+      - name: Compare Win-exported vs Mac-exported Windows .lumenproj (SSIM >= 0.99)
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim compare --a "${{ runner.temp }}/cross-interop/win-golden" --b "${{ runner.temp }}/cross-interop/mac-from-win-golden" --min-ssim 0.99
 
   windows-release:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_nsis }}

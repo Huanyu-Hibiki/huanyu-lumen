@@ -70,6 +70,13 @@ fn multipart_secrets_never_enter_argv() {
         let mode = std::fs::metadata(cfg_path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "config file must be owner-only");
     }
+    #[cfg(windows)]
+    {
+        assert!(
+            crate::is_owner_only_dacl(std::path::Path::new(cfg_path)).unwrap(),
+            "config file must have protected owner-only DACL on Windows"
+        );
+    }
 }
 
 #[test]

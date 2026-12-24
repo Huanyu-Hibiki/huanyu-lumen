@@ -218,6 +218,10 @@ pub fn load_settings_from(path: &Path) -> AppSettings {
             let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
         }
     }
+    #[cfg(windows)]
+    if path.is_file() && !lumen_asr::is_owner_only_dacl(path).unwrap_or(false) {
+        let _ = lumen_asr::restrict_file_to_current_user(path);
+    }
     let Ok(raw) = std::fs::read_to_string(path) else {
         return AppSettings::default();
     };
@@ -288,11 +292,23 @@ pub fn load_settings() -> AppSettings {
 }
 
 pub fn save_settings_to(path: &Path, settings: &AppSettings) -> Result<AppSettings, String> {
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    struct RemoveOnDrop(Option<PathBuf>);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            if let Some(p) = self.0.take() {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+
     let clean = settings.clone().normalized();
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension("json.tmp");
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{seq}.tmp", std::process::id()));
+    let mut tmp_guard = RemoveOnDrop(Some(tmp.clone()));
     let body = serde_json::to_vec_pretty(&clean).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
@@ -300,8 +316,7 @@ pub fn save_settings_to(path: &Path, settings: &AppSettings) -> Result<AppSettin
         use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
         let mut f = std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(0o600)
             .open(&tmp)
             .map_err(|e| e.to_string())?;
@@ -309,12 +324,43 @@ pub fn save_settings_to(path: &Path, settings: &AppSettings) -> Result<AppSettin
         f.flush().map_err(|e| e.to_string())?;
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::io::Write as _;
+        let mut f = lumen_asr::create_private_file(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(&body).map_err(|e| e.to_string())?;
+        f.flush().map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
     }
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    rename_settings_tmp(&tmp, path)?;
+    tmp_guard.0 = None;
     Ok(clean)
+}
+
+fn rename_settings_tmp(tmp: &Path, path: &Path) -> Result<(), String> {
+    let mut last_err = None;
+    for attempt in 0..5_u32 {
+        match std::fs::rename(tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if cfg!(windows)
+                    && (e.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(e.raw_os_error(), Some(5 | 32 | 33))) =>
+            {
+                last_err = Some(e);
+                if attempt + 1 < 5 {
+                    std::thread::sleep(std::time::Duration::from_millis(10_u64 << attempt));
+                }
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err(last_err
+        .map(|e| e.to_string())
+        .unwrap_or_else(|| "rename settings temp file failed".into()))
 }
 
 #[cfg(any(windows, target_os = "macos"))]

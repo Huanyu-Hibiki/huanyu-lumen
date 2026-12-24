@@ -56,7 +56,13 @@ pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), AsrErr
         f.write_all(bytes)?;
         f.flush()?;
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let mut f = crate::windows_dacl::create_private_file(path)?;
+        f.write_all(bytes)?;
+        f.flush()?;
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let mut f = fs::OpenOptions::new()
             .write(true)
