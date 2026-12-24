@@ -1,5 +1,4 @@
-//! Windows Media Foundation AAC audio stream helper (`IMFSinkWriter`) and MP4
-//! audio-track inspection (M4 slice ④).
+//! Windows Media Foundation AAC audio stream helper (`IMFSinkWriter`, M4 slice ④).
 //!
 //! Separated from [`crate::mf`] so each source file stays well below the
 //! 400-line guardrail. Uses the OS built-in AAC encoder MFT (zero GPL/external
@@ -7,53 +6,11 @@
 
 use windows::Win32::Media::MediaFoundation::*;
 
+pub use crate::encoder::AudioEncoderConfig;
 use crate::encoder::EncoderError;
+pub use crate::mp4_inspect::{mp4_duration_seconds, mp4_has_audio_track, mp4_top_level_boxes};
 
-const ALLOWED_SAMPLE_RATES: [u32; 2] = [44_100, 48_000];
-const ALLOWED_CHANNELS: [u16; 2] = [1, 2];
-const ALLOWED_BITRATES_BPS: [u32; 4] = [96_000, 128_000, 160_000, 192_000];
 const AAC_LC_PROFILE_LEVEL: u32 = 0x29;
-
-/// Output AAC stream configuration for [`crate::mf::WinMfEncoder::create_with_audio`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AudioEncoderConfig {
-    pub sample_rate: u32,
-    pub channels: u16,
-    pub bitrate_bps: u32,
-}
-
-impl AudioEncoderConfig {
-    /// Standard 48 kHz stereo 192 kbps AAC-LC output configuration.
-    pub const fn stereo_48k() -> Self {
-        Self {
-            sample_rate: 48_000,
-            channels: 2,
-            bitrate_bps: 192_000,
-        }
-    }
-
-    pub fn validate(&self) -> Result<(), EncoderError> {
-        if !ALLOWED_SAMPLE_RATES.contains(&self.sample_rate) {
-            return Err(EncoderError::MediaFoundation(format!(
-                "unsupported AAC sample rate {} (expected 44100 or 48000)",
-                self.sample_rate
-            )));
-        }
-        if !ALLOWED_CHANNELS.contains(&self.channels) {
-            return Err(EncoderError::MediaFoundation(format!(
-                "unsupported AAC channel count {} (expected 1 or 2)",
-                self.channels
-            )));
-        }
-        if !ALLOWED_BITRATES_BPS.contains(&self.bitrate_bps) {
-            return Err(EncoderError::MediaFoundation(format!(
-                "unsupported AAC bitrate {} bps (expected 96/128/160/192 kbps)",
-                self.bitrate_bps
-            )));
-        }
-        Ok(())
-    }
-}
 
 fn mf_err(context: &'static str) -> impl Fn(windows::core::Error) -> EncoderError {
     move |e| EncoderError::MediaFoundation(format!("{context}: {e}"))
@@ -197,99 +154,4 @@ pub(crate) fn write_mf_pcm_sample(
             .map_err(mf_err("WriteSample(audio)"))?;
     }
     Ok(())
-}
-
-/// Returns `true` if the MP4 container declares at least one `soun` track
-/// under `moov/trak/mdia/hdlr`.
-pub(crate) fn parse_boxes(bytes: &[u8], start: usize, end: usize) -> Vec<([u8; 4], usize, u32)> {
-    let mut out = Vec::new();
-    let mut offset = start;
-    while offset + 8 <= end {
-        let raw = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap_or([0; 4]));
-        let kind: [u8; 4] = bytes[offset + 4..offset + 8].try_into().unwrap_or([0; 4]);
-        let size = match raw {
-            0 => end - offset,
-            1 if offset + 16 <= end => {
-                let ext =
-                    u64::from_be_bytes(bytes[offset + 8..offset + 16].try_into().unwrap_or([0; 8]));
-                match usize::try_from(ext) {
-                    Ok(n) if n >= 16 => n,
-                    _ => break,
-                }
-            }
-            s if s >= 8 => s as usize,
-            _ => break,
-        };
-        if offset.saturating_add(size) > end {
-            break;
-        }
-        out.push((kind, offset, u32::try_from(size).unwrap_or(u32::MAX)));
-        offset += size;
-    }
-    out
-}
-
-/// Parses the top-level ISO BMFF boxes of an MP4 file: `(type, offset, size)` in order.
-pub fn mp4_top_level_boxes(bytes: &[u8]) -> Vec<([u8; 4], usize, u32)> {
-    parse_boxes(bytes, 0, bytes.len())
-}
-
-/// Presentation duration declared by the `mvhd` box, in seconds (v0 and v1 boxes).
-pub fn mp4_duration_seconds(bytes: &[u8]) -> Option<f64> {
-    let (_, moov, size) = mp4_top_level_boxes(bytes)
-        .into_iter()
-        .find(|(k, _, _)| k == b"moov")?;
-    let (_, mvhd, _) = parse_boxes(bytes, moov + 8, moov + size as usize)
-        .into_iter()
-        .find(|(k, _, _)| k == b"mvhd")?;
-    let be = |range: std::ops::Range<usize>| -> Option<u64> {
-        let v = bytes.get(range)?;
-        match v.len() {
-            4 => Some(u64::from(u32::from_be_bytes(v.try_into().ok()?))),
-            8 => Some(u64::from_be_bytes(v.try_into().ok()?)),
-            _ => None,
-        }
-    };
-    let version = *bytes.get(mvhd + 8)?;
-    let (timescale, duration) = if version == 1 {
-        (be(mvhd + 28..mvhd + 32)?, be(mvhd + 32..mvhd + 40)?)
-    } else {
-        (be(mvhd + 20..mvhd + 24)?, be(mvhd + 24..mvhd + 28)?)
-    };
-    (timescale > 0).then(|| duration as f64 / timescale as f64)
-}
-
-/// Returns `true` if the MP4 container declares at least one `soun` track
-/// under `moov/trak/mdia/hdlr`.
-pub fn mp4_has_audio_track(bytes: &[u8]) -> bool {
-    let Some((_, moov, moov_size)) = parse_boxes(bytes, 0, bytes.len())
-        .into_iter()
-        .find(|(k, _, _)| k == b"moov")
-    else {
-        return false;
-    };
-    let moov_end = moov.saturating_add(moov_size as usize).min(bytes.len());
-    for (kind, trak, trak_size) in parse_boxes(bytes, moov + 8, moov_end) {
-        if &kind != b"trak" {
-            continue;
-        }
-        let trak_end = trak.saturating_add(trak_size as usize).min(moov_end);
-        let Some((_, mdia, mdia_size)) = parse_boxes(bytes, trak + 8, trak_end)
-            .into_iter()
-            .find(|(k, _, _)| k == b"mdia")
-        else {
-            continue;
-        };
-        let mdia_end = mdia.saturating_add(mdia_size as usize).min(trak_end);
-        for (m_kind, hdlr, hdlr_size) in parse_boxes(bytes, mdia + 8, mdia_end) {
-            if &m_kind != b"hdlr" {
-                continue;
-            }
-            let hdlr_end = hdlr.saturating_add(hdlr_size as usize).min(mdia_end);
-            if hdlr + 20 <= hdlr_end && &bytes[hdlr + 16..hdlr + 20] == b"soun" {
-                return true;
-            }
-        }
-    }
-    false
 }

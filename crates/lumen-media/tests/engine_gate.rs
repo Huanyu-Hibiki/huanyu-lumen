@@ -12,7 +12,7 @@
 //! Misses: mid-decode cancellation (result-level preemption only, evaluated
 //! at M1-3 with real drag traffic), audio (slice 3, blocked on `cpal`).
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "macos"))]
 
 use lumen_media::decoder::open_decoder;
 use lumen_media::engine::{PlaybackEngine, SeekOutcome};

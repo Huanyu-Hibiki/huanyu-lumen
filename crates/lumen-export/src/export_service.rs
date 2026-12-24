@@ -8,12 +8,12 @@ use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
 
 use lumen_ir::Canvas;
-use lumen_media::{AudioEncoderConfig, DecodedFrame, EncoderConfig, VideoEncoder, WinMfEncoder};
+use lumen_media::{AudioEncoderConfig, DecodedFrame, EncoderConfig, open_video_encoder};
 use lumen_render::{
     FrameComposer, FrameInput, Nv12Frame, OffscreenNv12Pipeline, WebcamOverlay, ZoomState,
 };
 
-use crate::export_audio::AudioMuxCursor;
+use crate::export_audio::{AUDIO_LEAD_US, AudioMuxCursor};
 pub use crate::export_audio::{
     ExportConfig, ExportError, ExportResult, ExportStageTimings, MixedAudioTrack,
 };
@@ -273,8 +273,8 @@ pub(crate) fn run_export_pipeline(
             channels: a.channels,
             bitrate_bps: 192_000,
         });
-        let mut encoder = WinMfEncoder::create_with_audio(&out_buf, encoder_config, audio_cfg)
-            .map_err(|e| format!("MF encoder: {e}"))?;
+        let mut encoder = open_video_encoder(&out_buf, encoder_config, audio_cfg)
+            .map_err(|e| format!("hardware encoder: {e}"))?;
         let mut audio_cursor = mixed_audio.map(AudioMuxCursor::new);
         let encoder_backend = encoder.backend_label().to_string();
         let setup_secs = t_setup.elapsed().as_secs_f64();
@@ -297,17 +297,17 @@ pub(crate) fn run_export_pipeline(
                 ref_y = item.nv12.get(..y_bytes).map(|s| s.to_vec());
             }
             let t0 = Instant::now();
-            if let Err(e) = encoder.write_frame(item.pts_us, &item.nv12) {
-                drop(encoder);
-                let _ = std::fs::remove_file(&out_buf);
-                return Err(format!("encode frame {}: {e}", item.index));
-            }
             if let Some(cursor) = audio_cursor.as_mut()
-                && let Err(e) = cursor.flush_up_to(&mut encoder, item.pts_us)
+                && let Err(e) = cursor.flush_up_to(encoder.as_mut(), item.pts_us + AUDIO_LEAD_US)
             {
                 drop(encoder);
                 let _ = std::fs::remove_file(&out_buf);
                 return Err(e);
+            }
+            if let Err(e) = encoder.write_frame(item.pts_us, &item.nv12) {
+                drop(encoder);
+                let _ = std::fs::remove_file(&out_buf);
+                return Err(format!("encode frame {}: {e}", item.index));
             }
             active += t0.elapsed().as_secs_f64();
             written += 1;
@@ -323,7 +323,7 @@ pub(crate) fn run_export_pipeline(
 
         if let Some(cursor) = audio_cursor.as_mut() {
             let t0 = Instant::now();
-            if let Err(e) = cursor.flush_remaining(&mut encoder) {
+            if let Err(e) = cursor.flush_remaining(encoder.as_mut()) {
                 drop(encoder);
                 let _ = std::fs::remove_file(&out_buf);
                 return Err(e);
@@ -332,7 +332,7 @@ pub(crate) fn run_export_pipeline(
         }
 
         let t_fin = Instant::now();
-        if let Err(e) = Box::new(encoder).finalize() {
+        if let Err(e) = encoder.finalize() {
             let _ = std::fs::remove_file(&out_buf);
             return Err(format!("encoder finalize: {e}"));
         }

@@ -73,7 +73,7 @@ fn strip_disable_flags(line: &str) -> String {
     kept
 }
 
-fn temp_mp4_path(out: &Path, tag: &str) -> PathBuf {
+pub(crate) fn temp_mp4_path(out: &Path, tag: &str) -> PathBuf {
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -159,9 +159,7 @@ impl Mp4Remuxer for LgplFfmpegRemuxer {
             let _ = std::fs::remove_file(&tmp);
             return Err(RemuxError::Io(e));
         }
-        let duration_us = std::fs::read(out)
-            .ok()
-            .and_then(|bytes| crate::mp4_duration_seconds(&bytes))
+        let duration_us = crate::mp4_inspect::mp4_duration_seconds_file(out)
             .map(|s| (s * 1_000_000.0).round() as i64)
             .unwrap_or(0);
         Ok(RemuxReport {
@@ -357,6 +355,24 @@ fn mf_concat_inner(segments: &[PathBuf], tmp: &Path) -> Result<(u64, i64), Remux
     })();
     drop(mf_session);
     outcome
+}
+
+/// Opens the platform's default lossless passthrough MP4 remuxer.
+pub fn open_default_remuxer() -> Result<Box<dyn Mp4Remuxer>, RemuxError> {
+    #[cfg(windows)]
+    {
+        Ok(Box::new(MfStreamCopyRemuxer))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Ok(Box::new(crate::MacAvfRemuxer))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Err(RemuxError::MediaFoundation(
+            "no native MP4 remuxer on this platform".into(),
+        ))
+    }
 }
 
 #[cfg(test)]

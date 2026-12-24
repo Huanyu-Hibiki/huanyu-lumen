@@ -1,29 +1,59 @@
 //! Tauri IPC commands for preview slot layout, timeline editing, playback, and export.
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::{
-    AppState, DIAG, SAMPLE_DIR, SLOT_MARGIN, SLOT_MIN_H, SLOT_MIN_W, STAGE_ASPECT, SlotPayload,
-    diag, export_diag, export_project, timeline_session,
+    AppState, SAMPLE_DIR, SLOT_MARGIN, SLOT_MIN_H, SLOT_MIN_W, STAGE_ASPECT, SlotPayload,
+    export_diag, export_project, timeline_session,
 };
-#[cfg(not(windows))]
+#[cfg(windows)]
+use crate::{DIAG, diag};
+#[cfg(not(any(windows, target_os = "macos")))]
 use crate::{SAMPLE_DIR, SLOT_MARGIN, SLOT_MIN_H, SLOT_MIN_W, STAGE_ASPECT, export_diag};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn sync_preview_slot(
+    #[cfg_attr(windows, allow(unused_variables))] app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     slot: SlotPayload,
 ) -> Result<(), String> {
-    if slot.width < 16.0 || slot.height < 16.0 {
+    if !slot.x.is_finite()
+        || !slot.y.is_finite()
+        || !slot.width.is_finite()
+        || !slot.height.is_finite()
+        || slot.width < 16.0
+        || slot.height < 16.0
+    {
         return Ok(());
     }
-    let guard = state.child_hwnd.lock().map_err(|e| e.to_string())?;
-    if let Some(hwnd) = *guard {
-        lumen_render::place_child_slot(hwnd, slot.x, slot.y, slot.width, slot.height, slot.dpr)
+    #[cfg(windows)]
+    {
+        let guard = state.child_hwnd.lock().map_err(|e| e.to_string())?;
+        if let Some(hwnd) = *guard {
+            lumen_render::place_child_slot(hwnd, slot.x, slot.y, slot.width, slot.height, slot.dpr)
+                .map_err(|e| e.to_string())?;
+            let parent = *state.parent_window.lock().map_err(|e| e.to_string())?;
+            if let Some(d) = DIAG.get() {
+                diag::record_placement(d, parent, hwnd, &slot);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let handle = state.mac_slot.lock().map_err(|e| e.to_string())?.clone();
+        if let Some(h) = handle {
+            app.run_on_main_thread(move || {
+                if let Err(e) = lumen_render::place_mac_slot_on_main(
+                    &h,
+                    slot.x,
+                    slot.y,
+                    slot.width,
+                    slot.height,
+                ) {
+                    eprintln!("[huanyu-lumen] place_mac_slot_on_main failed: {e}");
+                }
+            })
             .map_err(|e| e.to_string())?;
-        let parent = *state.parent_hwnd.lock().map_err(|e| e.to_string())?;
-        if let Some(d) = DIAG.get() {
-            diag::record_placement(d, parent, hwnd, &slot);
         }
     }
     Ok(())
@@ -47,7 +77,7 @@ pub(crate) fn report_ready(handle: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_state(
     state: tauri::State<'_, AppState>,
@@ -59,7 +89,7 @@ pub(crate) fn timeline_state(
         .map(|session| serde_json::to_value(session.state()).expect("state serializes"))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn timeline_edit(
     state: &AppState,
     apply: impl FnOnce(
@@ -77,7 +107,7 @@ fn timeline_edit(
     serde_json::to_value(new_state).map_err(|e| e.to_string())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_split(
     state: tauri::State<'_, AppState>,
@@ -86,7 +116,7 @@ pub(crate) fn timeline_split(
     timeline_edit(&state, |session| session.split(t_us))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_delete(
     state: tauri::State<'_, AppState>,
@@ -95,7 +125,7 @@ pub(crate) fn timeline_delete(
     timeline_edit(&state, |session| session.delete(&segment_id))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_set_speed(
     state: tauri::State<'_, AppState>,
@@ -105,7 +135,7 @@ pub(crate) fn timeline_set_speed(
     timeline_edit(&state, |session| session.set_speed(&segment_id, speed))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_move_at_px(
     state: tauri::State<'_, AppState>,
@@ -119,7 +149,7 @@ pub(crate) fn timeline_move_at_px(
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_set_subtitle_text(
     state: tauri::State<'_, AppState>,
@@ -132,7 +162,7 @@ pub(crate) fn timeline_set_subtitle_text(
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_set_subtitle_range(
     state: tauri::State<'_, AppState>,
@@ -145,7 +175,7 @@ pub(crate) fn timeline_set_subtitle_range(
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_split_subtitle(
     state: tauri::State<'_, AppState>,
@@ -157,7 +187,7 @@ pub(crate) fn timeline_split_subtitle(
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_merge_subtitles(
     state: tauri::State<'_, AppState>,
@@ -169,7 +199,7 @@ pub(crate) fn timeline_merge_subtitles(
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_resolve_subtitle_correction(
     state: tauri::State<'_, AppState>,
@@ -184,7 +214,7 @@ pub(crate) fn timeline_resolve_subtitle_correction(
 
 /// Projects the timeline playhead window into `Source Time` before persisting
 /// a `user_manual` zoom cue (never stores Timeline Time as a SourceAnchor).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_add_manual_zoom(
     state: tauri::State<'_, AppState>,
@@ -247,7 +277,7 @@ pub(crate) fn timeline_add_manual_zoom(
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_set_camera_layout(
     state: tauri::State<'_, AppState>,
@@ -256,7 +286,7 @@ pub(crate) fn timeline_set_camera_layout(
     timeline_edit(&state, |session| session.set_camera_layout(&layout))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn project_export_dir(project_root: &std::path::Path) -> std::path::PathBuf {
     if project_root == std::path::Path::new(SAMPLE_DIR) {
         export_diag::diag_out_dir(project_root)
@@ -265,7 +295,7 @@ fn project_export_dir(project_root: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) async fn export_current_project(
     state: tauri::State<'_, AppState>,
@@ -295,7 +325,7 @@ pub(crate) async fn export_current_project(
     .map_err(|e| e.to_string())?
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn export_current_srt(
     state: tauri::State<'_, AppState>,
@@ -318,7 +348,7 @@ pub(crate) fn export_current_srt(
     }))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn playback_position_us(state: tauri::State<'_, AppState>) -> Result<i64, String> {
     Ok(state
@@ -329,7 +359,7 @@ pub(crate) fn playback_position_us(state: tauri::State<'_, AppState>) -> Result<
         .map_or(-1, |session| session.position_us()))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn playback_seek(state: tauri::State<'_, AppState>, t_us: i64) -> Result<(), String> {
     if let Some(session) = state.playback.lock().map_err(|e| e.to_string())?.as_mut() {
@@ -338,14 +368,14 @@ pub(crate) fn playback_seek(state: tauri::State<'_, AppState>, t_us: i64) -> Res
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn playback_toggle_pause(state: tauri::State<'_, AppState>) -> Result<bool, String> {
     let guard = state.playback.lock().map_err(|e| e.to_string())?;
     Ok(guard.as_ref().is_some_and(|s| s.toggle_pause()))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_undo(
     state: tauri::State<'_, AppState>,
@@ -353,7 +383,7 @@ pub(crate) fn timeline_undo(
     timeline_edit(&state, |session| session.undo())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_redo(
     state: tauri::State<'_, AppState>,

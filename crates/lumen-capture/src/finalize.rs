@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use lumen_ir::{
     DirProjectStore, Generator, Manifest, ProjectIr, ProjectPackage, ProjectStore, SCHEMA_VERSION,
-    sha256,
+    sha256_file,
 };
 use lumen_media::{Mp4Remuxer, RemuxReport, open_decoder, repair_wav_header};
 use serde::{Deserialize, Serialize};
@@ -209,25 +209,34 @@ pub fn finalize_recording(
     ]);
     let mut files = BTreeMap::new();
     for rel in [screen_rel, input_rel, semantic_rel] {
-        files.insert(rel.to_owned(), sha256(&store.read(rel)?));
+        files.insert(rel.to_owned(), sha256_file(&input.project_root.join(rel))?);
     }
     if let Some(cam) = &input.camera {
         encoder_profile.insert("camera_fps".into(), cam.fps.to_string());
-        files.insert(cam.rel_path.clone(), sha256(&store.read(&cam.rel_path)?));
+        files.insert(
+            cam.rel_path.clone(),
+            sha256_file(&input.project_root.join(&cam.rel_path))?,
+        );
     }
     if let Some(mic) = &input.mic {
         encoder_profile.insert(
             "audio_mic".into(),
             format!("pcm-s16le-{}-{}ch", mic.sample_rate, mic.channels),
         );
-        files.insert(mic.rel_path.clone(), sha256(&store.read(&mic.rel_path)?));
+        files.insert(
+            mic.rel_path.clone(),
+            sha256_file(&input.project_root.join(&mic.rel_path))?,
+        );
     }
     if let Some(sys) = &input.system_audio {
         encoder_profile.insert(
             "audio_system".into(),
             format!("pcm-s16le-{}-{}ch", sys.sample_rate, sys.channels),
         );
-        files.insert(sys.rel_path.clone(), sha256(&store.read(&sys.rel_path)?));
+        files.insert(
+            sys.rel_path.clone(),
+            sha256_file(&input.project_root.join(&sys.rel_path))?,
+        );
     }
     let manifest = Manifest {
         schema_version: SCHEMA_VERSION,
@@ -361,19 +370,7 @@ fn resolve_duration_us(remux: &RemuxReport, screen_out: &Path) -> Result<i64, Ca
     if remux.duration_us > 0 {
         return Ok(remux.duration_us);
     }
-    let from_box = std::fs::read(screen_out)
-        .ok()
-        .and_then(|bytes| {
-            #[cfg(windows)]
-            {
-                lumen_media::mp4_duration_seconds(&bytes)
-            }
-            #[cfg(not(windows))]
-            {
-                let _ = bytes;
-                None
-            }
-        })
+    let from_box = lumen_media::mp4_duration_seconds_file(screen_out)
         .map(|s| (s * 1_000_000.0).round() as i64)
         .unwrap_or(0);
     if from_box > 0 {

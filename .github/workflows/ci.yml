@@ -55,7 +55,48 @@ jobs:
       - name: Workspace tests
         run: cargo test --workspace --no-fail-fast
 
-  # macOS M3-2 job will be added alongside MacBook Air M5 bring-up.
+  macos-checks:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@cargo-deny
+
+      - name: Frontend build
+        run: |
+          npm ci
+          npm run build
+
+      - name: Rust formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Repository guardrails (AGENTS.md size, 400-line hint, LGPL FFmpeg, CI lockfile, bundle paths, IR purity, i18n parity)
+        run: cargo run -p xtask -- check-guardrails
+
+      - name: License & advisory gate
+        run: cargo deny check
+
+      - name: Generate 1080p60 sample fixture
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- sample gen
+
+      - name: Workspace tests
+        run: cargo test --workspace --no-fail-fast
+
   windows-release:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_nsis }}
     needs: windows-checks

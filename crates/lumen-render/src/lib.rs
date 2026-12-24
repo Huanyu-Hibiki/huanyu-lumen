@@ -10,6 +10,8 @@ mod color;
 pub(crate) mod composer;
 mod export_nv12;
 mod geometry;
+#[cfg(target_os = "macos")]
+mod host_macos;
 mod host_offscreen;
 #[cfg(windows)]
 mod host_windows;
@@ -19,6 +21,10 @@ mod zero_copy_dx12;
 
 pub use composer::FrameComposer;
 pub use export_nv12::OffscreenNv12Pipeline;
+#[cfg(target_os = "macos")]
+pub use host_macos::{
+    MacMetalSurfaceHost, MacPreviewSlotHandle, dom_slot_to_appkit_rect, place_mac_slot_on_main,
+};
 pub use host_offscreen::OffscreenHeadlessHost;
 #[cfg(windows)]
 pub use host_windows::{WinPreviewSurfaceHost, place_child_slot};

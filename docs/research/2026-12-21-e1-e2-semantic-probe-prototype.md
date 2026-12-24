@@ -54,9 +54,9 @@
 4. 【观察】点击穿透层（透明 overlay）在 UIA 侧返回"无元素"而非底层元素——产品语义层对这类点击应呈现"无语义目标"，不缩放（与 L3 抑制路径一致）。
 5. 【推导】**windows-rs 投影坑需写进 M3-1 的实现笔记**：`CachedBoundingRectangle` 不可用，必须走 `GetCachedPropertyValue` + VARIANT 解码；此外 COM STA 初始化每线程一次（`OnceLock` 包裹）。
 
-## E2（macOS AX）——未做
+## E2（macOS AX）——已完成（2026-12-23 补齐）
 
-`AXUIElementCopyElementAtPosition` 点查询 + `AXManualAccessibility` 辅助功能授权耗时测量，需要在 macOS 机器（M5）上执行；本机 Windows 11 无法进行。E1 的结果不改变 E2 的必要性——ADR-0006 的 E2 回填项保持开放。E1 的通过趋势（点查询类 API 低延迟、低副作用）提示 E2 大概率同向，但**不作为依据**。
+macOS（Apple M5 / macOS 26.7.1）侧 `AXUIElementCopyElementAtPosition` + `AXManualAccessibility` 实测已于 2026-12-23 完成，完整数据、矩阵与工程坑见独立报告：[`docs/research/2026-12-23-e2-macos-ax-probe-prototype.md`](2026-12-23-e2-macos-ax-probe-prototype.md)（结论：**不触发 F3**，TextEdit/Terminal/Safari 100%、Finder 60.8%、系统设置常规页 63.3%、Orca 65.0–72.5%，p95 2.45 ms，`AXManualAccessibility` 0.11–0.24 ms，已回填 ADR-0006）。
 
 ## 未知与遗留（按影响排序）
 

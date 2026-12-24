@@ -23,6 +23,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 lumen-asr = { workspace = true }
+lumen-capture = { workspace = true }
 lumen-ir = { workspace = true }
 lumen-export = { workspace = true }
 lumen-media = { workspace = true }
@@ -33,7 +34,6 @@ tauri = { version = "2", features = ["macos-private-api"] }
 thiserror = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-lumen-capture = { workspace = true }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

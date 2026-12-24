@@ -11,7 +11,7 @@
 //! Misses: A/V drift at the speaker boundary (AudioClock tests + 30 s exit
 //! measurement), scrub latency (engine gate tests).
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "macos"))]
 
 use lumen_media::decoder::open_decoder;
 use lumen_media::engine::PlaybackEngine;

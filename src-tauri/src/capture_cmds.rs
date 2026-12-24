@@ -1,9 +1,8 @@
-//! Tauri IPC commands for live recording (M3-1 slice ⑥):
-//! applies `WDA_EXCLUDEFROMCAPTURE` to the app window during recording,
-//! finalizes the `.lumenproj` on stop, auto-opens it into the editor, and
-//! triggers background idle WinRT OCR vocabulary enrichment.
+//! Tauri IPC commands for live recording (Windows M3-1 slice ⑥ / macOS M3-2 slice ④):
+//! excludes the app window during recording, finalizes the `.lumenproj` on stop,
+//! auto-opens it into the editor, and triggers background idle OCR enrichment.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "macos"))]
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lumen_capture::{
-    CaptureExclusionGuard, DEFAULT_OCR_MAX_SAMPLES, RecordingSession, SessionConfig,
-    WinRtOcrEngine, enrich_package_with_ocr,
+    DEFAULT_OCR_MAX_SAMPLES, RecordingSession, SessionConfig, enrich_package_with_ocr,
+    open_native_ocr_engine, set_window_capture_excluded,
 };
 use lumen_ir::TrackKind;
 use serde::{Deserialize, Serialize};
@@ -68,8 +67,35 @@ pub struct CaptureStopResult {
 
 struct ActiveCapture {
     session: RecordingSession,
-    exclusion: Option<CaptureExclusionGuard>,
     project_dir: PathBuf,
+}
+
+fn set_main_window_excluded(app: &tauri::AppHandle, excluded: bool) -> Result<(), String> {
+    use tauri::Manager;
+    let app_clone = app.clone();
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+    app.run_on_main_thread(move || {
+        let res = app_clone.get_webview_window("main").map_or(Ok(()), |win| {
+            #[cfg(windows)]
+            let handle = win.hwnd().map_err(|e| e.to_string())?.0 as isize;
+            #[cfg(target_os = "macos")]
+            let handle = win.ns_window().map_err(|e| e.to_string())? as isize;
+            set_window_capture_excluded(handle, excluded).map_err(|e| e.to_string())
+        });
+        let _ = tx.send(res);
+    })
+    .map_err(|e| e.to_string())?;
+    rx.recv()
+        .map_err(|_| "main thread exclusion channel closed".to_string())?
+}
+
+fn clear_recording_with_error(snapshot: &Mutex<CaptureSnapshot>, msg: String) -> String {
+    if let Ok(mut snap) = snapshot.lock() {
+        snap.recording = false;
+        snap.finalizing = false;
+        snap.last_error = Some(msg.clone());
+    }
+    msg
 }
 
 pub struct CaptureState {
@@ -100,10 +126,21 @@ pub fn default_recordings_dir() -> PathBuf {
     {
         return PathBuf::from(dir);
     }
+    #[cfg(windows)]
     if let Ok(local) = std::env::var("LOCALAPPDATA")
         && !local.trim().is_empty()
     {
         return PathBuf::from(local).join("huanyu-lumen").join("recordings");
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        return PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("huanyu-lumen")
+            .join("recordings");
     }
     std::env::temp_dir().join("huanyu-lumen-recordings")
 }
@@ -167,8 +204,8 @@ pub fn spawn_idle_ocr_enrichment(
     let spawned = std::thread::Builder::new()
         .name("lumen-ocr-idle".into())
         .spawn(move || {
-            let outcome = WinRtOcrEngine::new().and_then(|engine| {
-                enrich_package_with_ocr(&project_root, &engine, DEFAULT_OCR_MAX_SAMPLES)
+            let outcome = open_native_ocr_engine().and_then(|engine| {
+                enrich_package_with_ocr(&project_root, engine.as_ref(), DEFAULT_OCR_MAX_SAMPLES)
             });
             match outcome {
                 Ok(report) => {
@@ -211,19 +248,23 @@ pub(crate) fn capture_status(state: tauri::State<'_, AppState>) -> Result<Captur
 }
 
 #[tauri::command]
-pub(crate) fn capture_start(
+pub(crate) async fn capture_start(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     options: Option<CaptureStartOptions>,
 ) -> Result<CaptureSnapshot, String> {
-    let mut active_guard = state.capture.active.lock().map_err(|e| e.to_string())?;
-    if active_guard.is_some() {
-        return Err("recording already in progress".into());
-    }
     {
-        let snap = state.capture.snapshot.lock().map_err(|e| e.to_string())?;
-        if snap.finalizing {
-            return Err("previous recording is still finalizing".into());
+        let active_guard = state.capture.active.lock().map_err(|e| e.to_string())?;
+        if active_guard.is_some() {
+            return Err("recording already in progress".into());
         }
+        let mut snap = state.capture.snapshot.lock().map_err(|e| e.to_string())?;
+        if snap.recording || snap.finalizing {
+            return Err("recording or finalization already in progress".into());
+        }
+        // Reserve the recording slot before releasing locks and spawning blocking start.
+        snap.recording = true;
+        snap.last_error = None;
     }
 
     let opts = options.unwrap_or_default();
@@ -240,12 +281,9 @@ pub(crate) fn capture_start(
         session.set_paused(true);
     }
 
-    let parent_hwnd = *state.parent_hwnd.lock().map_err(|e| e.to_string())?;
-    let exclusion = if parent_hwnd != 0 {
-        Some(CaptureExclusionGuard::exclude(parent_hwnd).map_err(|e| e.to_string())?)
-    } else {
-        None
-    };
+    if let Err(e) = set_main_window_excluded(&app, true) {
+        return Err(clear_recording_with_error(&state.capture.snapshot, e));
+    }
 
     let mut cfg = SessionConfig::new(&project_dir, project_id).with_av(
         opts.enable_mic,
@@ -253,16 +291,18 @@ pub(crate) fn capture_start(
         opts.enable_camera,
     );
     cfg.disabled_pids = vec![std::process::id()];
+    cfg.excluded_capture_pids = vec![std::process::id()];
 
-    let session = match RecordingSession::start(cfg) {
+    let start_res = tauri::async_runtime::spawn_blocking(move || RecordingSession::start(cfg))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r.map_err(|e| e.to_string()));
+
+    let session = match start_res {
         Ok(s) => s,
-        Err(e) => {
-            drop(exclusion);
-            let msg = e.to_string();
-            if let Ok(mut snap) = state.capture.snapshot.lock() {
-                snap.last_error = Some(msg.clone());
-            }
-            return Err(msg);
+        Err(msg) => {
+            let _ = set_main_window_excluded(&app, false);
+            return Err(clear_recording_with_error(&state.capture.snapshot, msg));
         }
     };
 
@@ -277,9 +317,8 @@ pub(crate) fn capture_start(
         last_error: None,
     };
     *state.capture.snapshot.lock().map_err(|e| e.to_string())? = snapshot.clone();
-    *active_guard = Some(ActiveCapture {
+    *state.capture.active.lock().map_err(|e| e.to_string())? = Some(ActiveCapture {
         session,
-        exclusion,
         project_dir,
     });
     Ok(snapshot)
@@ -287,6 +326,7 @@ pub(crate) fn capture_start(
 
 #[tauri::command]
 pub(crate) async fn capture_stop(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<CaptureStopResult, String> {
     let active = state
@@ -298,7 +338,6 @@ pub(crate) async fn capture_stop(
         .ok_or_else(|| "no active recording".to_string())?;
     let ActiveCapture {
         session,
-        exclusion,
         project_dir,
     } = active;
 
@@ -312,18 +351,11 @@ pub(crate) async fn capture_stop(
         .await
         .map_err(|e| e.to_string())
         .and_then(|r| r.map_err(|e| e.to_string()));
-    drop(exclusion);
+    let _ = set_main_window_excluded(&app, false);
 
     let pkg = match finalize_res {
         Ok(pkg) => pkg,
-        Err(e) => {
-            if let Ok(mut snap) = state.capture.snapshot.lock() {
-                snap.recording = false;
-                snap.finalizing = false;
-                snap.last_error = Some(e.clone());
-            }
-            return Err(e);
-        }
+        Err(e) => return Err(clear_recording_with_error(&state.capture.snapshot, e)),
     };
 
     let zoom_cues = pkg
@@ -334,25 +366,14 @@ pub(crate) async fn capture_stop(
         .ir
         .track(TrackKind::Step)
         .map_or(0, |t| t.segments.len());
-
-    // Preempt any in-flight ASR job targeting the previous project before
-    // swapping `state.timeline` to the newly recorded package.
     state.asr.cancel_transcription();
-    let timeline_state = match open_project_into_editor(
+    let timeline_state = open_project_into_editor(
         &pkg.root,
         &state.timeline,
         &state.playback,
         state.playback_muted,
-    ) {
-        Ok(st) => st,
-        Err(e) => {
-            if let Ok(mut snap) = state.capture.snapshot.lock() {
-                snap.finalizing = false;
-                snap.last_error = Some(e.clone());
-            }
-            return Err(e);
-        }
-    };
+    )
+    .map_err(|e| clear_recording_with_error(&state.capture.snapshot, e))?;
 
     let next_snapshot = CaptureSnapshot {
         recording: false,

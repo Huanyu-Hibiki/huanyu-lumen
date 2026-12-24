@@ -109,6 +109,8 @@ fn sample_command(args: &[String]) -> ExitCode {
     };
     let video_label = if null_encoder {
         "null"
+    } else if cfg!(target_os = "macos") {
+        "videotoolbox-h264"
     } else {
         "mf-h264-baseline-sinkwriter"
     };
@@ -122,26 +124,22 @@ fn sample_command(args: &[String]) -> ExitCode {
             video_label,
         )
     } else {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             sample::package::generate(
                 &out,
                 screen_frames,
                 camera_frames,
                 &|path, config| {
-                    Box::new(
-                        lumen_media::WinMfEncoder::create(path, config)
-                            .expect("Media Foundation H.264 encoder"),
-                    )
+                    lumen_media::open_video_encoder(path, config, None)
+                        .expect("native OS H.264 encoder")
                 },
                 video_label,
             )
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
-            eprintln!(
-                "no OS encoder available on this platform yet (macOS VideoToolbox lands in M3-2); use --null-encoder"
-            );
+            eprintln!("no OS encoder available on this platform; use --null-encoder");
             return ExitCode::from(3);
         }
     };

@@ -77,7 +77,11 @@ impl WhisperMetalEngine {
 
 impl AsrEngine for WhisperMetalEngine {
     fn backend_id(&self) -> &'static str {
-        "whisper-metal"
+        if self.config.use_gpu {
+            "whisper-metal"
+        } else {
+            "whisper-cpu"
+        }
     }
 
     fn is_available(&self) -> bool {
@@ -149,11 +153,21 @@ pub fn discover_whisper_cli() -> Option<PathBuf> {
     {
         return Some(managed);
     }
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(exe_name);
-        if candidate.is_file() {
-            return Some(candidate);
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(exe_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for fallback_dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            let candidate = PathBuf::from(fallback_dir).join(exe_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
     None
@@ -164,7 +178,8 @@ pub fn detect_best_engine() -> Arc<dyn AsrEngine> {
     let bin = discover_whisper_cli().unwrap_or_else(|| PathBuf::from(default_exe_name()));
     #[cfg(target_os = "macos")]
     {
-        Arc::new(WhisperMetalEngine::new(WhisperCliConfig::new(bin, true)))
+        let use_gpu = std::env::var("LUMEN_WHISPER_NO_GPU").ok().as_deref() != Some("1");
+        Arc::new(WhisperMetalEngine::new(WhisperCliConfig::new(bin, use_gpu)))
     }
     #[cfg(not(target_os = "macos"))]
     {

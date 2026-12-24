@@ -16,11 +16,18 @@ pub mod encoder;
 pub mod engine;
 pub mod engine_worker;
 pub mod gif_export;
+#[cfg(target_os = "macos")]
+pub mod mac_camera;
+#[cfg(target_os = "macos")]
+pub mod mac_vt;
+#[cfg(target_os = "macos")]
+mod mac_vt_decode;
 pub mod matting;
 #[cfg(windows)]
 pub mod mf;
 #[cfg(windows)]
 pub mod mf_audio;
+pub mod mp4_inspect;
 pub mod remux;
 pub mod ssim;
 pub mod wav;
@@ -36,13 +43,19 @@ pub use camera::{
 #[cfg(windows)]
 pub use camera::{MfCameraSource, list_cameras};
 pub use decoder::{DecodedFrame, DecoderError, DecoderInfo, FrameDecoder, open_decoder};
-pub use encoder::{EncoderConfig, EncoderError, NullEncoder, VideoEncoder};
+pub use encoder::{
+    AudioEncoderConfig, EncoderConfig, EncoderError, NullEncoder, VideoEncoder, open_video_encoder,
+};
 pub use engine::{
     CACHE_FRAMES, EngineError, EngineStats, FrameHandle, PlaybackEngine, SeekOutcome,
 };
 pub use gif_export::{
     GifExportConfig, LgplFfmpegGifExporter, build_palette_gif_args, resolve_lgpl_ffmpeg_binary,
 };
+#[cfg(target_os = "macos")]
+pub use mac_camera::{AvfCameraSource, camera_authorization_status, list_cameras};
+#[cfg(target_os = "macos")]
+pub use mac_vt::{MacAvfRemuxer, MacVtDecoder, MacVtEncoder};
 #[cfg(windows)]
 pub use matting::WinMlDirectMlMatting;
 pub use matting::{
@@ -50,11 +63,33 @@ pub use matting::{
     nv12_to_nchw_rgb, open_default_matting,
 };
 #[cfg(windows)]
-pub use mf::{WinMfEncoder, mp4_duration_seconds, mp4_top_level_boxes};
-#[cfg(windows)]
-pub use mf_audio::{AudioEncoderConfig, mp4_has_audio_track};
+pub use mf::WinMfEncoder;
+pub use mp4_inspect::{
+    mp4_duration_seconds, mp4_duration_seconds_file, mp4_has_audio_track, mp4_has_audio_track_file,
+    mp4_top_level_boxes,
+};
 #[cfg(windows)]
 pub use remux::MfStreamCopyRemuxer;
-pub use remux::{LgplFfmpegRemuxer, Mp4Remuxer, RemuxError, RemuxReport, verify_lgpl_buildconf};
+pub use remux::{
+    LgplFfmpegRemuxer, Mp4Remuxer, RemuxError, RemuxReport, open_default_remuxer,
+    verify_lgpl_buildconf,
+};
 pub use ssim::{SsimError, ssim};
 pub use wav::{PcmMono, WavError, parse_pcm_mono};
+
+/// Opens the platform's default hardware camera source at `device_index`.
+pub fn open_camera(device_index: usize) -> Result<Box<dyn CameraSource>, CameraError> {
+    #[cfg(windows)]
+    {
+        Ok(Box::new(MfCameraSource::open(device_index)?))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Ok(Box::new(AvfCameraSource::open(device_index)?))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = device_index;
+        Err(CameraError::NoDevice)
+    }
+}

@@ -14,7 +14,7 @@
 //!   from that thread only.
 //! - Transparent overlay clicks return "no element" — surfaced as `NoElement`,
 //!   which the planner treats like L3 suppression (never scale).
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use windows::Win32::Foundation::POINT;
 use windows::Win32::System::Com::{
@@ -28,6 +28,7 @@ use windows::Win32::UI::Accessibility::{
 
 use crate::CaptureError;
 use crate::classify::{self, RectPx};
+pub use crate::classify::{ElementInfo, PROBE_THROTTLE};
 
 /// UIA property IDs for the shared cache request (the windows crate does not
 /// export these; same values the E1 prototype used).
@@ -39,27 +40,6 @@ const UIA_FRAMEWORKID_PROPERTY_ID: UIA_PROPERTY_ID = UIA_PROPERTY_ID(30014);
 const UIA_ISPASSWORD_PROPERTY_ID: UIA_PROPERTY_ID = UIA_PROPERTY_ID(30019);
 const UIA_PROCESSID_PROPERTY_ID: UIA_PROPERTY_ID = UIA_PROPERTY_ID(30002);
 const UIA_BOUNDINGRECTANGLE_PROPERTY_ID: UIA_PROPERTY_ID = UIA_PROPERTY_ID(30007);
-
-/// Minimum spacing between two real UIA probes (architecture §8: 节流 >= 100ms).
-pub const PROBE_THROTTLE: Duration = Duration::from_millis(100);
-
-/// One raw element read from the cache. `name_redacted` never carries the
-/// secret: password elements get `is_password = true` and no name at all.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ElementInfo {
-    pub name: String,
-    pub is_password: bool,
-    pub control_type: i32,
-    pub control_type_name: String,
-    pub class_name: String,
-    pub automation_id: String,
-    pub framework_id: String,
-    /// Parent hops taken to reach this info (0 = the hit itself).
-    pub depth: u8,
-    pub pid: u32,
-    pub rect: Option<RectPx>,
-    pub query_us: u64,
-}
 
 /// The raw UIA element reader (E1 mechanics).
 pub struct UiaProbe {
@@ -117,6 +97,9 @@ impl UiaProbe {
         }
     }
 
+    /// No-op on Windows (macOS `AxProbe` uses this to enable `AXManualAccessibility`).
+    pub fn enable_manual_a11y_for_pid(&self, _pid: u32) {}
+
     /// One point query: `ElementFromPointBuildCache` + cached reads + the ≤2-hop
     /// parent walk for unnamed hits (E1 decision T2/T3 mechanics). The query
     /// time lands in `ElementInfo::query_us` (E1 budget: p95 < 20ms).
@@ -156,6 +139,17 @@ impl UiaProbe {
             info.query_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX);
             Ok(info)
         }
+    }
+
+    /// Windows UIA bounding rectangles are already window-clipped; delegates
+    /// directly to [`Self::probe_point`].
+    pub fn probe_point_in_window(
+        &self,
+        x: i32,
+        y: i32,
+        _window_rect: RectPx,
+    ) -> Result<ElementInfo, CaptureError> {
+        self.probe_point(x, y)
     }
 
     /// The direct parent's rectangle (physical px), for the small-control lift.

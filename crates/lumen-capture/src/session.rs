@@ -1,10 +1,8 @@
-//! Crash-safe live recording session (M3-1 slices ④–⑤).
-//!
-//! Coordinates [`QpcClock`], [`WinWgcCapture`], [`SegmentedScreenWriter`],
-//! optional [`MouseTracker`] + dedicated STA [`SemanticProbe`] worker,
-//! optional WASAPI dual-track audio (`media/mic.wav`, `media/system.wav`),
-//! optional camera capture (`media/camera.mp4`), and 250 ms durable telemetry
-//! flushing.
+//! Crash-safe live recording session (M3-1 slices ④–⑤ / M3-2 slice ④).
+//! Coordinates [`QpcClock`], platform screen capture (WGC / ScreenCaptureKit),
+//! [`SegmentedScreenWriter`], input telemetry + semantic probe worker,
+//! optional mic/system audio, optional camera, and 250 ms durable flushing.
+//! Parameters live in [`crate::session_config::SessionConfig`].
 
 use std::fs::File;
 use std::path::PathBuf;
@@ -15,8 +13,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use lumen_media::{
-    AudioCaptureError, AudioCaptureReport, AudioTrackKind, CameraError, CameraSource,
-    MfCameraSource, MfStreamCopyRemuxer, WasapiAudioCapture,
+    AudioCaptureError, AudioCaptureReport, AudioTrackKind, CameraSource, WasapiAudioCapture,
+    open_default_remuxer,
 };
 
 use crate::CaptureError;
@@ -26,56 +24,17 @@ use crate::finalize::{
     FinalizeInput, FinalizedPackage, RecordedAudioTrack, SEGMENTS_SUBDIR, SessionMeta,
     finalize_recording,
 };
+#[cfg(target_os = "macos")]
+use crate::mac_mouse::{MouseTracker, MouseTrackerHandle, primary_monitor_map};
+#[cfg(windows)]
 use crate::mouse::{MouseTracker, MouseTrackerHandle, primary_monitor_map};
-use crate::segmented::DEFAULT_SEGMENT_DURATION_US;
+use crate::platform::{CapturedFrame, PlatformScreenCapture, open_native_camera};
+use crate::session_config::SessionConfig;
 use crate::session_worker::{
     ProbeReq, SessionOutcome, persist_session_meta, run_probe_worker, run_recorder_loop,
 };
 use crate::sync::{TrackSyncMetrics, evaluate_sync};
 use crate::telemetry::TelemetryEvent;
-use crate::wgc::{WgcFrame, WinWgcCapture};
-
-#[derive(Debug, Clone)]
-pub struct SessionConfig {
-    pub project_dir: PathBuf,
-    pub project_id: String,
-    pub fps: u32,
-    pub bitrate_bps: u32,
-    pub segment_duration_us: i64,
-    pub telemetry_flush_interval: Duration,
-    pub enable_input_telemetry: bool,
-    pub disabled_pids: Vec<u32>,
-    pub enable_mic: bool,
-    pub enable_system_audio: bool,
-    pub enable_camera: bool,
-    pub camera_bitrate_bps: u32,
-}
-
-impl SessionConfig {
-    pub fn new(project_dir: impl Into<PathBuf>, project_id: impl Into<String>) -> Self {
-        Self {
-            project_dir: project_dir.into(),
-            project_id: project_id.into(),
-            fps: 30,
-            bitrate_bps: 8_000_000,
-            segment_duration_us: DEFAULT_SEGMENT_DURATION_US,
-            telemetry_flush_interval: Duration::from_millis(250),
-            enable_input_telemetry: true,
-            disabled_pids: Vec::new(),
-            enable_mic: false,
-            enable_system_audio: false,
-            enable_camera: false,
-            camera_bitrate_bps: 4_000_000,
-        }
-    }
-
-    pub fn with_av(mut self, mic: bool, system_audio: bool, camera: bool) -> Self {
-        self.enable_mic = mic;
-        self.enable_system_audio = system_audio;
-        self.enable_camera = camera;
-        self
-    }
-}
 
 pub struct RecordingSession {
     config: SessionConfig,
@@ -83,6 +42,7 @@ pub struct RecordingSession {
     abort: Arc<AtomicBool>,
     mouse: Option<MouseTrackerHandle>,
     mic: Option<WasapiAudioCapture>,
+    #[cfg(windows)]
     system_audio: Option<WasapiAudioCapture>,
     recorder_join: Option<JoinHandle<Result<SessionOutcome, CaptureError>>>,
     camera_join: Option<JoinHandle<Result<CameraWorkerOutcome, CaptureError>>>,
@@ -154,14 +114,23 @@ impl RecordingSession {
                 width: 0,
                 height: 0,
                 screen_origin_us: 0,
-                encoder_backend: "mf-pending".into(),
+                encoder_backend: "native-pending".into(),
                 mic_origin_us: None,
                 system_origin_us: None,
             },
         )?;
 
-        let (wgc_tx, wgc_rx) = mpsc::sync_channel::<WgcFrame>(240);
-        let capture = WinWgcCapture::start(clock, origin, wgc_tx)?;
+        let (frame_tx, frame_rx) = mpsc::sync_channel::<CapturedFrame>(240);
+        let capture = PlatformScreenCapture::start(
+            config.fps.max(1),
+            &config.excluded_capture_pids,
+            cfg!(target_os = "macos") && config.enable_system_audio,
+            config.project_dir.join("media/system.wav"),
+            config.telemetry_flush_interval,
+            clock,
+            origin,
+            frame_tx,
+        )?;
         let now_us: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(move || clock.since_us(&origin));
 
         let mic = if config.enable_mic {
@@ -175,6 +144,7 @@ impl RecordingSession {
             None
         };
         let mic_origin_us = mic.as_ref().map(|_| clock.since_us(&origin).max(0));
+        #[cfg(windows)]
         let system_audio = if config.enable_system_audio {
             start_audio_optional(
                 AudioTrackKind::SystemLoopback,
@@ -185,9 +155,14 @@ impl RecordingSession {
         } else {
             None
         };
+        #[cfg(windows)]
         let system_origin_us = system_audio
             .as_ref()
             .map(|_| clock.since_us(&origin).max(0));
+        #[cfg(not(windows))]
+        let system_origin_us = config
+            .enable_system_audio
+            .then(|| clock.since_us(&origin).max(0));
 
         let (mouse, mouse_rx, probe_tx, probe_join) = if config.enable_input_telemetry {
             let map = primary_monitor_map()?;
@@ -209,15 +184,7 @@ impl RecordingSession {
         let stop = Arc::new(AtomicBool::new(false));
         let abort = Arc::new(AtomicBool::new(false));
         let camera_join = if config.enable_camera {
-            let source: Option<Box<dyn CameraSource>> = match camera_override {
-                Some(s) => Some(s),
-                None => match MfCameraSource::open(0) {
-                    Ok(c) => Some(Box::new(c)),
-                    Err(CameraError::NoDevice) => None,
-                    Err(e) => return Err(CaptureError::Camera(e)),
-                },
-            };
-            if let Some(src) = source {
+            if let Some(src) = open_native_camera(camera_override)? {
                 let cam_out = config.project_dir.join("media/camera.mp4");
                 let cam_stop = Arc::clone(&stop);
                 let cam_abort = Arc::clone(&abort);
@@ -250,7 +217,7 @@ impl RecordingSession {
                     clock,
                     origin,
                     capture,
-                    wgc_rx,
+                    frame_rx,
                     mouse_rx,
                     probe_tx,
                     input_path,
@@ -269,6 +236,7 @@ impl RecordingSession {
             abort,
             mouse,
             mic,
+            #[cfg(windows)]
             system_audio,
             recorder_join: Some(recorder_join),
             camera_join,
@@ -286,7 +254,8 @@ impl RecordingSession {
                 .map_err(|e| eprintln!("[lumen-capture] mic stop failed: {e}"))
                 .ok()
         });
-        let sys_report = self.system_audio.take().and_then(|c| {
+        #[cfg(windows)]
+        let win_sys_report = self.system_audio.take().and_then(|c| {
             c.stop()
                 .map_err(|e| eprintln!("[lumen-capture] system audio stop failed: {e}"))
                 .ok()
@@ -319,13 +288,17 @@ impl RecordingSession {
         if outcome.committed.is_empty() {
             if let Some(err) = outcome.capture_err {
                 return Err(CaptureError::Os(format!(
-                    "WGC frame readback failed: {err}"
+                    "screen frame capture failed: {err}"
                 )));
             }
             return Err(CaptureError::NoFrames(
                 "no committed segments recorded".into(),
             ));
         }
+        #[cfg(windows)]
+        let sys_report = win_sys_report;
+        #[cfg(not(windows))]
+        let sys_report = outcome.system_audio_report;
         let mut metrics = Vec::new();
         let mic = mic_report
             .and_then(|r| audio_track_and_metric("mic", "media/mic.wav", r))
@@ -353,11 +326,12 @@ impl RecordingSession {
             mic,
             system_audio,
         };
-        // Finalize runs on a fresh MTA thread so callers on STA threads (e.g.
-        // Tauri main thread) never trip `RPC_E_CHANGED_MODE` in Media Foundation.
         let mut pkg = std::thread::Builder::new()
             .name("lumen-finalize".into())
-            .spawn(move || finalize_recording(&input, &MfStreamCopyRemuxer))
+            .spawn(move || {
+                let remuxer = open_default_remuxer()?;
+                finalize_recording(&input, remuxer.as_ref())
+            })
             .map_err(|e| CaptureError::Os(format!("spawn finalize: {e}")))?
             .join()
             .map_err(|_| CaptureError::Os("finalize thread panicked".into()))??;
@@ -378,6 +352,7 @@ impl RecordingSession {
         if let Some(a) = self.mic.take() {
             a.abort();
         }
+        #[cfg(windows)]
         if let Some(a) = self.system_audio.take() {
             a.abort();
         }

@@ -3,14 +3,14 @@
 //! the package; these commands surface it in the review bar, lazily stage it
 //! into the session, and land or drop it on the user's decision.
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::AppState;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::timeline_session::{PendingSummary, TimelineState};
 
 /// Poll-friendly snapshot: lazily stages any proposal the CLI submitted (even
 /// while the App is running) and reports the pending summary, or `None`.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_pending_proposal(
     state: tauri::State<'_, AppState>,
@@ -24,7 +24,7 @@ pub(crate) fn timeline_pending_proposal(
 }
 
 /// Applies the pending proposal as exactly one undo step and persists the IR.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_accept_proposal(
     state: tauri::State<'_, AppState>,
@@ -36,7 +36,7 @@ pub(crate) fn timeline_accept_proposal(
 }
 
 /// Drops the pending proposal; the IR is untouched.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_reject_proposal(
     state: tauri::State<'_, AppState>,

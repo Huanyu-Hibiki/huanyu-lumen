@@ -112,7 +112,11 @@ fn walk_rs(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<Finding>
             if !SKIPPED_DIRS.contains(&name.as_ref()) {
                 walk_rs(&path, root, out);
             }
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| matches!(ext, "rs" | "m" | "mm" | "c" | "h"))
+        {
             let lines = std::fs::read_to_string(&path)
                 .map(|text| text.lines().count())
                 .unwrap_or(0);

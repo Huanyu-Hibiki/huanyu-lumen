@@ -1,21 +1,21 @@
 //! Tauri IPC wrappers around [`crate::asr_service::AsrService`].
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use std::path::Path;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use lumen_asr::LanguageHint;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::AppState;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn asr_overview(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
     serde_json::to_value(state.asr.overview()).map_err(|e| e.to_string())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn asr_import_model(
     state: tauri::State<'_, AppState>,
@@ -28,7 +28,7 @@ pub(crate) fn asr_import_model(
     serde_json::to_value(status).map_err(|e| e.to_string())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn asr_download_model(
     state: tauri::State<'_, AppState>,
@@ -37,14 +37,14 @@ pub(crate) fn asr_download_model(
     state.asr.start_model_download(&model_id)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn asr_cancel_download(state: tauri::State<'_, AppState>) -> Result<(), String> {
     state.asr.cancel_model_download();
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn asr_remove_model(
     state: tauri::State<'_, AppState>,
@@ -53,7 +53,7 @@ pub(crate) fn asr_remove_model(
     state.asr.remove_model(&model_id)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn asr_start_transcribe(
     state: tauri::State<'_, AppState>,
@@ -76,14 +76,14 @@ pub(crate) fn asr_start_transcribe(
         .start_transcription(&project_root, &ir, &model_id, lang)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn asr_cancel_transcribe(state: tauri::State<'_, AppState>) -> Result<(), String> {
     state.asr.cancel_transcription();
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn asr_poll_status(
     state: tauri::State<'_, AppState>,
@@ -97,7 +97,7 @@ pub(crate) fn asr_poll_status(
     serde_json::to_value(res).map_err(|e| e.to_string())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn asr_calibrate_subtitles(
     state: tauri::State<'_, AppState>,

@@ -12,6 +12,7 @@
 # Tauri / OS
 /src-tauri/target/
 /src-tauri/gen/schemas/
+/experiments/*/gen/schemas/
 .DS_Store
 Thumbs.db
 

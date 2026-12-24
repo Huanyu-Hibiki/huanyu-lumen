@@ -1,6 +1,12 @@
 //! The `VideoEncoder` seam (architecture §3 `HardwareCodec`): encoders consume NV12
 //! frames with a microsecond presentation timestamp and write a container file.
 
+use std::path::Path;
+
+const ALLOWED_AUDIO_SAMPLE_RATES: [u32; 2] = [44_100, 48_000];
+const ALLOWED_AUDIO_CHANNELS: [u16; 2] = [1, 2];
+const ALLOWED_AUDIO_BITRATES_BPS: [u32; 4] = [96_000, 128_000, 160_000, 192_000];
+
 /// Encoder settings. `gop_frames` is kept at or below `fps` so a recording is seekable
 /// to within one second (decision T11: low GOP).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,9 +22,76 @@ impl EncoderConfig {
         self.fps
     }
 
-    /// The NV12 frame size this configuration expects.
+    /// Validates video geometry and cadence invariants shared across OS encoders
+    /// (`fps > 0`, even dimensions `>= 2`, non-overflowing NV12 byte count).
+    pub fn validate_video(&self) -> Result<(), EncoderError> {
+        if self.fps == 0 {
+            return Err(EncoderError::MediaFoundation("fps must be positive".into()));
+        }
+        if self.width < 2 || self.height < 2 || self.width % 2 != 0 || self.height % 2 != 0 {
+            return Err(EncoderError::MediaFoundation(format!(
+                "NV12 requires even dimensions >= 2x2, got {}x{}",
+                self.width, self.height
+            )));
+        }
+        let w = usize::try_from(self.width)
+            .map_err(|_| EncoderError::MediaFoundation("width overflow".into()))?;
+        let h = usize::try_from(self.height)
+            .map_err(|_| EncoderError::MediaFoundation("height overflow".into()))?;
+        w.checked_mul(h)
+            .and_then(|px| px.checked_mul(3))
+            .ok_or_else(|| EncoderError::MediaFoundation("NV12 frame byte size overflow".into()))?;
+        Ok(())
+    }
+
+    /// The NV12 frame size this configuration expects (overflow-checked).
     pub fn nv12_frame_bytes(&self) -> usize {
-        (self.width as usize * self.height as usize * 3) / 2
+        (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|px| px.checked_mul(3))
+            .map(|b| b / 2)
+            .expect("NV12 frame byte size overflow")
+    }
+}
+
+/// Output AAC-LC audio stream configuration for hardware MP4 muxing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioEncoderConfig {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub bitrate_bps: u32,
+}
+
+impl AudioEncoderConfig {
+    /// Standard 48 kHz stereo 192 kbps AAC-LC output configuration.
+    pub const fn stereo_48k() -> Self {
+        Self {
+            sample_rate: 48_000,
+            channels: 2,
+            bitrate_bps: 192_000,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), EncoderError> {
+        if !ALLOWED_AUDIO_SAMPLE_RATES.contains(&self.sample_rate) {
+            return Err(EncoderError::MediaFoundation(format!(
+                "unsupported AAC sample rate {} (expected 44100 or 48000)",
+                self.sample_rate
+            )));
+        }
+        if !ALLOWED_AUDIO_CHANNELS.contains(&self.channels) {
+            return Err(EncoderError::MediaFoundation(format!(
+                "unsupported AAC channel count {} (expected 1 or 2)",
+                self.channels
+            )));
+        }
+        if !ALLOWED_AUDIO_BITRATES_BPS.contains(&self.bitrate_bps) {
+            return Err(EncoderError::MediaFoundation(format!(
+                "unsupported AAC bitrate {} bps (expected 96/128/160/192 kbps)",
+                self.bitrate_bps
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -38,15 +111,54 @@ pub enum EncoderError {
     },
     #[error("media foundation: {0}")]
     MediaFoundation(String),
+    #[error("unsupported: {0}")]
+    Unsupported(String),
     #[error("io: {0}")]
     Io(String),
 }
 
-/// Consumes NV12 frames in presentation order and finalizes into a container.
+/// Consumes NV12 frames (and optionally interleaved 16-bit PCM audio) in presentation
+/// order and finalizes into a container.
 pub trait VideoEncoder {
     fn write_frame(&mut self, pts_us: i64, nv12: &[u8]) -> Result<(), EncoderError>;
+    /// Optional interleaved signed 16-bit PCM audio stream muxing.
+    fn write_audio_pcm_s16(&mut self, _pts_us: i64, _pcm_s16: &[i16]) -> Result<(), EncoderError> {
+        Err(EncoderError::Unsupported(
+            "encoder does not support audio muxing".into(),
+        ))
+    }
+    /// Diagnostic backend label recorded in export reports and manifests.
+    fn backend_label(&self) -> &str {
+        "unknown"
+    }
     /// Flushes and closes the container. Consumes the encoder: it cannot be reused.
     fn finalize(self: Box<Self>) -> Result<(), EncoderError>;
+}
+
+/// Opens the platform's native hardware MP4 encoder (Windows Media Foundation on
+/// Windows; macOS VideoToolbox on macOS).
+pub fn open_video_encoder(
+    path: &Path,
+    video: EncoderConfig,
+    audio: Option<AudioEncoderConfig>,
+) -> Result<Box<dyn VideoEncoder>, EncoderError> {
+    #[cfg(windows)]
+    {
+        let enc = crate::mf::WinMfEncoder::create_with_audio(path, video, audio)?;
+        Ok(Box::new(enc))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let enc = crate::mac_vt::MacVtEncoder::create_with_audio(path, video, audio)?;
+        Ok(Box::new(enc))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (path, video, audio);
+        Err(EncoderError::Unsupported(
+            "no native hardware video encoder on this platform".into(),
+        ))
+    }
 }
 
 /// A test double: validates frame sizes and timestamps exactly like a real encoder, but
@@ -83,6 +195,10 @@ impl VideoEncoder for NullEncoder {
         self.last_pts_us = Some(pts_us);
         self.frames += 1;
         Ok(())
+    }
+
+    fn backend_label(&self) -> &str {
+        "null-encoder"
     }
 
     fn finalize(self: Box<Self>) -> Result<(), EncoderError> {

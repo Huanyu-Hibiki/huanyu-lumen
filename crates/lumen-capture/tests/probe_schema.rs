@@ -3,7 +3,7 @@
 //! order included), password names must never leave the process, and the
 //! missing tier is explicit.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "macos"))]
 
 use lumen_capture::{RectPx, ScreenMap, SemanticHit};
 use lumen_ir::NormRect;

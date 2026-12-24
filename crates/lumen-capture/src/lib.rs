@@ -1,54 +1,97 @@
-//! `lumen-capture` — the Windows semantic capture loop (M3-1, architecture §8).
+//! `lumen-capture` — cross-platform semantic capture loop (Windows M3-1 / macOS M3-2).
 //!
-//! Everything the recorder produces must land in the same schemas the xtask
-//! sample generator writes, so a real recording opens through
+//! Everything the recorder produces lands in the same schemas the xtask sample
+//! generator writes, so a real recording opens through
 //! [`ProjectPackage::open_and_verify`] like the sample does. Time fields are
 //! raw `i64` microseconds everywhere (时间铁律).
 
+#[cfg(any(windows, target_os = "macos"))]
 mod camera_worker;
 pub mod classify;
 pub mod clock;
 pub mod finalize;
 mod finalize_derive;
+#[cfg(target_os = "macos")]
+pub mod mac_mouse;
+#[cfg(target_os = "macos")]
+pub mod mac_ocr;
+#[cfg(target_os = "macos")]
+pub mod mac_probe;
+#[cfg(target_os = "macos")]
+pub mod mac_sck;
+#[cfg(windows)]
 pub mod mouse;
 pub mod ocr;
 mod ocr_text;
+#[cfg(any(windows, target_os = "macos"))]
+mod platform;
+#[cfg(windows)]
 pub mod probe;
+#[cfg(windows)]
 pub mod screen;
 pub mod segmented;
+#[cfg(any(windows, target_os = "macos"))]
 pub mod semantic;
+#[cfg(any(windows, target_os = "macos"))]
 pub mod session;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod session_config;
+#[cfg(any(windows, target_os = "macos"))]
 mod session_worker;
 pub mod sync;
 pub mod telemetry;
+#[cfg(windows)]
 pub mod wgc;
+#[cfg(windows)]
 mod wgc_readback;
 pub mod window_exclusion;
 
-pub use classify::{RectPx, control_type_english, is_named, sane_bounds};
+pub use classify::{
+    ElementInfo, PROBE_THROTTLE, RectPx, control_type_english, is_named, sane_bounds,
+};
 pub use clock::{QpcClock, QpcOrigin};
 pub use finalize::{
     FinalizeInput, FinalizedPackage, GENERATOR_NAME, RECORDING_DIR, RecordedAudioTrack,
     RecordedCameraTrack, SEGMENTS_SUBDIR, SESSION_META_REL, SessionMeta, filter_readable_segments,
     finalize_recording, recover_recording, sanitize_jsonl_file,
 };
+#[cfg(target_os = "macos")]
+pub use mac_mouse::{
+    MouseTracker, MouseTrackerHandle, foreground_window_info, primary_monitor_map,
+};
+#[cfg(target_os = "macos")]
+pub use mac_ocr::{MacVisionOcrEngine, render_text_gray8_macos};
+#[cfg(target_os = "macos")]
+pub use mac_probe::{AxProbe, ax_is_trusted, clip_rect_to_window};
+#[cfg(target_os = "macos")]
+pub use mac_sck::screen_capture_preflight;
+#[cfg(windows)]
 pub use mouse::{MouseTracker, MouseTrackerHandle, primary_monitor_map};
 pub use ocr::{
     DEFAULT_OCR_MAX_SAMPLES, OcrEngineSeam, OcrEnrichReport, WinRtOcrEngine,
-    enrich_package_with_ocr, extract_ocr_vocabulary, select_ocr_timestamps,
+    enrich_package_with_ocr, extract_ocr_vocabulary, open_native_ocr_engine, select_ocr_timestamps,
 };
-pub use probe::{ElementInfo, PROBE_THROTTLE, UiaProbe};
+#[cfg(windows)]
+pub use probe::UiaProbe;
+#[cfg(windows)]
 pub use screen::{RecorderConfig, RecorderStats, ensure_parent, record_screen};
+#[cfg(windows)]
+pub use segmented::mf_encoder_factory;
 pub use segmented::{
     DEFAULT_SEGMENT_DURATION_US, SegmentEncoderFactory, SegmentWriterConfig, SegmentedScreenWriter,
-    SegmentedWriteSummary, list_committed_segments, mf_encoder_factory,
+    SegmentedWriteSummary, list_committed_segments, native_encoder_factory,
 };
+#[cfg(any(windows, target_os = "macos"))]
 pub use semantic::{SemanticHit, SemanticOutcome, SemanticProbe, missing_semantic_line};
-pub use session::{RecordingSession, SessionConfig};
+#[cfg(any(windows, target_os = "macos"))]
+pub use session::RecordingSession;
+#[cfg(any(windows, target_os = "macos"))]
+pub use session_config::SessionConfig;
 pub use sync::{
     MAX_AV_SYNC_DRIFT_US, SyncReport, TrackSyncMetrics, evaluate_sync, nearest_frame_offset_us,
 };
 pub use telemetry::{ScreenMap, TelemetryEvent, TelemetryWriter, telemetry_line};
+#[cfg(windows)]
 pub use wgc::{WgcFrame, WinWgcCapture};
 pub use window_exclusion::{
     CaptureExclusionGuard, is_window_capture_excluded, set_window_capture_excluded,
@@ -72,9 +115,10 @@ pub enum CaptureError {
     Package(#[from] lumen_ir::PackageError),
     #[error("store: {0}")]
     Store(#[from] lumen_ir::StoreError),
+    #[cfg(windows)]
     #[error("windows: {0}")]
     Windows(#[from] windows::core::Error),
-    /// The WGC session started cleanly with no readback errors, yet no frames
+    /// The capture session started cleanly with no readback errors, yet no frames
     /// arrived within the recording window.
     #[error("no frames captured: {0}")]
     NoFrames(String),

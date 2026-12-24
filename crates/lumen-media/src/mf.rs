@@ -365,6 +365,14 @@ impl VideoEncoder for WinMfEncoder {
         Ok(())
     }
 
+    fn write_audio_pcm_s16(&mut self, pts_us: i64, pcm_s16: &[i16]) -> Result<(), EncoderError> {
+        WinMfEncoder::write_audio_pcm_s16(self, pts_us, pcm_s16)
+    }
+
+    fn backend_label(&self) -> &str {
+        WinMfEncoder::backend_label(self)
+    }
+
     fn finalize(mut self: Box<Self>) -> Result<(), EncoderError> {
         let writer = self
             .writer

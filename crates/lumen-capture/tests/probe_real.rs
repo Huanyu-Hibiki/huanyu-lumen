@@ -3,7 +3,7 @@
 //! latency budget, the throttle collapses bursts, and a disabled process is
 //! never probed.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "macos"))]
 
 use std::time::Duration;
 

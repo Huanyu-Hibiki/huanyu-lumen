@@ -75,14 +75,18 @@ pub fn fps_block(
 
 /// Sweep blocks: four fixed sizes plus the screen-max block that carries the
 /// primary fps gate (its slot approaches 1080p).
+#[cfg(windows)]
 const SWEEP: [(&str, (i32, i32)); 4] = [
     ("1280x820", (1280, 820)),
     ("1100x700", (1100, 700)),
     ("960x640", (960, 640)),
     ("1500x950", (1500, 950)),
 ];
+#[cfg(windows)]
 const BLOCK_MS: u64 = 1500;
+#[cfg(windows)]
 const BOOT_WAIT_MS: u64 = 2500;
+#[cfg(windows)]
 const FPS_GATE: f64 = 55.0;
 
 /// Playback exit-gate diagnostics (M1-2: 30 s continuous playback, A/V

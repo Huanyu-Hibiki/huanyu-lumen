@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
-use std::path::{Path, PathBuf};
+#[cfg(any(windows, target_os = "macos"))]
+use std::path::Path;
+use std::path::PathBuf;
 
 use lumen_export::export_audio::mix_project_audio;
 use lumen_ir::{
@@ -232,9 +234,9 @@ fn mix_project_audio_respects_mute_and_gain_db() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn write_synth_screen_mp4(path: &Path) {
-    use lumen_media::{EncoderConfig, VideoEncoder, WinMfEncoder};
+    use lumen_media::{EncoderConfig, open_video_encoder};
     let width = 320_u32;
     let height = 180_u32;
     let cfg = EncoderConfig {
@@ -243,7 +245,7 @@ fn write_synth_screen_mp4(path: &Path) {
         fps: 60,
         bitrate_bps: 1_500_000,
     };
-    let mut enc = WinMfEncoder::create(path, cfg).expect("create screen encoder");
+    let mut enc = open_video_encoder(path, cfg, None).expect("create screen encoder");
     let y_len = (width * height) as usize;
     let mut nv12 = vec![128_u8; y_len + y_len / 2];
     for idx in 0..30_u32 {
@@ -251,10 +253,10 @@ fn write_synth_screen_mp4(path: &Path) {
         enc.write_frame((i64::from(idx) * 1_000_000) / 60, &nv12)
             .expect("write screen frame");
     }
-    Box::new(enc).finalize().expect("finalize screen mp4");
+    enc.finalize().expect("finalize screen mp4");
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn export_project_muxes_dual_track_audio_into_mp4_and_keeps_ssim() {
     let dir = temp_dir("real");

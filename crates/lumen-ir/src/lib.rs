@@ -47,7 +47,7 @@ pub use eval::{
     EvaluatedAnnotation, EvaluatedCamera, EvaluatedSubtitle, EvaluatedZoom, annotation_from_rect,
     eval_annotations, eval_camera, eval_subtitle, eval_zoom, manual_zoom_from_rect,
 };
-pub use fingerprint::{ContextInputs, Fingerprint, context_fingerprint, sha256};
+pub use fingerprint::{ContextInputs, Fingerprint, context_fingerprint, sha256, sha256_file};
 pub use framing::{
     ClickSample, FrameState, NormRect, PIP_CORNERS, PipCorner, PipLayout, ProbeResult, SCALE_MAX,
     SCALE_MIN, SMALL_CONTROL_WIDTH, WEBCAM_DWELL_HYSTERESIS_US, ZoomLayer, ZoomPlan,

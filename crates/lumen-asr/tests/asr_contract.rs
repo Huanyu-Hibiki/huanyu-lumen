@@ -1,11 +1,12 @@
 use std::f32::consts::TAU;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use lumen_asr::{
     AsrEngine, AsrError, AsrRequest, CancelToken, LanguageHint, MockAsrEngine, Pcm16k,
-    TranscriptDocument, TranscriptSegment, VadConfig, WHISPER_SAMPLE_RATE, detect_speech_spans,
-    parse_wav_mono, parse_whisper_cli_json, resample_to_16k, transcript_to_subtitle_segments,
-    validate_transcript, write_wav_16k_pcm16,
+    TranscriptDocument, TranscriptSegment, VadConfig, WHISPER_SAMPLE_RATE, WhisperCliConfig,
+    WhisperMetalEngine, WhisperVulkanEngine, detect_speech_spans, parse_wav_mono,
+    parse_whisper_cli_json, resample_to_16k, transcript_to_subtitle_segments, validate_transcript,
+    write_wav_16k_pcm16,
 };
 use lumen_ir::{AnchorKind, Payload, SegmentAnchor, TimeUs, WordSpan};
 
@@ -344,4 +345,25 @@ fn parses_whisper_cli_ojf_bilingual_json_and_merges_latin_subwords() {
 
     let segs = transcript_to_subtitle_segments(&doc, "m_mic");
     assert!(matches!(segs[0].payload, Payload::Subtitle { .. }));
+}
+
+#[test]
+fn whisper_metal_and_vulkan_engines_report_cpu_backend_when_gpu_disabled() {
+    let bin = PathBuf::from("whisper-cli");
+    assert_eq!(
+        WhisperMetalEngine::new(WhisperCliConfig::new(bin.clone(), true)).backend_id(),
+        "whisper-metal"
+    );
+    assert_eq!(
+        WhisperMetalEngine::new(WhisperCliConfig::new(bin.clone(), false)).backend_id(),
+        "whisper-cpu"
+    );
+    assert_eq!(
+        WhisperVulkanEngine::new(WhisperCliConfig::new(bin.clone(), true)).backend_id(),
+        "whisper-vulkan"
+    );
+    assert_eq!(
+        WhisperVulkanEngine::new(WhisperCliConfig::new(bin, false)).backend_id(),
+        "whisper-cpu"
+    );
 }

@@ -12,6 +12,13 @@ use thiserror::Error;
 pub const EXPORT_AUDIO_SAMPLE_RATE: u32 = 48_000;
 pub const EXPORT_AUDIO_CHANNELS: u16 = 2;
 const AUDIO_CHUNK_FRAMES: usize = 4_800; // 100 ms @ 48 kHz
+/// Audio muxed this far ahead of the current video frame. `AVAssetWriter` (macOS) stalls
+/// its interleaving without a lead; Media Foundation needs none, so it stays 0 there.
+pub(crate) const AUDIO_LEAD_US: i64 = if cfg!(target_os = "macos") {
+    200_000
+} else {
+    0
+};
 
 #[derive(Debug, Error)]
 pub enum ExportError {
@@ -171,16 +178,14 @@ pub fn mix_project_audio(
     })
 }
 
-/// Feeds interleaved audio chunks into [`lumen_media::WinMfEncoder`] in lockstep
-/// with video frame timestamps so muxing stays tightly interleaved.
-#[cfg(windows)]
+/// Feeds interleaved audio chunks into any [`lumen_media::VideoEncoder`] in
+/// lockstep with video frame timestamps so muxing stays tightly interleaved.
 pub(crate) struct AudioMuxCursor {
     track: MixedAudioTrack,
     next_frame: usize,
     total_frames: usize,
 }
 
-#[cfg(windows)]
 impl AudioMuxCursor {
     pub(crate) fn new(track: MixedAudioTrack) -> Self {
         let total_frames = track.pcm_s16.len() / usize::from(track.channels.max(1));
@@ -193,29 +198,34 @@ impl AudioMuxCursor {
 
     pub(crate) fn flush_up_to(
         &mut self,
-        encoder: &mut lumen_media::WinMfEncoder,
+        encoder: &mut dyn lumen_media::VideoEncoder,
         video_pts_us: i64,
     ) -> Result<(), String> {
         let target_frame = ((video_pts_us.max(0) as u128 * u128::from(self.track.sample_rate))
             / 1_000_000) as usize;
         let limit = target_frame.min(self.total_frames);
-        self.write_chunks_until(encoder, limit)
+        self.write_chunks_until(encoder, limit, false)
     }
 
     pub(crate) fn flush_remaining(
         &mut self,
-        encoder: &mut lumen_media::WinMfEncoder,
+        encoder: &mut dyn lumen_media::VideoEncoder,
     ) -> Result<(), String> {
-        self.write_chunks_until(encoder, self.total_frames)
+        self.write_chunks_until(encoder, self.total_frames, true)
     }
 
     fn write_chunks_until(
         &mut self,
-        encoder: &mut lumen_media::WinMfEncoder,
+        encoder: &mut dyn lumen_media::VideoEncoder,
         limit: usize,
+        flush_partial: bool,
     ) -> Result<(), String> {
         let ch = usize::from(self.track.channels.max(1));
         while self.next_frame < limit {
+            let remaining = limit - self.next_frame;
+            if !flush_partial && remaining < AUDIO_CHUNK_FRAMES {
+                break;
+            }
             let end_frame = (self.next_frame + AUDIO_CHUNK_FRAMES).min(limit);
             let pts_us =
                 ((self.next_frame as u128 * 1_000_000) / u128::from(self.track.sample_rate)) as i64;

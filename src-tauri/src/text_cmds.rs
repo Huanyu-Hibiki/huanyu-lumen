@@ -1,9 +1,9 @@
 //! Tauri IPC commands for `step` editing and transcript-driven linked ripple deletion (M2-3).
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::{AppState, timeline_session};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn edit(
     state: &AppState,
     apply: impl FnOnce(
@@ -21,7 +21,7 @@ fn edit(
     serde_json::to_value(new_state).map_err(|e| e.to_string())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_set_step_title(
     state: tauri::State<'_, AppState>,
@@ -33,7 +33,7 @@ pub(crate) fn timeline_set_step_title(
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_add_step_at_playhead(
     state: tauri::State<'_, AppState>,
@@ -78,7 +78,7 @@ pub(crate) fn timeline_add_step_at_playhead(
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_set_step_range(
     state: tauri::State<'_, AppState>,
@@ -91,7 +91,7 @@ pub(crate) fn timeline_set_step_range(
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_ripple_delete_range(
     state: tauri::State<'_, AppState>,
@@ -103,7 +103,7 @@ pub(crate) fn timeline_ripple_delete_range(
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_delete_transcript_words(
     state: tauri::State<'_, AppState>,
@@ -117,7 +117,7 @@ pub(crate) fn timeline_delete_transcript_words(
 
 /// Projects the playhead window into `Source Time` before persisting a Tier 2
 /// annotation segment (never stores Timeline Time as a SourceAnchor).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_add_annotation(
     state: tauri::State<'_, AppState>,
@@ -192,7 +192,7 @@ pub(crate) fn timeline_add_annotation(
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_set_camera_cutout(
     state: tauri::State<'_, AppState>,

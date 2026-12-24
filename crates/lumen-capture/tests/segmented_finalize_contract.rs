@@ -1,17 +1,17 @@
 //! Contract tests for segmented finalize, manifest verification, timestamp
 //! clamping, and crash recovery (no interactive desktop required).
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "macos"))]
 
 use lumen_capture::{
     FinalizeInput, SEGMENTS_SUBDIR, SESSION_META_REL, SegmentWriterConfig, SegmentedScreenWriter,
-    SessionMeta, finalize_recording, mf_encoder_factory, recover_recording,
+    SessionMeta, finalize_recording, native_encoder_factory, recover_recording,
 };
 use lumen_ir::{
     DirProjectStore, PackageError, ProjectPackage, ProjectStore, SegmentAnchor, TrackKind,
 };
 use lumen_media::{
-    EncoderConfig, FrameDecoder, MfStreamCopyRemuxer, mp4_duration_seconds, open_decoder,
+    EncoderConfig, FrameDecoder, mp4_duration_seconds, open_decoder, open_default_remuxer,
 };
 
 fn solid_nv12(width: usize, height: usize, luma: u8) -> Vec<u8> {
@@ -38,7 +38,7 @@ fn seg_cfg(root: &std::path::Path) -> SegmentWriterConfig {
 fn finalize_builds_verified_package_and_clamps_late_clicks() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let mut writer = SegmentedScreenWriter::new(seg_cfg(root), mf_encoder_factory()).unwrap();
+    let mut writer = SegmentedScreenWriter::new(seg_cfg(root), native_encoder_factory()).unwrap();
     for i in 0..75 {
         let luma = if i < 30 { 200 } else { 90 };
         writer.write_frame(&solid_nv12(320, 240, luma)).unwrap();
@@ -82,7 +82,7 @@ fn finalize_builds_verified_package_and_clamps_late_clicks() {
             mic: None,
             system_audio: None,
         },
-        &MfStreamCopyRemuxer,
+        open_default_remuxer().unwrap().as_ref(),
     )
     .expect("finalize succeeds");
 
@@ -134,7 +134,7 @@ fn finalize_builds_verified_package_and_clamps_late_clicks() {
 fn recover_after_abort_and_truncated_jsonl_produces_verified_package() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let mut writer = SegmentedScreenWriter::new(seg_cfg(root), mf_encoder_factory()).unwrap();
+    let mut writer = SegmentedScreenWriter::new(seg_cfg(root), native_encoder_factory()).unwrap();
     for i in 0..75 {
         let luma = if i < 30 { 180 } else { 70 };
         writer.write_frame(&solid_nv12(320, 240, luma)).unwrap();
@@ -163,7 +163,8 @@ fn recover_after_abort_and_truncated_jsonl_produces_verified_package() {
     )
     .unwrap();
 
-    let recovered = recover_recording(root, &MfStreamCopyRemuxer).expect("recover succeeds");
+    let remuxer = open_default_remuxer().unwrap();
+    let recovered = recover_recording(root, remuxer.as_ref()).expect("recover succeeds");
     assert_eq!(recovered.remux.segments_merged, 2);
     ProjectPackage::open_and_verify(&store).expect("recovered package verifies");
 

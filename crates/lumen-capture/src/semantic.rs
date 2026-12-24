@@ -1,21 +1,20 @@
-//! The product-facing semantic probe layer (M3-1 slice 2): throttle
-//! (>=100ms), per-process disable, password redaction, window info, and the
-//! `semantic.jsonl` emission — everything the recorder consumes above the raw
-//! UIA seam in [`crate::probe`].
+//! The product-facing semantic probe layer (M3-1 slice 2 / M3-2 slice ④):
+//! throttle (>=100ms), per-process disable, password redaction, window info,
+//! and the `semantic.jsonl` emission — everything the recorder consumes above
+//! the raw UIA (Windows) or AX (macOS) seam.
 
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{POINT, RECT};
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, WindowFromPoint,
-};
-
 use crate::CaptureError;
-use crate::classify::{self, RectPx};
-use crate::probe::{ElementInfo, PROBE_THROTTLE, UiaProbe};
+use crate::classify::{self, ElementInfo, PROBE_THROTTLE, RectPx};
 use crate::telemetry::ScreenMap;
+
+#[cfg(windows)]
+type RawProbe = crate::probe::UiaProbe;
+#[cfg(target_os = "macos")]
+type RawProbe = crate::mac_probe::AxProbe;
 #[derive(Debug, Clone, PartialEq)]
 pub enum SemanticOutcome {
     /// Inside the ≥100ms throttle window; the recorder drops the probe.
@@ -96,9 +95,9 @@ pub fn missing_semantic_line(t_us: i64, click_id: &str, u: f32, v: f32) -> Strin
     .to_string()
 }
 
-/// Product wrapper: UIA probe + throttle + per-process disable + redaction.
+/// Product wrapper: UIA/AX probe + throttle + per-process disable + redaction.
 pub struct SemanticProbe {
-    uia: UiaProbe,
+    uia: RawProbe,
     map: ScreenMap,
     throttle: Duration,
     last_probe: Cell<Option<Instant>>,
@@ -112,7 +111,7 @@ impl SemanticProbe {
 
     pub fn with_throttle(map: ScreenMap, throttle: Duration) -> Result<Self, CaptureError> {
         Ok(SemanticProbe {
-            uia: UiaProbe::new()?,
+            uia: RawProbe::new()?,
             map,
             throttle,
             last_probe: Cell::new(None),
@@ -140,11 +139,15 @@ impl SemanticProbe {
         if self.disabled_pids.contains(&hwnd_pid) {
             return SemanticOutcome::NoElement;
         }
+        self.uia.enable_manual_a11y_for_pid(hwnd_pid);
 
-        let raw = match self.uia.probe_point(px, py) {
+        let raw = match self.uia.probe_point_in_window(px, py, window_rect_px) {
             Ok(raw) => raw,
             Err(_) => return SemanticOutcome::NoElement,
         };
+        if raw.pid != 0 && self.disabled_pids.contains(&raw.pid) {
+            return SemanticOutcome::NoElement;
+        }
         let Some(element_rect_px) = raw.rect else {
             return SemanticOutcome::NoElement;
         };
@@ -229,7 +232,12 @@ fn hit_name(raw: &ElementInfo) -> Option<String> {
 /// Foreground-free window lookup: the window *under the point* decides the
 /// pid (multi-monitor safe), while the title/rect come from that same window.
 fn window_under_point(px: i32, py: i32) -> Option<(String, RectPx, u32)> {
+    #[cfg(windows)]
     unsafe {
+        use windows::Win32::Foundation::{POINT, RECT};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, WindowFromPoint,
+        };
         let hwnd = WindowFromPoint(POINT { x: px, y: py });
         if hwnd.is_invalid() {
             return None;
@@ -251,5 +259,9 @@ fn window_under_point(px: i32, py: i32) -> Option<(String, RectPx, u32)> {
             },
             pid,
         ))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac_probe::window_under_point(px, py)
     }
 }

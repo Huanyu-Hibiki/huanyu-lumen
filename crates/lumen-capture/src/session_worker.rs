@@ -1,5 +1,5 @@
 //! Background worker loops for [`crate::session::RecordingSession`] (private
-//! helper module: recorder cadence loop, dedicated STA semantic probe worker,
+//! helper module: recorder cadence loop, dedicated semantic probe worker,
 //! and atomic session metadata persistence).
 
 use std::fs::File;
@@ -10,16 +10,18 @@ use std::sync::mpsc::{Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
 use lumen_ir::{DirProjectStore, ProjectStore};
-use lumen_media::{EncoderConfig, color::bgra_to_nv12};
+#[cfg(not(windows))]
+use lumen_media::AudioCaptureReport;
+use lumen_media::EncoderConfig;
 
 use crate::CaptureError;
 use crate::clock::{QpcClock, QpcOrigin};
 use crate::finalize::{SESSION_META_REL, SessionMeta};
-use crate::segmented::{SegmentWriterConfig, SegmentedScreenWriter, mf_encoder_factory};
+use crate::platform::{CapturedFrame, PlatformScreenCapture, foreground_window_signature};
+use crate::segmented::{SegmentWriterConfig, SegmentedScreenWriter, native_encoder_factory};
 use crate::semantic::{SemanticOutcome, SemanticProbe, missing_semantic_line};
-use crate::session::SessionConfig;
+use crate::session_config::SessionConfig;
 use crate::telemetry::{ScreenMap, TelemetryEvent, TelemetryWriter};
-use crate::wgc::{WgcFrame, WinWgcCapture};
 
 pub(crate) struct ProbeReq {
     pub(crate) click_id: String,
@@ -37,6 +39,8 @@ pub(crate) struct SessionOutcome {
     pub(crate) frames_dropped: u64,
     pub(crate) frames_captured: u64,
     pub(crate) capture_err: Option<String>,
+    #[cfg(not(windows))]
+    pub(crate) system_audio_report: Option<AudioCaptureReport>,
 }
 
 pub(crate) fn persist_session_meta(
@@ -141,23 +145,13 @@ fn luma_grid_diff_ratio(
     changed as f32 / (SCENE_GRID_W * SCENE_GRID_H) as f32
 }
 
-#[cfg(windows)]
-fn foreground_hwnd() -> isize {
-    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize }
-}
-
-#[cfg(not(windows))]
-fn foreground_hwnd() -> isize {
-    0
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_recorder_loop(
     config: SessionConfig,
     clock: QpcClock,
     origin: QpcOrigin,
-    mut capture: WinWgcCapture,
-    wgc_rx: Receiver<WgcFrame>,
+    mut capture: PlatformScreenCapture,
+    frame_rx: Receiver<CapturedFrame>,
     mouse_rx: Option<Receiver<TelemetryEvent>>,
     probe_tx: Option<SyncSender<ProbeReq>>,
     input_path: PathBuf,
@@ -180,7 +174,7 @@ pub(crate) fn run_recorder_loop(
     let mut video_anchor_us: Option<i64> = None;
     let mut frames_encoded = 0_usize;
     let mut frames_captured = 0_u64;
-    let mut last_fg_hwnd = foreground_hwnd();
+    let mut last_fg_id = foreground_window_signature().map(|(id, _)| id).unwrap_or(0);
     let mut last_fg_check = Instant::now();
     let mut window_seq = 0_u32;
     let mut prev_luma_grid: Option<(i64, [u8; SCENE_GRID_W * SCENE_GRID_H])> = None;
@@ -194,13 +188,15 @@ pub(crate) fn run_recorder_loop(
                 &mut click_seq,
             )?;
             if last_fg_check.elapsed() >= Duration::from_millis(100) {
-                let fg = foreground_hwnd();
-                if fg != 0 && fg != last_fg_hwnd {
-                    last_fg_hwnd = fg;
+                if let Some((fg_id, fg_name)) = foreground_window_signature()
+                    && fg_id != 0
+                    && fg_id != last_fg_id
+                {
+                    last_fg_id = fg_id;
                     window_seq = window_seq.wrapping_add(1);
                     telemetry.push(TelemetryEvent::Window {
                         t_us: clock.since_us(&origin),
-                        name: format!("hwnd:{fg:#x}"),
+                        name: fg_name,
                         page: window_seq,
                     })?;
                 }
@@ -210,8 +206,8 @@ pub(crate) fn run_recorder_loop(
                 telemetry.flush()?;
                 last_flush = Instant::now();
             }
-            let mut newest: Option<WgcFrame> = None;
-            while let Ok(frame) = wgc_rx.try_recv() {
+            let mut newest: Option<CapturedFrame> = None;
+            while let Ok(frame) = frame_rx.try_recv() {
                 frames_captured += 1;
                 newest = Some(frame);
             }
@@ -239,13 +235,13 @@ pub(crate) fn run_recorder_loop(
                             },
                             segment_duration_us: config.segment_duration_us,
                         },
-                        mf_encoder_factory(),
+                        native_encoder_factory(),
                     )?;
                     writer = Some(w);
                 }
                 if frame.width == width && frame.height == height {
-                    let nv12 = bgra_to_nv12(&frame.bgra, width as usize, height as usize);
                     let now_t = frame.t_us.max(0);
+                    let nv12 = frame.into_nv12();
                     let should_check = prev_luma_grid
                         .as_ref()
                         .is_none_or(|(prev_t, _)| now_t - *prev_t >= SCENE_CHECK_US);
@@ -301,6 +297,8 @@ pub(crate) fn run_recorder_loop(
     })();
 
     capture.stop();
+    #[cfg(not(windows))]
+    let system_audio_report = capture.take_system_audio_report();
     let frames_dropped = capture.dropped_frames();
     let capture_err = capture.last_error();
     if abort.load(Ordering::Acquire) {
@@ -317,6 +315,8 @@ pub(crate) fn run_recorder_loop(
             frames_dropped,
             frames_captured,
             capture_err,
+            #[cfg(not(windows))]
+            system_audio_report: None,
         });
     }
     let _ = drain_mouse(
@@ -331,7 +331,10 @@ pub(crate) fn run_recorder_loop(
     let (committed, encoder_backend) = match writer {
         Some(w) => {
             let s = w.finish()?;
-            (s.committed, s.backend_label.unwrap_or_else(|| "mf".into()))
+            (
+                s.committed,
+                s.backend_label.unwrap_or_else(|| "native".into()),
+            )
         }
         None => (Vec::new(), "none".into()),
     };
@@ -344,6 +347,8 @@ pub(crate) fn run_recorder_loop(
         frames_dropped,
         frames_captured,
         capture_err,
+        #[cfg(not(windows))]
+        system_audio_report,
     })
 }
 

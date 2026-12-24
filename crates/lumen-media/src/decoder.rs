@@ -81,7 +81,11 @@ pub fn open_decoder(path: &Path) -> Result<Box<dyn FrameDecoder>, DecoderError> 
     {
         Ok(Box::new(crate::decoder::WinMfDecoder::open(path)?))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        Ok(Box::new(crate::mac_vt::MacVtDecoder::open(path)?))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = path;
         Err(DecoderError::Unsupported(
@@ -271,6 +275,7 @@ impl WinMfDecoder {
 /// `gop_us`). Scrub seeks quantise down to the GOP boundary, which is a
 /// keyframe — one frame of decode per seek instead of up to a full GOP of
 /// forward decoding (measured: p95 37.97 ms → well under the 33 ms gate).
+#[cfg(windows)]
 const SEEK_GOP_US: i64 = 1_000_000;
 
 #[cfg(windows)]

@@ -18,6 +18,16 @@ pub type SegmentEncoderFactory = Box<
     dyn Fn(&Path, EncoderConfig) -> Result<(Box<dyn VideoEncoder>, String), EncoderError> + Send,
 >;
 
+/// Native platform hardware encoder factory (Media Foundation on Windows,
+/// VideoToolbox on macOS).
+pub fn native_encoder_factory() -> SegmentEncoderFactory {
+    Box::new(|path, cfg| {
+        let enc = lumen_media::open_video_encoder(path, cfg, None)?;
+        let label = enc.backend_label().to_string();
+        Ok((enc, label))
+    })
+}
+
 #[cfg(windows)]
 pub fn mf_encoder_factory() -> SegmentEncoderFactory {
     Box::new(|path, cfg| {
@@ -85,10 +95,10 @@ impl SegmentedScreenWriter {
         if self.active.is_none() {
             let active_path = self
                 .segments_dir
-                .join(format!("screen-seg-{:03}.active.mp4", self.next_index));
+                .join(format!("screen-seg-{:06}.active.mp4", self.next_index));
             let committed_path = self
                 .segments_dir
-                .join(format!("screen-seg-{:03}.mp4", self.next_index));
+                .join(format!("screen-seg-{:06}.mp4", self.next_index));
             let (encoder, label) = (self.factory)(&active_path, self.encoder_config)?;
             if self.backend_label.is_none() {
                 self.backend_label = Some(label);
@@ -152,7 +162,15 @@ impl SegmentedScreenWriter {
     }
 }
 
-/// Lists committed `screen-seg-*.mp4` files (excluding `.active.mp4`) in order.
+/// Parses the numeric sequence index from `screen-seg-<digits>.mp4`.
+fn segment_index(path: &Path) -> Option<u64> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name.strip_prefix("screen-seg-")?.strip_suffix(".mp4")?;
+    stem.parse::<u64>().ok()
+}
+
+/// Lists committed `screen-seg-*.mp4` files (excluding `.active.mp4`) in
+/// numeric segment order (supports both legacy 3-digit and 6-digit indices).
 pub fn list_committed_segments(segments_dir: &Path) -> Result<Vec<PathBuf>, CaptureError> {
     if !segments_dir.exists() {
         return Ok(Vec::new());
@@ -171,7 +189,11 @@ pub fn list_committed_segments(segments_dir: &Path) -> Result<Vec<PathBuf>, Capt
             out.push(path);
         }
     }
-    out.sort();
+    out.sort_by(|a, b| {
+        segment_index(a)
+            .cmp(&segment_index(b))
+            .then_with(|| a.cmp(b))
+    });
     Ok(out)
 }
 
@@ -228,6 +250,37 @@ mod tests {
         assert_eq!(committed.len(), 2);
         let listed = list_committed_segments(dir.path()).unwrap();
         assert_eq!(listed.len(), 2);
-        assert!(dir.path().join("screen-seg-002.active.mp4").exists());
+        assert!(dir.path().join("screen-seg-000002.active.mp4").exists());
+    }
+
+    #[test]
+    fn list_committed_segments_orders_numeric_past_999() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "screen-seg-099.mp4",
+            "screen-seg-100.mp4",
+            "screen-seg-101.mp4",
+            "screen-seg-999.mp4",
+            "screen-seg-1000.mp4",
+            "screen-seg-001001.mp4",
+        ] {
+            std::fs::write(dir.path().join(name), b"stub").unwrap();
+        }
+        let names: Vec<String> = list_committed_segments(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "screen-seg-099.mp4",
+                "screen-seg-100.mp4",
+                "screen-seg-101.mp4",
+                "screen-seg-999.mp4",
+                "screen-seg-1000.mp4",
+                "screen-seg-001001.mp4",
+            ]
+        );
     }
 }

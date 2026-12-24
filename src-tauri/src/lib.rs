@@ -1,10 +1,10 @@
 //! huanyu-lumen desktop shell: product Tauri shell for the native preview
-//! channel (E5' locked (a1)), timeline session, live IR evaluation, playback
-//! controls, local Whisper ASR service, and export commands.
+//! channel (Windows E5' (a1) / macOS E5'-Mac CAMetalLayer), timeline session,
+//! live IR evaluation, playback controls, local Whisper ASR service, and export commands.
 
 pub mod asr_cmds;
 pub mod asr_service;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod capture_cmds;
 pub mod commands;
 pub mod diag;
@@ -12,11 +12,11 @@ pub mod export_diag;
 pub mod export_project;
 pub mod export_service;
 pub mod playback;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod playback_camera;
 pub mod preview_layout;
 pub mod review_cmds;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod teleprompter_cmds;
 pub mod text_cmds;
 pub mod timeline;
@@ -25,6 +25,7 @@ pub mod timeline_session;
 mod timeline_text;
 mod timeline_view;
 
+#[cfg(any(windows, target_os = "macos"))]
 use std::sync::{Arc, Mutex};
 
 pub(crate) const STAGE_ASPECT: f64 = 16.0 / 9.0;
@@ -37,31 +38,36 @@ pub(crate) const SAMPLE_DIR: &str = concat!(
     "/../.scratch/samples/lumen-sample.lumenproj"
 );
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
 pub struct SlotPayload {
     pub(crate) x: f64,
     pub(crate) y: f64,
     pub(crate) width: f64,
     pub(crate) height: f64,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) dpr: f64,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) struct DiagState {
     pub(crate) intervals: Mutex<Vec<(usize, f64)>>,
+    #[cfg(windows)]
     pub(crate) placements: Mutex<Vec<serde_json::Value>>,
     pub(crate) size_idx: std::sync::atomic::AtomicUsize,
     pub(crate) last_present: Mutex<Option<(usize, std::time::Instant)>>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) static DIAG: std::sync::OnceLock<DiagState> = std::sync::OnceLock::new();
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 struct AppState {
+    #[cfg(windows)]
     child_hwnd: Mutex<Option<isize>>,
-    parent_hwnd: Mutex<isize>,
+    parent_window: Mutex<isize>,
+    #[cfg(target_os = "macos")]
+    mac_slot: Mutex<Option<lumen_render::MacPreviewSlotHandle>>,
     timeline: Arc<Mutex<Option<timeline_session::TimelineSession>>>,
     playback: Arc<Mutex<Option<playback::PlaybackSession>>>,
     asr: Arc<asr_service::AsrService>,
@@ -69,10 +75,15 @@ struct AppState {
     playback_muted: bool,
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+use capture_cmds::{capture_start, capture_status, capture_stop};
+#[cfg(any(windows, target_os = "macos"))]
+use teleprompter_cmds::{teleprompter_close, teleprompter_status, teleprompter_toggle};
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     export_diag::mark_process_start();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let sample_dir = std::path::PathBuf::from(SAMPLE_DIR);
         export_diag::run_export_gate_or_continue(&sample_dir);
@@ -88,8 +99,11 @@ pub fn run() {
             || std::env::var("LUMEN_DIAG").ok().as_deref() == Some("1")
             || std::env::var("LUMEN_DIAG_COLDSTART").ok().as_deref() == Some("1");
         let app_state = AppState {
+            #[cfg(windows)]
             child_hwnd: Mutex::new(None),
-            parent_hwnd: Mutex::new(0),
+            parent_window: Mutex::new(0),
+            #[cfg(target_os = "macos")]
+            mac_slot: Mutex::new(None),
             timeline: Arc::clone(&timeline),
             playback: Arc::clone(&playback),
             asr,
@@ -140,38 +154,57 @@ pub fn run() {
                 review_cmds::timeline_pending_proposal,
                 review_cmds::timeline_accept_proposal,
                 review_cmds::timeline_reject_proposal,
-                capture_cmds::capture_status,
-                capture_cmds::capture_start,
-                capture_cmds::capture_stop,
-                teleprompter_cmds::teleprompter_status,
-                teleprompter_cmds::teleprompter_toggle,
-                teleprompter_cmds::teleprompter_close
+                capture_status,
+                capture_start,
+                capture_stop,
+                teleprompter_status,
+                teleprompter_toggle,
+                teleprompter_close
             ])
             .setup(move |app| {
                 use tauri::Manager;
                 let window = app.get_webview_window("main").expect("main window");
-                let main_raw = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
-                *app.state::<AppState>()
-                    .parent_hwnd
-                    .lock()
-                    .expect("parent hwnd lock") = main_raw;
-                let host = lumen_render::WinPreviewSurfaceHost::new(main_raw)
-                    .map_err(|e| e.to_string())?;
-                let child_raw = host.child_hwnd();
-                *app.state::<AppState>()
-                    .child_hwnd
-                    .lock()
-                    .expect("child hwnd lock") = Some(child_raw);
-                if std::env::var("LUMEN_DIAG").ok().as_deref() == Some("1") {
-                    let _ = DIAG.set(DiagState {
-                        intervals: Mutex::new(Vec::new()),
-                        placements: Mutex::new(Vec::new()),
-                        size_idx: std::sync::atomic::AtomicUsize::new(usize::MAX),
-                        last_present: Mutex::new(None),
-                    });
-                    let handle = app.handle().clone();
-                    std::thread::spawn(move || diag::run_protocol(handle, main_raw, child_raw));
-                }
+                #[cfg(windows)]
+                let host = {
+                    let main_raw = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+                    *app.state::<AppState>()
+                        .parent_window
+                        .lock()
+                        .expect("parent window lock") = main_raw;
+                    let host = lumen_render::WinPreviewSurfaceHost::new(main_raw)
+                        .map_err(|e| e.to_string())?;
+                    let child_raw = host.child_hwnd();
+                    *app.state::<AppState>()
+                        .child_hwnd
+                        .lock()
+                        .expect("child hwnd lock") = Some(child_raw);
+                    if std::env::var("LUMEN_DIAG").ok().as_deref() == Some("1") {
+                        let _ = DIAG.set(DiagState {
+                            intervals: Mutex::new(Vec::new()),
+                            placements: Mutex::new(Vec::new()),
+                            size_idx: std::sync::atomic::AtomicUsize::new(usize::MAX),
+                            last_present: Mutex::new(None),
+                        });
+                        let handle = app.handle().clone();
+                        std::thread::spawn(move || diag::run_protocol(handle, main_raw, child_raw));
+                    }
+                    host
+                };
+                #[cfg(target_os = "macos")]
+                let host = {
+                    let ns_win = window.ns_window().map_err(|e| e.to_string())? as usize;
+                    *app.state::<AppState>()
+                        .parent_window
+                        .lock()
+                        .expect("parent window lock") = ns_win as isize;
+                    let host = lumen_render::MacMetalSurfaceHost::new(ns_win)
+                        .map_err(|e| e.to_string())?;
+                    *app.state::<AppState>()
+                        .mac_slot
+                        .lock()
+                        .expect("mac slot lock") = Some(host.slot_handle());
+                    host
+                };
                 diag::init_playback_diag();
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
@@ -179,10 +212,25 @@ pub fn run() {
                 });
                 Ok(())
             })
+            .on_window_event(|window, event| {
+                if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                    use tauri::Manager;
+                    let state = window.state::<AppState>();
+                    if let Ok(mut p) = state.parent_window.lock() {
+                        *p = 0;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if let Ok(mut slot) = state.mac_slot.lock()
+                        && let Some(h) = slot.take()
+                    {
+                        h.invalidate();
+                    }
+                }
+            })
             .run(tauri::generate_context!())
             .expect("error while running huanyu-lumen");
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         tauri::Builder::default()
             .invoke_handler(tauri::generate_handler![

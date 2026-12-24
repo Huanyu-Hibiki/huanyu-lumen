@@ -1,18 +1,18 @@
 //! Contract tests for post-recording idle OCR vocabulary enrichment
 //! (M3-1 slice ⑥): offline L1 calibration integration + real Windows WinRT OCR.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "macos"))]
 
 use lumen_capture::{
     CaptureError, FinalizeInput, OcrEngineSeam, SEGMENTS_SUBDIR, SegmentWriterConfig,
-    SegmentedScreenWriter, WinRtOcrEngine, enrich_package_with_ocr, extract_ocr_vocabulary,
-    finalize_recording, mf_encoder_factory,
+    SegmentedScreenWriter, enrich_package_with_ocr, extract_ocr_vocabulary, finalize_recording,
+    native_encoder_factory,
 };
 use lumen_ir::{
     AnchorKind, DirProjectStore, ProjectPackage, Segment, SegmentAnchor, SourceAnchor, TimeUs,
     WordSpan, calibrate_subtitles, parse_semantic_vocabulary,
 };
-use lumen_media::{EncoderConfig, MfStreamCopyRemuxer};
+use lumen_media::{EncoderConfig, open_default_remuxer};
 
 struct FakeOcrEngine;
 
@@ -49,7 +49,7 @@ fn build_finalized_sample(root: &std::path::Path) {
         },
         segment_duration_us: 1_000_000,
     };
-    let mut writer = SegmentedScreenWriter::new(cfg, mf_encoder_factory()).unwrap();
+    let mut writer = SegmentedScreenWriter::new(cfg, native_encoder_factory()).unwrap();
     for _ in 0..30 {
         writer.write_frame(&solid_nv12(320, 240, 120)).unwrap();
     }
@@ -85,7 +85,7 @@ fn build_finalized_sample(root: &std::path::Path) {
             mic: None,
             system_audio: None,
         },
-        &MfStreamCopyRemuxer,
+        open_default_remuxer().unwrap().as_ref(),
     )
     .expect("finalize succeeds");
 }
@@ -169,6 +169,7 @@ fn ocr_enrichment_updates_semantic_manifest_and_feeds_l1_calibration() {
     ProjectPackage::open_and_verify(&store).expect("verified after idempotent rerun");
 }
 
+#[cfg(windows)]
 fn render_text_gray8(width: i32, height: i32, text: &str) -> Vec<u8> {
     use windows::Win32::Foundation::{COLORREF, RECT};
     use windows::Win32::Graphics::Gdi::{
@@ -240,9 +241,10 @@ fn render_text_gray8(width: i32, height: i32, text: &str) -> Vec<u8> {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn winrt_ocr_recognizes_rendered_text_on_windows() {
-    let engine = match WinRtOcrEngine::new() {
+    let engine = match lumen_capture::WinRtOcrEngine::new() {
         Ok(e) => e,
         Err(e) => {
             eprintln!("[ocr-test] skipping WinRT OCR check: {e}");
@@ -260,5 +262,28 @@ fn winrt_ocr_recognizes_rendered_text_on_windows() {
             .iter()
             .any(|w| w.contains("settings") || w.contains("export")),
         "expected SETTINGS or EXPORT in WinRT OCR output: lines={lines:?}, vocab={vocab:?}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn vision_ocr_recognizes_rendered_cjk_and_latin_text_on_macos() {
+    let engine = lumen_capture::MacVisionOcrEngine;
+    let gray = lumen_capture::render_text_gray8_macos(900, 180, "设置 SETTINGS 导出 EXPORT")
+        .expect("CoreText gray8 render");
+    let lines = engine
+        .recognize_gray8(900, 180, &gray)
+        .expect("Vision OCR performRequests");
+    let vocab = extract_ocr_vocabulary(&lines);
+    let lower: Vec<String> = vocab.iter().map(|s| s.to_ascii_lowercase()).collect();
+    assert!(
+        lower.iter().any(|w| w.contains("settings")) && lower.iter().any(|w| w.contains("export")),
+        "expected SETTINGS and EXPORT in Vision OCR output: lines={lines:?}, vocab={vocab:?}"
+    );
+    assert!(
+        vocab
+            .iter()
+            .any(|w| w.contains("设置") || w.contains("导出")),
+        "expected CJK term (设置/导出) in Vision OCR output: lines={lines:?}, vocab={vocab:?}"
     );
 }

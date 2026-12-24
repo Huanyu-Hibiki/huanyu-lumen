@@ -6,13 +6,12 @@
 
 [graph]
 all-features = false
-# 审计范围 = 真实产品目标（§4 布局；wgpu 24 的 wasm/android 目标依赖本机永不缓存，
-# 离线门禁因此按平台过滤）。macOS aarch64 图待网络恢复或 M3 在 Mac 上纳入：
-# targets = [
-#     { triple = "aarch64-apple-darwin" },
-# ]
+# 审计范围 = 真实产品目标（§4 布局）。macOS aarch64 图随 M3-2 在 Mac 上纳入（2026-12-23，
+# cargo-deny 0.22.3 真机验证四项全 ok）。注意 cargo-deny ≥0.16 的 `check` 会先做一次
+# 不按目标过滤的全平台 `cargo fetch`，离线门禁仍需本机缓存全部 lockfile crate。
 targets = [
     { triple = "x86_64-pc-windows-msvc" },
+    { triple = "aarch64-apple-darwin" },
 ]
 
 [output]

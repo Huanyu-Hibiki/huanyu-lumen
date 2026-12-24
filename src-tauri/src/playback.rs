@@ -3,8 +3,10 @@
 //! live IR state without per-frame full IR cloning.
 
 use lumen_ir::MaterialKind;
+use std::sync::Arc;
+#[cfg(any(windows, target_os = "macos"))]
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -13,6 +15,7 @@ pub struct PlaybackSession {
     pub(crate) clock: lumen_media::AudioClock,
     pub(crate) duration_us: i64,
     pub(crate) pos_handle: Arc<AtomicI64>,
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     pub(crate) generation: u64,
 }
 
@@ -128,8 +131,13 @@ impl PlaybackSession {
 }
 
 #[cfg(windows)]
+pub(crate) type LiveSurfaceHost = lumen_render::WinPreviewSurfaceHost;
+#[cfg(target_os = "macos")]
+pub(crate) type LiveSurfaceHost = lumen_render::MacMetalSurfaceHost;
+
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn render_loop(
-    mut host: lumen_render::WinPreviewSurfaceHost,
+    mut host: LiveSurfaceHost,
     handle: tauri::AppHandle,
     muted: bool,
     playback: Arc<Mutex<Option<PlaybackSession>>>,

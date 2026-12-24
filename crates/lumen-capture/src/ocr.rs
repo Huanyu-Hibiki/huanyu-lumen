@@ -248,6 +248,25 @@ impl OcrEngineSeam for WinRtOcrEngine {
     }
 }
 
+/// Opens the platform's native OCR engine (`WinRtOcrEngine` on Windows,
+/// `MacVisionOcrEngine` on macOS).
+pub fn open_native_ocr_engine() -> Result<Box<dyn OcrEngineSeam>, CaptureError> {
+    #[cfg(windows)]
+    {
+        Ok(Box::new(WinRtOcrEngine::new()?))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Ok(Box::new(crate::MacVisionOcrEngine))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Err(CaptureError::Os(
+            "no native OCR engine on this platform".into(),
+        ))
+    }
+}
+
 /// Enriches `telemetry/semantic.jsonl` with idempotent `ocr_idle` vocabulary
 /// entries, atomically updates `manifest.json`, and re-verifies the package.
 pub fn enrich_package_with_ocr(

@@ -2,7 +2,7 @@
 //! finalized screen-only `.lumenproj` (no `mic.wav`) opens into `TimelineSession`
 //! + `PlaybackSession` with smart zoom and steps, then accepts idle OCR enrichment.
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "macos"))]
 
 use std::sync::{Arc, Mutex};
 
@@ -11,10 +11,10 @@ use huanyu_lumen_lib::playback::PlaybackSession;
 use huanyu_lumen_lib::timeline_session::TimelineSession;
 use lumen_capture::{
     CaptureError, FinalizeInput, OcrEngineSeam, SEGMENTS_SUBDIR, SegmentWriterConfig,
-    SegmentedScreenWriter, enrich_package_with_ocr, finalize_recording, mf_encoder_factory,
+    SegmentedScreenWriter, enrich_package_with_ocr, finalize_recording, native_encoder_factory,
 };
 use lumen_ir::{DirProjectStore, ProjectPackage, ProjectStore};
-use lumen_media::{EncoderConfig, MfStreamCopyRemuxer};
+use lumen_media::{EncoderConfig, open_default_remuxer};
 
 struct FakeOcrEngine;
 
@@ -50,7 +50,7 @@ fn finalized_recording_opens_in_editor_with_smart_zoom_and_ocr_calibration() {
         },
         segment_duration_us: 1_000_000,
     };
-    let mut writer = SegmentedScreenWriter::new(cfg, mf_encoder_factory()).unwrap();
+    let mut writer = SegmentedScreenWriter::new(cfg, native_encoder_factory()).unwrap();
     for _ in 0..30 {
         writer.write_frame(&solid_nv12(320, 240, 140)).unwrap();
     }
@@ -92,7 +92,7 @@ fn finalized_recording_opens_in_editor_with_smart_zoom_and_ocr_calibration() {
             mic: None,
             system_audio: None,
         },
-        &MfStreamCopyRemuxer,
+        open_default_remuxer().unwrap().as_ref(),
     )
     .expect("finalize succeeds");
 

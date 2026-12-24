@@ -4,6 +4,27 @@
 //! names used when a provider gives no localized name. Pure: fully offline
 //! testable, shared by every future platform probe.
 
+/// Minimum spacing between two real semantic probes (architecture §8: 节流 >= 100ms).
+pub const PROBE_THROTTLE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// One raw element read from the platform accessibility provider.
+/// Password elements set `is_password = true` and carry no name at all.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ElementInfo {
+    pub name: String,
+    pub is_password: bool,
+    pub control_type: i32,
+    pub control_type_name: String,
+    pub class_name: String,
+    pub automation_id: String,
+    pub framework_id: String,
+    /// Parent hops taken to reach this info (0 = the hit itself).
+    pub depth: u8,
+    pub pid: u32,
+    pub rect: Option<RectPx>,
+    pub query_us: u64,
+}
+
 /// Physical-pixel rectangle (Win32 RECT convention: right/bottom exclusive).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RectPx {

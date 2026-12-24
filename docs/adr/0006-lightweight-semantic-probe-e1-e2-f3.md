@@ -1,6 +1,6 @@
 # ADR-0006: 轻量点查询 `SemanticProbe` + M0 前置证伪 E1/E2 + 降级预案 F3
 
-**日期**：2026-12-21 · **状态**：已接受 ·【E1 已回填 2026-12-22；E2 待 macOS 机器】
+**日期**：2026-12-21 · **状态**：已接受 ·【E1 已回填 2026-12-22；E2 已回填 2026-12-23】
 
 - **背景与约束**：「语义采集 → 不裁字智能缩放」是两大独门壁垒之一，但其可行性取决于 OS 无障碍 API 在真实应用矩阵上的有名控件率与延迟；Chrome / Electron 对整树遍历有显著内存与 CPU 副作用；macOS 需要辅助功能权限。
 - **最终决定**（裁决 C7 / 决策 T2 / T3 / T8）：
@@ -10,3 +10,4 @@
 - **放弃的备选与理由**：常驻 UIA/AX 树监听在 Chrome/Electron 上内存与 CPU 副作用不可接受且被列入 v0.1 明确不做；纯 OCR 方案延迟与准确率无法满足"录时知控件"；跳过 M0 验证直接投入 M3 会在核心卖点上承担未量化风险。
 - **后果**：`SemanticProbe` 作为独立接缝（`UiaPointProbe` / `AxPointProbe` / `OcrRegionProbe` / `FakeProbe`）让 `lumen-ir` 的三层降级算法可完全离线测试；**回填项**：M0-4 产出 `docs/research/2026-12-21-e1-e2-semantic-probe-prototype.md` 后，回填语义字段取舍、`AXManualAccessibility` 耗时与是否触发 F3。
 - **E1 回填（2026-12-22，Windows 11 实测）**：**不触发 F3**（最低真实应用 named ~57%，触发线 < 50%）。notepad 98.3% / terminal 100% / edge 94.2% 达 80% 线，explorer ~73% 与 settings ~76-79% 未达但稳定 > 50%——缺口集中在"命中大面积无名 pane/document"，由 L2 降级（点击居中 + 录后 OCR）覆盖，M3-1 按原设计推进。延迟 p95 4.7–11.2ms（线 < 20ms）✓；热窗内存副作用 ≤ 108 KiB（线 < 300MB）✓——单次点查询 + 缓存读取与"常驻树监听"的副作用量级不同，本决定的前提成立。语义字段取舍：`name + control_type(+localized) + rect + is_password + depth` 足够。**实现警告**：windows-rs 0.62 的 `CachedBoundingRectangle` 便捷 getter 在所有提供者上返回 E_INVALIDARG，必须用 `GetCachedPropertyValue(30007)` + VARIANT SAFEARRAY 解码（详见研究文档）。`AXManualAccessibility` 耗时随 E2 回填（未测）。
+- **E2 回填（2026-12-23，macOS 26.7.1 / Apple M5 实测，数据见 `docs/research/2026-12-23-e2-macos-ax-probe-prototype.md`）**：**不触发 F3**。五类核心开发/教程应用中，TextEdit 100% / Terminal 100% / Safari（加载完成）100% 达 80% 线；Finder 60.8%、System Settings 常规列表页 63.3% 与 Electron 应用 Orca 65.0–72.5% 稳定 > 50%（视口裁剪后几何合理率 97.5–100%），空白区域及无标签自绘应用由 L2 降级（点击居中 1.45× + 录后 Vision OCR）兜底。延迟全矩阵 1560 点聚合 **p50 0.51 ms / p95 2.45 ms**（单应用 p95 0.62–4.47 ms，远低于 < 20 ms 线）✓；内存副作用：Electron 首次激活 AX 约 +14.6–19.5 MB，热窗 < 3 MB（远低于 < 300 MB 线）✓。**`AXManualAccessibility` 实测**：设置耗时 **0.11–0.24 ms**（Electron 返回 `0`、原生/非 Electron 返回 `-25205` 无副作用），M3-2 按 PID 一次性设置 `AXManualAccessibility = true`、不调用 `AXEnhancedUserInterface`（返回 `-25208`）。**实现警告**：① Terminal 等滚动视图 `AXTextArea` 返回未裁剪历史缓冲区高度（原始 `sane` 仅 3.3%），`AxPointProbe` **必须将元素矩形与所属窗口矩形求交裁剪**（裁剪后跃升至 100%）；② 未授辅助功能权限时确定性返回 `-25211 (kAXErrorAPIDisabled)`，显式降级 L2 不阻塞录制。

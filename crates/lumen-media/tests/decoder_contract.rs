@@ -12,7 +12,7 @@
 //! Misses: encode↔decode colour fidelity (SSIM, M1-4 export gates), audio
 //! (slice 3, blocked on network for `cpal`).
 
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "macos"))]
 
 use lumen_media::decoder::{FrameDecoder, open_decoder};
 

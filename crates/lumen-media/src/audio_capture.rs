@@ -179,13 +179,22 @@ fn run_audio_control(
             (dev, cfg, 1_u16, "lumen-audio-mic")
         }
         AudioTrackKind::SystemLoopback => {
-            let dev = host
-                .default_output_device()
-                .ok_or(AudioCaptureError::NoDevice("output"))?;
-            let cfg = dev
-                .default_output_config()
-                .map_err(|e| AudioCaptureError::Stream(e.to_string()))?;
-            (dev, cfg, 2_u16, "lumen-audio-sys")
+            #[cfg(target_os = "macos")]
+            {
+                return Err(AudioCaptureError::NoDevice(
+                    "system loopback uses ScreenCaptureKit on macOS",
+                ));
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let dev = host
+                    .default_output_device()
+                    .ok_or(AudioCaptureError::NoDevice("output"))?;
+                let cfg = dev
+                    .default_output_config()
+                    .map_err(|e| AudioCaptureError::Stream(e.to_string()))?;
+                (dev, cfg, 2_u16, "lumen-audio-sys")
+            }
         }
     };
     let src_rate = supported.sample_rate();

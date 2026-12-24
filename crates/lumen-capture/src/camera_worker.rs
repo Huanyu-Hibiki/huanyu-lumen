@@ -1,13 +1,13 @@
-//! Dedicated camera recording worker (M3-1 slice ⑤): reads NV12 frames from
-//! any [`CameraSource`] (`MfCameraSource` or `SyntheticCameraSource`) and
-//! writes `media/camera.active.mp4`, atomically renaming to `media/camera.mp4`
-//! on clean stop. PTS are anchored to the first frame's `QpcClock` timestamp.
+//! Dedicated camera recording worker (M3-1 slice ⑤ / M3-2 slice ④): reads
+//! NV12 frames from any [`CameraSource`] and writes `media/camera.active.mp4`
+//! via the platform hardware encoder, atomically renaming to `media/camera.mp4`
+//! on clean stop. PTS are anchored to the first frame's monotonic clock timestamp.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use lumen_media::{CameraSource, EncoderConfig, VideoEncoder, WinMfEncoder};
+use lumen_media::{CameraSource, EncoderConfig, VideoEncoder, open_video_encoder};
 
 use crate::CaptureError;
 use crate::clock::{QpcClock, QpcOrigin};
@@ -34,7 +34,7 @@ pub(crate) fn run_camera_worker(
     let fps = info.fps.max(1);
     let frame_pts = |idx: usize| -> i64 { (idx as i64 * 1_000_000) / i64::from(fps) };
 
-    let mut encoder: Option<WinMfEncoder> = None;
+    let mut encoder: Option<Box<dyn VideoEncoder>> = None;
     let (mut width, mut height) = (0_u32, 0_u32);
     let mut camera_origin_us = 0_i64;
     let mut frames_encoded = 0_usize;
@@ -57,7 +57,7 @@ pub(crate) fn run_camera_worker(
             width = frame.width;
             height = frame.height;
             camera_origin_us = clock.since_us(&origin).max(0);
-            encoder = Some(WinMfEncoder::create(
+            encoder = Some(open_video_encoder(
                 &active_path,
                 EncoderConfig {
                     width,
@@ -65,6 +65,7 @@ pub(crate) fn run_camera_worker(
                     fps,
                     bitrate_bps,
                 },
+                None,
             )?);
         }
         if frame.width != width || frame.height != height {
@@ -87,7 +88,7 @@ pub(crate) fn run_camera_worker(
     let Some(enc) = encoder else {
         return Ok(CameraWorkerOutcome { track: None });
     };
-    Box::new(enc).finalize()?;
+    enc.finalize()?;
     std::fs::rename(&active_path, &out_path)?;
 
     let duration_us = (frames_encoded as i64 * 1_000_000) / i64::from(fps);

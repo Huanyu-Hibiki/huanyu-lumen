@@ -36,6 +36,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (local.x < 0.0 || local.x > 1.0 || local.y < 0.0 || local.y > 1.0) {
         return vec4<f32>(0.0);
     }
-    let c = textureSample(t_sub, s_sub, local);
+    let c = textureSampleLevel(t_sub, s_sub, local, 0.0);
     return vec4<f32>(c.rgb * c.a, c.a);
 }
