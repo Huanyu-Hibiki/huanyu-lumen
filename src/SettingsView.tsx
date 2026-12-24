@@ -424,6 +424,14 @@ export function SettingsView({
                   <kbd className="mono">Space</kbd>
                 </div>
                 <div className="settings-shortcut-row">
+                  <span>{t(lang, "shortcutStepFrame")}</span>
+                  <kbd className="mono">← / →</kbd>
+                </div>
+                <div className="settings-shortcut-row">
+                  <span>{t(lang, "shortcutStepTenFrames")}</span>
+                  <kbd className="mono">Shift + ← / →</kbd>
+                </div>
+                <div className="settings-shortcut-row">
                   <span>{t(lang, "shortcutClosePopover")}</span>
                   <kbd className="mono">Esc</kbd>
                 </div>

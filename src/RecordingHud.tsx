@@ -1,15 +1,41 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AppSettings } from "./SettingsView";
 import { detectLang, t, type Lang } from "./i18n";
 import { useTheme } from "./theme";
 
-interface CaptureSourceInfo {
-  id: string;
+export type CaptureTarget =
+  | { kind: "primary_display" }
+  | { kind: "display"; display_id: number }
+  | { kind: "window"; window_id: number; bounds_logical?: [number, number, number, number] | null }
+  | { kind: "region"; display_id: number; x: number; y: number; width: number; height: number };
+
+export interface CaptureDisplayInfo {
+  display_id: number;
   label: string;
+  x: number;
+  y: number;
   width: number;
   height: number;
+  scale_factor: number;
   is_primary: boolean;
+}
+
+export interface CaptureWindowInfo {
+  window_id: number;
+  pid: number;
+  app_name: string;
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CaptureSourceCatalog {
+  displays: CaptureDisplayInfo[];
+  windows: CaptureWindowInfo[];
 }
 
 interface CaptureSnapshot {
@@ -17,6 +43,24 @@ interface CaptureSnapshot {
   finalizing: boolean;
   last_error?: string | null;
 }
+
+interface SelectedSourceState {
+  target: CaptureTarget;
+  label: string;
+  dims: string;
+}
+
+const PREVIEW_CATALOG: CaptureSourceCatalog = {
+  displays: [
+    { display_id: 1, label: "Display 1", x: 0, y: 0, width: 1470, height: 956, scale_factor: 2, is_primary: true },
+    { display_id: 2, label: "Display 2", x: 1470, y: 0, width: 1920, height: 1080, scale_factor: 1, is_primary: false },
+  ],
+  windows: [
+    { window_id: 101, pid: 200, app_name: "Orca", title: "huanyu-lumen · main", x: 120, y: 60, width: 1280, height: 820 },
+    { window_id: 102, pid: 201, app_name: "Safari", title: "ScreenCaptureKit Reference", x: 180, y: 110, width: 1140, height: 740 },
+    { window_id: 103, pid: 202, app_name: "Terminal", title: "cargo xtask check-guardrails", x: 260, y: 190, width: 920, height: 540 },
+  ],
+};
 
 const DEFAULT_HUD_SETTINGS: AppSettings = {
   language: "auto",
@@ -45,11 +89,17 @@ function fmtElapsed(secs: number): string {
 
 export function RecordingHud() {
   const { setMode: setThemeMode } = useTheme();
+  const isPreviewSources = new URLSearchParams(window.location.search).get("preview") === "sources";
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_HUD_SETTINGS);
-  const [sources, setSources] = useState<CaptureSourceInfo[]>([
-    { id: "display-0", label: "Display 1", width: 1920, height: 1080, is_primary: true },
-  ]);
-  const [sourceIdx, setSourceIdx] = useState(0);
+  const [catalog, setCatalog] = useState<CaptureSourceCatalog>(
+    isPreviewSources ? PREVIEW_CATALOG : { displays: [], windows: [] },
+  );
+  const [selected, setSelected] = useState<SelectedSourceState>({
+    target: { kind: "primary_display" },
+    label: "",
+    dims: "1470×956",
+  });
+  const [sourceMenuOpen, setSourceMenuOpen] = useState(isPreviewSources);
   const [mic, setMic] = useState(true);
   const [systemAudio, setSystemAudio] = useState(false);
   const [camera, setCamera] = useState(false);
@@ -67,6 +117,33 @@ export function RecordingHud() {
   const lang: Lang =
     settings.language === "zh-CN" || settings.language === "en" ? settings.language : detectLang();
 
+  const refreshSources = useCallback(async () => {
+    try {
+      const cat = await invoke<CaptureSourceCatalog>("capture_list_sources");
+      if (cat && Array.isArray(cat.displays)) {
+        setCatalog(cat);
+        const primary = cat.displays.find((d) => d.is_primary) ?? cat.displays[0];
+        if (primary) {
+          setSelected((prev) =>
+            prev.target.kind === "primary_display"
+              ? { target: prev.target, label: "", dims: `${primary.width}×${primary.height}` }
+              : prev,
+          );
+        }
+      }
+    } catch {
+      if (isPreviewSources) setCatalog(PREVIEW_CATALOG);
+    }
+  }, [isPreviewSources]);
+
+  const setMenuOpenSynced = useCallback(async (open: boolean) => {
+    setSourceMenuOpen(open);
+    void invoke("hud_set_expanded", { expanded: open }).catch(() => {});
+    if (open) {
+      await refreshSources();
+    }
+  }, [refreshSources]);
+
   useEffect(() => {
     invoke<AppSettings>("settings_get")
       .then((s) => {
@@ -83,11 +160,7 @@ export function RecordingHud() {
       })
       .catch(() => {});
 
-    invoke<CaptureSourceInfo[]>("capture_list_sources")
-      .then((list) => {
-        if (list.length > 0) setSources(list);
-      })
-      .catch(() => {});
+    void refreshSources();
 
     invoke<{ open: boolean }>("teleprompter_status")
       .then((st) => setTeleprompterOpen(st.open))
@@ -97,13 +170,20 @@ export function RecordingHud() {
       .then((st) => {
         setRecording(st.recording);
         setFinalizing(st.finalizing);
-        if (st.recording) {
-          startedAtRef.current = Date.now();
-        }
+        if (st.recording) startedAtRef.current = Date.now();
       })
       .catch(() => {});
 
+    const unsubSource = listen<SelectedSourceState>("hud_source_selected", (ev) => {
+      if (ev.payload?.target) {
+        setSelected(ev.payload);
+        setSourceMenuOpen(false);
+        setError("");
+      }
+    }).catch(() => () => {});
+
     return () => {
+      void unsubSource.then((fn) => fn());
       if (countdownTimerRef.current !== null) {
         window.clearInterval(countdownTimerRef.current);
       }
@@ -122,6 +202,29 @@ export function RecordingHud() {
     return () => window.clearInterval(id);
   }, [recording]);
 
+  const cancelCountdown = useCallback(() => {
+    if (countdownTimerRef.current !== null) {
+      window.clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+    setCountdownLeft(null);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (countdownLeft !== null) {
+        cancelCountdown();
+      } else if (sourceMenuOpen) {
+        void setMenuOpenSynced(false);
+      } else if (!recording && !finalizing) {
+        void invoke("hud_close", { showMain: true, navigateHome: false }).catch(() => {});
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [countdownLeft, sourceMenuOpen, recording, finalizing, cancelCountdown, setMenuOpenSynced]);
+
   const persistPatch = (patch: Partial<AppSettings>) => {
     const next = { ...settings, ...patch };
     setSettings(next);
@@ -130,12 +233,14 @@ export function RecordingHud() {
 
   const beginCapture = async () => {
     setError("");
+    if (sourceMenuOpen) await setMenuOpenSynced(false);
     try {
       const snap = await invoke<CaptureSnapshot>("capture_start", {
         options: {
           enable_mic: mic,
           enable_system_audio: systemAudio,
           enable_camera: camera,
+          target: selected.target,
         },
       });
       startedAtRef.current = Date.now();
@@ -145,14 +250,6 @@ export function RecordingHud() {
     } catch (e) {
       setError(`${t(lang, "recordFailedStatus")}: ${String(e)}`);
     }
-  };
-
-  const cancelCountdown = () => {
-    if (countdownTimerRef.current !== null) {
-      window.clearInterval(countdownTimerRef.current);
-      countdownTimerRef.current = null;
-    }
-    setCountdownLeft(null);
   };
 
   const onRecordClick = async () => {
@@ -177,6 +274,7 @@ export function RecordingHud() {
       await beginCapture();
       return;
     }
+    if (sourceMenuOpen) await setMenuOpenSynced(false);
     let left = countdownSetting;
     setCountdownLeft(left);
     setError("");
@@ -191,6 +289,39 @@ export function RecordingHud() {
     }, 1000);
   };
 
+  const onOpenRegionSelector = async () => {
+    if (recording || finalizing) return;
+    setSourceMenuOpen(false);
+    setError("");
+    try {
+      await invoke("region_selector_open");
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const onSelectDisplay = (d: CaptureDisplayInfo) => {
+    setSelected({
+      target: d.is_primary ? { kind: "primary_display" } : { kind: "display", display_id: d.display_id },
+      label: d.is_primary ? t(lang, "hudPrimaryDisplay") : d.label,
+      dims: `${d.width}×${d.height}`,
+    });
+    void setMenuOpenSynced(false);
+  };
+
+  const onSelectWindow = (w: CaptureWindowInfo) => {
+    setSelected({
+      target: {
+        kind: "window",
+        window_id: w.window_id,
+        bounds_logical: [w.x, w.y, w.width, w.height],
+      },
+      label: w.app_name || w.title,
+      dims: `${w.width}×${w.height}`,
+    });
+    void setMenuOpenSynced(false);
+  };
+
   const onToggleCamera = async () => {
     const next = !camera;
     setCamera(next);
@@ -198,7 +329,7 @@ export function RecordingHud() {
     try {
       await invoke("hud_set_webcam", { open: next });
     } catch {
-      // Outside Tauri preview or camera window unavailable.
+      // Static preview fallback.
     }
   };
 
@@ -232,36 +363,42 @@ export function RecordingHud() {
     void invoke("hud_close", { showMain: true, navigateHome: false }).catch(() => {});
   };
 
-  const activeSource = sources[sourceIdx % sources.length];
-  const sourceTitle = activeSource
-    ? `${activeSource.is_primary ? t(lang, "hudPrimaryDisplay") : activeSource.label} · ${activeSource.width}×${activeSource.height}`
-    : t(lang, "hudSourceLabel");
+  const activeLabel = (() => {
+    if (selected.label) return selected.label;
+    if (selected.target.kind === "region") return t(lang, "hudTargetRegion");
+    if (selected.target.kind === "window") return t(lang, "hudTargetWindow");
+    return t(lang, "hudPrimaryDisplay");
+  })();
 
   if (compact && (recording || finalizing)) {
     return (
-      <div className="hud-root">
-        <div className="hud-pill hud-pill-compact" data-tauri-drag-region>
-          <button
-            type="button"
-            className="hud-rec-btn recording"
-            aria-label={t(lang, "recordStopBtn")}
-            title={t(lang, "recordStopBtn")}
-            disabled={finalizing}
-            onClick={() => void onRecordClick()}
-          >
-            <span className="hud-rec-stop" aria-hidden="true" />
-          </button>
-          <span className="hud-timer mono" data-tauri-drag-region>
+      <div className="vf-root">
+        <div className="vf-dock vf-dock-compact" data-tauri-drag-region>
+          <span className="vf-tick tl" aria-hidden="true" />
+          <span className="vf-tick tr" aria-hidden="true" />
+          <span className="vf-tick bl" aria-hidden="true" />
+          <span className="vf-tick br" aria-hidden="true" />
+          <span className="vf-live-dot" aria-hidden="true" />
+          <span className="vf-timer mono" data-tauri-drag-region>
             {finalizing ? t(lang, "recordFinalizing") : fmtElapsed(elapsedSecs)}
           </span>
           <button
             type="button"
-            className="hud-icon-btn"
+            className="vf-shutter recording"
+            disabled={finalizing}
+            onClick={() => void onRecordClick()}
+          >
+            <span className="vf-shutter-sq" aria-hidden="true" />
+            <span>{t(lang, "recordStopBtn")}</span>
+          </button>
+          <button
+            type="button"
+            className="vf-util-btn"
             aria-label={t(lang, "hudExpandBtn")}
             title={t(lang, "hudExpandBtn")}
             onClick={() => setCompact(false)}
           >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
               <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
             </svg>
           </button>
@@ -271,199 +408,327 @@ export function RecordingHud() {
   }
 
   return (
-    <div className="hud-root">
-      <div className="hud-pill" data-tauri-drag-region>
-        <button
-          type="button"
-          className={`hud-rec-btn${recording ? " recording" : ""}${countdownLeft !== null ? " countdown" : ""}`}
-          aria-label={
-            countdownLeft !== null
-              ? t(lang, "hudCancelCountdown")
-              : recording
-                ? t(lang, "recordStopBtn")
-                : t(lang, "recordStartBtn")
-          }
-          title={
-            countdownLeft !== null
-              ? t(lang, "hudCancelCountdown")
-              : recording
-                ? t(lang, "recordStopBtn")
-                : t(lang, "recordStartBtn")
-          }
-          disabled={finalizing}
-          onClick={() => void onRecordClick()}
-        >
-          {countdownLeft !== null ? (
-            <span className="hud-countdown-num mono">{countdownLeft}</span>
-          ) : recording ? (
-            <span className="hud-rec-stop" aria-hidden="true" />
-          ) : (
-            <span className="hud-rec-core" aria-hidden="true" />
-          )}
-        </button>
-
-        {recording || finalizing ? (
-          <div className="hud-live-status" data-tauri-drag-region>
-            <span className="hud-live-dot" aria-hidden="true" />
-            <span className="hud-timer mono">
-              {finalizing ? t(lang, "recordFinalizing") : fmtElapsed(elapsedSecs)}
-            </span>
-          </div>
-        ) : (
-          <button
-            type="button"
-            className="hud-source-btn"
-            title={
-              sources.length > 1
-                ? sourceTitle
-                : `${sourceTitle} · ${t(lang, "hudPrimaryOnlyNote")}`
-            }
-            onClick={() => {
-              if (sources.length > 1) {
-                setSourceIdx((i) => (i + 1) % sources.length);
-              }
-            }}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="12" rx="2" />
-              <path d="M8 20h8M12 16v4" />
-            </svg>
-            <span className="hud-source-label">
-              {activeSource?.is_primary ? t(lang, "hudSourceLabel") : activeSource?.label}
-            </span>
-          </button>
-        )}
-
-        <span className="hud-divider" aria-hidden="true" />
-
-        <button
-          type="button"
-          className={`hud-icon-btn${mic ? " active" : ""}`}
-          aria-label={t(lang, "recordMicToggle")}
-          aria-pressed={mic}
-          title={t(lang, "recordMicToggle")}
-          disabled={recording || finalizing}
-          onClick={() => {
-            const next = !mic;
-            setMic(next);
-            persistPatch({ default_mic: next });
-          }}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-            <rect x="9" y="3" width="6" height="11" rx="3" />
-            <path d="M5 11a7 7 0 0 0 14 0M12 18v3M8.5 21h7" />
-            {!mic && <path d="M4 4l16 16" strokeWidth="2" />}
-          </svg>
-        </button>
-
-        <button
-          type="button"
-          className={`hud-icon-btn${systemAudio ? " active" : ""}`}
-          aria-label={t(lang, "recordSystemToggle")}
-          aria-pressed={systemAudio}
-          title={t(lang, "recordSystemToggle")}
-          disabled={recording || finalizing}
-          onClick={() => {
-            const next = !systemAudio;
-            setSystemAudio(next);
-            persistPatch({ default_system_audio: next });
-          }}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-            <path d="M11 5L6 9H3v6h3l5 4V5Z" />
-            {systemAudio ? (
-              <path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 6a9 9 0 0 1 0 12" />
-            ) : (
-              <path d="M16 9l5 6M21 9l-5 6" />
-            )}
-          </svg>
-        </button>
-
-        <button
-          type="button"
-          className={`hud-icon-btn${camera ? " active" : ""}`}
-          aria-label={t(lang, "recordCameraToggle")}
-          aria-pressed={camera}
-          title={t(lang, "recordCameraToggle")}
-          onClick={() => void onToggleCamera()}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-            <rect x="3" y="6.5" width="13" height="11" rx="2.5" />
-            <path d="M16 10l5-3v10l-5-3" />
-            {!camera && <path d="M3 4l18 16" strokeWidth="2" />}
-          </svg>
-        </button>
-
-        <button
-          type="button"
-          className={`hud-icon-btn${teleprompterOpen ? " active" : ""}`}
-          aria-label={t(lang, "hudTeleprompterBtn")}
-          aria-pressed={teleprompterOpen}
-          title={t(lang, "hudTeleprompterBtn")}
-          onClick={() => void onToggleTeleprompter()}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-            <rect x="4" y="4" width="16" height="16" rx="2.5" />
-            <path d="M8 9h8M8 13h8M8 17h5" />
-          </svg>
-        </button>
-
-        <button
-          type="button"
-          className={`hud-icon-btn hud-countdown-btn${countdownSetting > 0 ? " active" : ""}`}
-          aria-label={t(lang, "settingsCountdownLabel")}
-          title={`${t(lang, "settingsCountdownLabel")}: ${countdownSetting === 0 ? t(lang, "settingsCountdownOff") : `${countdownSetting}s`}`}
-          disabled={recording || finalizing}
-          onClick={onCycleCountdown}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-            <circle cx="12" cy="13" r="8" />
-            <path d="M9.5 2h5M12 2v3" />
-          </svg>
-          <span className="hud-countdown-tag mono">
-            {countdownSetting === 0 ? "0" : `${countdownSetting}`}
-          </span>
-        </button>
-
-        <span className="hud-divider" aria-hidden="true" />
-
-        <button
-          type="button"
-          className="hud-icon-btn"
-          aria-label={t(lang, "hudHomeBtn")}
-          title={t(lang, "hudHomeBtn")}
-          disabled={recording || finalizing || countdownLeft !== null}
-          onClick={onHome}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-            <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9.5Z" />
-          </svg>
-        </button>
-
-        <button
-          type="button"
-          className="hud-icon-btn"
-          aria-label={recording ? t(lang, "hudHideBtn") : t(lang, "teleprompterCloseBtn")}
-          title={recording ? t(lang, "hudHideBtn") : t(lang, "teleprompterCloseBtn")}
-          onClick={onHideOrClose}
-        >
-          {recording ? (
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
-              <path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7" />
-            </svg>
-          ) : (
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
-              <path d="M6 6l12 12M18 6L6 18" />
-            </svg>
-          )}
-        </button>
-      </div>
-
+    <div className="vf-root">
       {error && (
-        <div className="hud-error" role="alert">
+        <div className="vf-error" role="alert">
           {error}
         </div>
       )}
+
+      {sourceMenuOpen && !recording && !finalizing && (
+        <section className="vf-drawer" aria-label={t(lang, "hudSourceDrawerTitle")}>
+          <div className="vf-drawer-head">
+            <button
+              type="button"
+              className="vf-drawer-region-btn"
+              onClick={() => void onOpenRegionSelector()}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4" />
+                <circle cx="12" cy="12" r="2.2" />
+              </svg>
+              <span>{t(lang, "hudRegionSelectBtn")}</span>
+              <span className="vf-drawer-region-hint">{t(lang, "hudRegionSelectHint")}</span>
+            </button>
+          </div>
+
+          <div className="vf-drawer-section">
+            <div className="vf-drawer-label">{t(lang, "hudDisplaysSection")}</div>
+            {catalog.displays.map((d) => {
+              const active =
+                (d.is_primary && selected.target.kind === "primary_display") ||
+                (selected.target.kind === "display" && selected.target.display_id === d.display_id);
+              return (
+                <button
+                  key={d.display_id}
+                  type="button"
+                  className={`vf-source-row${active ? " active" : ""}`}
+                  onClick={() => onSelectDisplay(d)}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                    <rect x="3" y="4" width="18" height="12" rx="1.5" />
+                    <path d="M8 20h8M12 16v4" />
+                  </svg>
+                  <span className="vf-source-row-name">
+                    {d.is_primary ? t(lang, "hudPrimaryDisplay") : d.label}
+                  </span>
+                  <span className="vf-source-row-dims mono">
+                    {d.width}×{d.height}
+                  </span>
+                  {active && <span className="vf-active-led" aria-hidden="true" />}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="vf-drawer-section">
+            <div className="vf-drawer-label-row">
+              <div className="vf-drawer-label">{t(lang, "hudWindowsSection")}</div>
+              <button
+                type="button"
+                className="vf-drawer-refresh"
+                aria-label={t(lang, "hudRefreshSources")}
+                title={t(lang, "hudRefreshSources")}
+                onClick={() => void refreshSources()}
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <path d="M20 11a8 8 0 1 0 2 5.3M20 4v7h-7" />
+                </svg>
+              </button>
+            </div>
+            <div className="vf-window-list">
+              {catalog.windows.length === 0 ? (
+                <div className="vf-drawer-empty">{t(lang, "hudNoWindows")}</div>
+              ) : (
+                catalog.windows.map((w) => {
+                  const active =
+                    selected.target.kind === "window" && selected.target.window_id === w.window_id;
+                  return (
+                    <button
+                      key={w.window_id}
+                      type="button"
+                      className={`vf-source-row${active ? " active" : ""}`}
+                      onClick={() => onSelectWindow(w)}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                        <rect x="3" y="5" width="18" height="14" rx="1.5" />
+                        <path d="M3 9h18" />
+                      </svg>
+                      <span className="vf-source-row-name">
+                        <strong>{w.app_name}</strong>
+                        {w.title && w.title !== w.app_name ? (
+                          <span className="vf-source-row-title"> · {w.title}</span>
+                        ) : null}
+                      </span>
+                      <span className="vf-source-row-dims mono">
+                        {w.width}×{w.height}
+                      </span>
+                      {active && <span className="vf-active-led" aria-hidden="true" />}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      <div className="vf-dock" data-tauri-drag-region>
+        <span className="vf-tick tl" aria-hidden="true" />
+        <span className="vf-tick tr" aria-hidden="true" />
+        <span className="vf-tick bl" aria-hidden="true" />
+        <span className="vf-tick br" aria-hidden="true" />
+
+        <div className="vf-brand" data-tauri-drag-region title="huanyu-lumen">
+          <svg className="lumen-mark-svg" width="16" height="16" viewBox="0 0 256 256" aria-hidden="true">
+            <path className="lumen-mark-primary" d="M32 114 L112 34 V92 L32 172 Z M62 172 L112 122 V172 L62 222 Z" />
+            <path className="lumen-mark-accent" d="M224 114 L144 34 V92 L224 172 Z M194 172 L144 122 V172 L194 222 Z" />
+          </svg>
+        </div>
+
+        <div className="vf-target-group">
+          <button
+            type="button"
+            className={`vf-source-trigger${sourceMenuOpen ? " open" : ""}`}
+            disabled={recording || finalizing}
+            aria-expanded={sourceMenuOpen}
+            onClick={() => void setMenuOpenSynced(!sourceMenuOpen)}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              {selected.target.kind === "region" ? (
+                <path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4" />
+              ) : selected.target.kind === "window" ? (
+                <>
+                  <rect x="3" y="5" width="18" height="14" rx="1.5" />
+                  <path d="M3 9h18" />
+                </>
+              ) : (
+                <>
+                  <rect x="3" y="4" width="18" height="12" rx="1.5" />
+                  <path d="M8 20h8M12 16v4" />
+                </>
+              )}
+            </svg>
+            <span className="vf-source-name">{activeLabel}</span>
+            <span className="vf-source-dims mono">{selected.dims}</span>
+            <svg className="vf-chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <path d={sourceMenuOpen ? "M6 9l6 6 6-6" : "M6 15l6-6 6 6"} />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            className={`vf-switch${selected.target.kind === "region" ? " active" : ""}`}
+            disabled={recording || finalizing}
+            aria-label={t(lang, "hudRegionSelectBtn")}
+            title={t(lang, "hudRegionSelectBtn")}
+            onClick={() => void onOpenRegionSelector()}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4" />
+              <circle cx="12" cy="12" r="2" />
+            </svg>
+            <span className="vf-led" aria-hidden="true" />
+          </button>
+        </div>
+
+        <span className="vf-sep" aria-hidden="true" />
+
+        <div className="vf-switches">
+          <button
+            type="button"
+            className={`vf-switch${mic ? " active" : ""}`}
+            aria-label={t(lang, "recordMicToggle")}
+            aria-pressed={mic}
+            title={t(lang, "recordMicToggle")}
+            disabled={recording || finalizing}
+            onClick={() => {
+              const next = !mic;
+              setMic(next);
+              persistPatch({ default_mic: next });
+            }}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <rect x="9" y="3" width="6" height="11" rx="2.5" />
+              <path d="M5 11a7 7 0 0 0 14 0M12 18v3M8.5 21h7" />
+              {!mic && <path d="M4 4l16 16" strokeWidth="1.8" />}
+            </svg>
+            <span className="vf-led" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className={`vf-switch${systemAudio ? " active" : ""}`}
+            aria-label={t(lang, "recordSystemToggle")}
+            aria-pressed={systemAudio}
+            title={t(lang, "recordSystemToggle")}
+            disabled={recording || finalizing}
+            onClick={() => {
+              const next = !systemAudio;
+              setSystemAudio(next);
+              persistPatch({ default_system_audio: next });
+            }}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <path d="M11 5L6 9H3v6h3l5 4V5Z" />
+              {systemAudio ? (
+                <path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 6a9 9 0 0 1 0 12" />
+              ) : (
+                <path d="M16 9l5 6M21 9l-5 6" />
+              )}
+            </svg>
+            <span className="vf-led" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className={`vf-switch${camera ? " active" : ""}`}
+            aria-label={t(lang, "recordCameraToggle")}
+            aria-pressed={camera}
+            title={t(lang, "recordCameraToggle")}
+            onClick={() => void onToggleCamera()}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <rect x="3" y="6.5" width="13" height="11" rx="2" />
+              <path d="M16 10l5-3v10l-5-3" />
+              {!camera && <path d="M3 4l18 16" strokeWidth="1.8" />}
+            </svg>
+            <span className="vf-led" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className={`vf-switch${teleprompterOpen ? " active" : ""}`}
+            aria-label={t(lang, "hudTeleprompterBtn")}
+            aria-pressed={teleprompterOpen}
+            title={t(lang, "hudTeleprompterBtn")}
+            onClick={() => void onToggleTeleprompter()}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <rect x="4" y="4" width="16" height="16" rx="2" />
+              <path d="M8 9h8M8 13h8M8 17h5" />
+            </svg>
+            <span className="vf-led" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className={`vf-switch vf-delay-btn${countdownSetting > 0 ? " active" : ""}`}
+            aria-label={t(lang, "settingsCountdownLabel")}
+            title={`${t(lang, "settingsCountdownLabel")}: ${countdownSetting === 0 ? t(lang, "settingsCountdownOff") : `${countdownSetting}s`}`}
+            disabled={recording || finalizing}
+            onClick={onCycleCountdown}
+          >
+            <span className="mono">{countdownSetting}s</span>
+            <span className="vf-led" aria-hidden="true" />
+          </button>
+        </div>
+
+        <span className="vf-sep" aria-hidden="true" />
+
+        <div className="vf-right">
+          <button
+            type="button"
+            className={`vf-shutter${recording ? " recording" : ""}${countdownLeft !== null ? " countdown" : ""}`}
+            disabled={finalizing}
+            title={
+              countdownLeft !== null
+                ? t(lang, "hudCancelCountdown")
+                : recording
+                  ? t(lang, "recordStopBtn")
+                  : t(lang, "recordStartBtn")
+            }
+            onClick={() => void onRecordClick()}
+          >
+            {countdownLeft !== null ? (
+              <span className="mono">{countdownLeft}</span>
+            ) : recording ? (
+              <>
+                <span className="vf-shutter-sq" aria-hidden="true" />
+                <span className="mono">{fmtElapsed(elapsedSecs)}</span>
+              </>
+            ) : finalizing ? (
+              <span>{t(lang, "recordFinalizing")}</span>
+            ) : (
+              <>
+                <span className="vf-aperture-dot" aria-hidden="true" />
+                <span>{t(lang, "hudShutterRecord")}</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="vf-util-btn"
+            aria-label={t(lang, "hudHomeBtn")}
+            title={t(lang, "hudHomeBtn")}
+            disabled={recording || finalizing || countdownLeft !== null}
+            onClick={onHome}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9.5Z" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            className="vf-util-btn"
+            aria-label={recording ? t(lang, "hudHideBtn") : t(lang, "teleprompterCloseBtn")}
+            title={recording ? t(lang, "hudHideBtn") : t(lang, "teleprompterCloseBtn")}
+            onClick={onHideOrClose}
+          >
+            {recording ? (
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7" />
+              </svg>
+            ) : (
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
+            )}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

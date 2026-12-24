@@ -1,7 +1,9 @@
 fn main() {
     println!("cargo:rerun-if-changed=src/mac_capture_common.h");
     println!("cargo:rerun-if-changed=src/mac_sck_audio.h");
+    println!("cargo:rerun-if-changed=src/mac_sck_filter.h");
     println!("cargo:rerun-if-changed=src/mac_sck_bridge.m");
+    println!("cargo:rerun-if-changed=src/mac_sck_sources.m");
     println!("cargo:rerun-if-changed=src/mac_vision_bridge.m");
     println!("cargo:rerun-if-changed=src/mac_mouse_bridge.m");
     println!("cargo:rerun-if-changed=src/mac_ax_bridge.m");
@@ -9,6 +11,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         cc::Build::new()
             .file("src/mac_sck_bridge.m")
+            .file("src/mac_sck_sources.m")
             .file("src/mac_vision_bridge.m")
             .file("src/mac_mouse_bridge.m")
             .file("src/mac_ax_bridge.m")

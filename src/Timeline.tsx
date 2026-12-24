@@ -23,6 +23,7 @@ interface TrackView {
 }
 
 interface TimelineStateJson {
+  ir?: { canvas?: { fps?: number } };
   tracks: TrackView[];
   duration_us: number;
   undo_depth: number;
@@ -130,11 +131,23 @@ const LIGHT_CANVAS: CanvasPalette = {
   },
 };
 
-function fmtTimecode(us: number): string {
-  const safe = Math.max(0, us) / 1e6;
-  const mins = Math.floor(safe / 60);
-  const secs = (safe % 60).toFixed(2).padStart(5, "0");
-  return `${String(mins).padStart(2, "0")}:${secs}`;
+function fmtFrameTimecode(us: number, fps: number): string {
+  const safeFps = Math.max(1, Math.round(fps));
+  const totalFrames = Math.max(0, Math.round((Math.max(0, us) / 1e6) * safeFps));
+  const frames = totalFrames % safeFps;
+  const totalSecs = Math.floor(totalFrames / safeFps);
+  const secs = totalSecs % 60;
+  const mins = Math.floor(totalSecs / 60) % 60;
+  const hours = Math.floor(totalSecs / 3600);
+  return `${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}:${String(frames).padStart(2, "0")}`;
+}
+
+function stepFrameUs(currentUs: number, durationUs: number, fps: number, delta: number): number {
+  const safeFps = Math.max(1, Math.round(fps));
+  const curFrame = Math.round((Math.max(0, currentUs) / 1e6) * safeFps);
+  const nextFrame = Math.max(0, curFrame + delta);
+  const nextUs = Math.round((nextFrame * 1e6) / safeFps);
+  return Math.max(0, Math.min(Math.max(0, durationUs), nextUs));
 }
 
 function drawRoundedRect(
@@ -200,6 +213,7 @@ export function Timeline({
   onChanged?: () => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const timelineRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragRef = useRef<{ id: string; trackKind: string; startX: number } | null>(null);
   const [state, setState] = useState<TimelineStateJson | null>(null);
@@ -215,6 +229,52 @@ export function Timeline({
   const [pointerCursor, setPointerCursor] = useState(false);
   const [viewport, setViewport] = useState({ w: 800, h: 196 });
   const [scrollPos, setScrollPos] = useState({ left: 0, top: 0 });
+  const playheadRef = useRef(0);
+  const stateRef = useRef<TimelineStateJson | null>(null);
+  const viewportWRef = useRef(800);
+  const fps = Math.max(1, Math.round(state?.ir?.canvas?.fps ?? 60));
+  const fpsRef = useRef(fps);
+  playheadRef.current = playhead;
+  stateRef.current = state;
+  viewportWRef.current = viewport.w;
+  fpsRef.current = fps;
+
+  const ensurePlayheadVisible = useCallback((us: number) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const px = HEADER_W + (Math.max(0, us) / 1e6) * PPS - el.scrollLeft;
+    if (px < HEADER_W + 24) {
+      el.scrollLeft = Math.max(0, (us / 1e6) * PPS - 40);
+    } else if (px > viewportWRef.current - 40) {
+      el.scrollLeft = Math.max(0, (us / 1e6) * PPS - (viewportWRef.current - HEADER_W - 60));
+    }
+  }, []);
+
+  const stepFrames = useCallback(
+    (delta: number) => {
+      const dur = stateRef.current?.duration_us ?? 0;
+      const curFps = fpsRef.current;
+      const nextUs = stepFrameUs(playheadRef.current, dur, curFps, delta);
+      setPaused(true);
+      setPlayhead(nextUs);
+      playheadRef.current = nextUs;
+      ensurePlayheadVisible(nextUs);
+      void invoke<{ position_us: number; paused: boolean }>("playback_step_frame", {
+        deltaFrames: delta,
+        fps: curFps,
+      })
+        .then((res) => {
+          if (res && typeof res.position_us === "number") {
+            setPlayhead(res.position_us);
+            setPaused(res.paused);
+          }
+        })
+        .catch(() => {
+          void invoke("playback_seek", { tUs: nextUs }).catch(() => {});
+        });
+    },
+    [ensurePlayheadVisible],
+  );
 
   const refresh = useCallback(async () => {
     const [s, pb] = await Promise.all([
@@ -251,19 +311,28 @@ export function Timeline({
     };
   }, []);
 
-  // Spacebar toggles play/pause when focus is not inside an interactive control.
+  // Spacebar toggles play/pause; ArrowLeft / ArrowRight step single frames (Shift: ±10).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== "Space" || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
         (target.tagName === "INPUT" ||
           target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" ||
-          target.tagName === "BUTTON" ||
           target.isContentEditable)
       ) {
+        return;
+      }
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        e.stopPropagation();
+        const mag = e.shiftKey ? 10 : 1;
+        stepFrames(e.key === "ArrowRight" ? mag : -mag);
+        return;
+      }
+      if (e.code !== "Space" || e.repeat || target?.tagName === "BUTTON") {
         return;
       }
       e.preventDefault();
@@ -271,9 +340,9 @@ export function Timeline({
         .then(setPaused)
         .catch(() => {});
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [stepFrames]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -382,7 +451,7 @@ export function Timeline({
       ctx.moveTo(rx, tracksTop - 6);
       ctx.lineTo(rx, tracksTop);
       ctx.stroke();
-      ctx.fillText(`${sec}s`, rx + 5, chapterH + 14.5);
+      ctx.fillText(`${sec}s`, rx + 7, chapterH + 14.5);
     }
     ctx.restore();
 
@@ -575,6 +644,11 @@ export function Timeline({
   };
 
   const onMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active !== timelineRef.current && active.tagName === "BUTTON") {
+      active.blur();
+    }
+    timelineRef.current?.focus({ preventScroll: true });
     const hit = hitTest(e);
     if (!hit) {
       setSelected(null);
@@ -646,9 +720,10 @@ export function Timeline({
   })();
 
   return (
-    <div className="timeline">
+    <div className="timeline" ref={timelineRef} tabIndex={-1}>
       <div className="timeline-toolbar">
         <button
+          type="button"
           className="play-btn"
           onClick={() => {
             void invoke<boolean>("playback_toggle_pause")
@@ -668,9 +743,35 @@ export function Timeline({
           )}
           {paused ? t(lang, "playBtn") : t(lang, "pauseBtn")}
         </button>
+        <div className="frame-step-group" role="group" aria-label={t(lang, "frameStepGroupLabel")}>
+          <button
+            type="button"
+            className="frame-step-btn"
+            aria-label={t(lang, "frameStepPrev")}
+            title={t(lang, "frameStepPrev")}
+            onClick={() => stepFrames(-1)}
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+              <path d="M4 3.5v9M11.5 3.5L6.5 8l5 4.5" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className="frame-step-btn"
+            aria-label={t(lang, "frameStepNext")}
+            title={t(lang, "frameStepNext")}
+            onClick={() => stepFrames(1)}
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+              <path d="M12 3.5v9M4.5 3.5L9.5 8l-5 4.5" />
+            </svg>
+          </button>
+        </div>
         <span className="timeline-clock mono">
-          {fmtTimecode(Math.max(0, playhead))}{" "}
-          <span className="timeline-clock-total">/ {fmtTimecode(state?.duration_us ?? 0)}</span>
+          {fmtFrameTimecode(Math.max(0, playhead), fps)}{" "}
+          <span className="timeline-clock-total">
+            / {fmtFrameTimecode(state?.duration_us ?? 0, fps)}
+          </span>
         </span>
         <span className="toolbar-sep" aria-hidden="true" />
         <button

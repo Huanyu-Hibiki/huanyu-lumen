@@ -13,6 +13,7 @@
 
 #import "mac_capture_common.h"
 #import "mac_sck_audio.h"
+#import "mac_sck_filter.h"
 
 static inline void sck_write_err(char *buf, size_t cap, NSString *msg) {
     lumen_cap_copy_cstr(buf, cap, msg, "unknown ScreenCaptureKit error");
@@ -233,6 +234,12 @@ void *lumen_mac_sck_start(
     const uint32_t *excluded_pids,
     size_t excluded_pid_count,
     int32_t capture_audio,
+    int32_t target_kind,
+    uint32_t target_id,
+    int32_t rx,
+    int32_t ry,
+    uint32_t rw,
+    uint32_t rh,
     LumenMacVideoCb video_cb,
     LumenMacAudioCb audio_cb,
     LumenMacErrCb err_cb,
@@ -264,48 +271,8 @@ void *lumen_mac_sck_start(
             return NULL;
         }
 
-        CGDirectDisplayID mainID = CGMainDisplayID();
-        SCDisplay *display = content.displays.firstObject;
-        for (SCDisplay *d in content.displays) {
-            if (d.displayID == mainID) {
-                display = d;
-                break;
-            }
-        }
-
-        uint32_t physW = 0;
-        uint32_t physH = 0;
-        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display.displayID);
-        if (mode) {
-            physW = ((uint32_t)CGDisplayModeGetPixelWidth(mode)) & ~1u;
-            physH = ((uint32_t)CGDisplayModeGetPixelHeight(mode)) & ~1u;
-            CGDisplayModeRelease(mode);
-        }
-        if (physW == 0 || physH == 0) {
-            physW = ((uint32_t)display.width) & ~1u;
-            physH = ((uint32_t)display.height) & ~1u;
-        }
-
-        NSMutableArray<SCRunningApplication *> *excludedApps = [NSMutableArray array];
-        if (excluded_pids && excluded_pid_count > 0) {
-            for (SCRunningApplication *app in content.applications) {
-                for (size_t i = 0; i < excluded_pid_count; i++) {
-                    if ((uint32_t)app.processID == excluded_pids[i]) {
-                        [excludedApps addObject:app];
-                        break;
-                    }
-                }
-            }
-        }
-
-        SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display
-                                                       excludingApplications:excludedApps
-                                                            exceptingWindows:@[]];
-
         uint32_t safeFps = fps > 0 ? fps : 30;
         SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
-        cfg.width = physW;
-        cfg.height = physH;
         cfg.minimumFrameInterval = CMTimeMake(1, (int32_t)safeFps);
         cfg.queueDepth = 5;
         cfg.showsCursor = NO;
@@ -315,6 +282,15 @@ void *lumen_mac_sck_start(
             cfg.sampleRate = 48000;
             cfg.channelCount = 2;
             cfg.excludesCurrentProcessAudio = YES;
+        }
+
+        SCContentFilter *filter = lumen_sck_build_filter_and_config(
+            content, excluded_pids, excluded_pid_count,
+            target_kind, target_id, rx, ry, rw, rh,
+            cfg, err_buf, err_cap
+        );
+        if (!filter) {
+            return NULL;
         }
 
         LumenSckStreamObj *obj = [[LumenSckStreamObj alloc] init];

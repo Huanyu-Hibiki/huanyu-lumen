@@ -22,6 +22,8 @@ mod playback_camera;
 pub mod playback_cmds;
 pub mod preview_layout;
 pub mod projects_cmds;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod region_cmds;
 pub mod review_cmds;
 pub mod settings;
 #[cfg(any(windows, target_os = "macos"))]
@@ -156,6 +158,7 @@ pub fn run() {
                 playback_cmds::playback_position_us,
                 playback_cmds::playback_status,
                 playback_cmds::playback_seek,
+                playback_cmds::playback_step_frame,
                 playback_cmds::playback_toggle_pause,
                 settings::settings_get,
                 settings::settings_save,
@@ -190,8 +193,12 @@ pub fn run() {
                 capture_stop,
                 hud_cmds::hud_open,
                 hud_cmds::hud_close,
+                hud_cmds::hud_set_expanded,
                 hud_cmds::hud_set_webcam,
                 hud_cmds::capture_list_sources,
+                region_cmds::region_selector_open,
+                region_cmds::region_selector_confirm,
+                region_cmds::region_selector_cancel,
                 teleprompter_status,
                 teleprompter_toggle,
                 teleprompter_close

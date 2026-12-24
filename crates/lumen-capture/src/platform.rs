@@ -12,6 +12,7 @@ use lumen_media::{CameraError, CameraSource, color::bgra_to_nv12};
 
 use crate::CaptureError;
 use crate::clock::{QpcClock, QpcOrigin};
+use crate::session_config::CaptureTarget;
 
 pub(crate) enum FramePixels {
     Bgra(Vec<u8>),
@@ -58,6 +59,7 @@ impl PlatformScreenCapture {
         enable_system_audio: bool,
         system_wav_path: std::path::PathBuf,
         flush_interval: Duration,
+        target: &CaptureTarget,
         clock: QpcClock,
         origin: QpcOrigin,
         sink: SyncSender<CapturedFrame>,
@@ -73,6 +75,7 @@ impl PlatformScreenCapture {
                 enable_system_audio,
                 system_wav_path,
                 flush_interval,
+                target,
             );
             let (wgc_tx, wgc_rx) = std::sync::mpsc::sync_channel::<crate::wgc::WgcFrame>(64);
             let inner = crate::wgc::WinWgcCapture::start(clock, origin, wgc_tx)?;
@@ -120,6 +123,7 @@ impl PlatformScreenCapture {
                 fps,
                 excluded_pids,
                 sys_cfg,
+                target,
                 clock,
                 origin,
                 sink,

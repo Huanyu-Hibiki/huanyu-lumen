@@ -5,29 +5,22 @@
 #![cfg(target_os = "macos")]
 
 use std::ffi::{CStr, c_char, c_void};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
 
-use lumen_media::{AudioCaptureReport, WavStreamWriter};
+use lumen_media::AudioCaptureReport;
 
 use crate::CaptureError;
 use crate::clock::{QpcClock, QpcOrigin};
+pub(crate) use crate::mac_sck_audio::SystemAudioConfig;
+use crate::mac_sck_audio::{SYSTEM_AUDIO_RATE, SystemAudioPacket, spawn_system_audio_writer};
+use crate::mac_sck_sources::pack_target_ffi;
 use crate::platform::{CapturedFrame, FramePixels};
+use crate::session_config::CaptureTarget;
 
 const ERR_CAP: usize = 512;
-const SYSTEM_AUDIO_RATE: u32 = 48_000;
-
-/// One system-audio packet: `(capture timestamp us, interleaved stereo i16)`.
-type SystemAudioPacket = (i64, Vec<i16>);
-/// Spawned writer thread handle plus its finalize result.
-type SystemAudioWriter = (
-    SyncSender<SystemAudioPacket>,
-    JoinHandle<Result<AudioCaptureReport, CaptureError>>,
-);
 
 type VideoCb = extern "C" fn(
     ctx: *mut c_void,
@@ -54,6 +47,12 @@ unsafe extern "C" {
         excluded_pids: *const u32,
         excluded_pid_count: usize,
         capture_audio: i32,
+        target_kind: i32,
+        target_id: u32,
+        rx: i32,
+        ry: i32,
+        rw: u32,
+        rh: u32,
         video_cb: VideoCb,
         audio_cb: AudioCb,
         err_cb: ErrCb,
@@ -67,11 +66,6 @@ unsafe extern "C" {
 /// Returns `true` if macOS Screen Recording permission is already granted.
 pub fn screen_capture_preflight() -> bool {
     unsafe { lumen_mac_sck_preflight() != 0 }
-}
-
-pub(crate) struct SystemAudioConfig {
-    pub(crate) out_path: PathBuf,
-    pub(crate) flush_interval: Duration,
 }
 
 struct SckSharedCtx {
@@ -169,51 +163,8 @@ extern "C" fn on_stream_error(ctx: *mut c_void, utf8_err: *const c_char) {
     }
 }
 
-fn spawn_system_audio_writer(cfg: SystemAudioConfig) -> Result<SystemAudioWriter, CaptureError> {
-    let (tx, rx): (SyncSender<SystemAudioPacket>, _) = mpsc::sync_channel(256);
-    let join = std::thread::Builder::new()
-        .name("lumen-sck-audio".into())
-        .spawn(move || -> Result<AudioCaptureReport, CaptureError> {
-            let mut wav = WavStreamWriter::create(&cfg.out_path, SYSTEM_AUDIO_RATE, 2)?;
-            let mut first_origin_unclamped: Option<i64> = None;
-            let mut last_cb_us = 0_i64;
-            let mut last_flush = Instant::now();
-            while let Ok((cb_us, pcm)) = rx.recv() {
-                let frames_in = (pcm.len() / 2) as i64;
-                let pkt_dur_us = (frames_in * 1_000_000) / i64::from(SYSTEM_AUDIO_RATE);
-                if first_origin_unclamped.is_none() {
-                    first_origin_unclamped = Some(cb_us - pkt_dur_us);
-                }
-                last_cb_us = cb_us;
-                wav.write_i16(&pcm)?;
-                if last_flush.elapsed() >= cfg.flush_interval {
-                    wav.flush_header()?;
-                    last_flush = Instant::now();
-                }
-            }
-            let summary = wav.finalize()?;
-            let origin = first_origin_unclamped.unwrap_or(0).max(0);
-            let wall_span_us = match first_origin_unclamped {
-                Some(raw_origin) => (last_cb_us - raw_origin).max(0),
-                None => 0,
-            };
-            Ok(AudioCaptureReport {
-                path: summary.path,
-                sample_rate: summary.sample_rate,
-                channels: summary.channels,
-                total_frames: summary.total_frames,
-                duration_us: summary.duration_us,
-                origin_us: origin,
-                wall_span_us,
-            })
-        })
-        .map_err(|e| CaptureError::Os(format!("spawn sck audio writer: {e}")))?;
-    Ok((tx, join))
-}
-
-/// Active `ScreenCaptureKit` capture stream for primary monitor video and
-/// optional system audio loopback. Crate-private: reached only through
-/// [`crate::platform::PlatformScreenCapture`] so `CapturedFrame` stays internal.
+/// Active `ScreenCaptureKit` capture stream for display, window, or region
+/// video plus optional system audio loopback.
 pub(crate) struct MacSckCapture {
     handle: *mut c_void,
     ctx_ptr: *mut SckSharedCtx,
@@ -233,11 +184,13 @@ impl MacSckCapture {
         fps: u32,
         excluded_pids: &[u32],
         system_audio: Option<SystemAudioConfig>,
+        target: &CaptureTarget,
         clock: QpcClock,
         origin: QpcOrigin,
         video_sink: SyncSender<CapturedFrame>,
     ) -> Result<Self, CaptureError> {
         let capture_audio = i32::from(system_audio.is_some());
+        let (target_kind, target_id, rx, ry, rw, rh) = pack_target_ffi(target);
         let (audio_sink, audio_join) = match system_audio {
             Some(cfg) => {
                 let (tx, j) = spawn_system_audio_writer(cfg)?;
@@ -265,6 +218,12 @@ impl MacSckCapture {
                 excluded_pids.as_ptr(),
                 excluded_pids.len(),
                 capture_audio,
+                target_kind,
+                target_id,
+                rx,
+                ry,
+                rw,
+                rh,
                 on_video_frame,
                 on_audio_packet,
                 on_stream_error,
@@ -349,8 +308,8 @@ mod tests {
     ) {
         let clock = QpcClock::new();
         let origin = clock.recording_origin();
-        let (video_tx, _video_rx) = mpsc::sync_channel::<CapturedFrame>(1);
-        let (audio_tx, audio_rx) = mpsc::sync_channel::<(i64, Vec<i16>)>(8);
+        let (video_tx, _video_rx) = std::sync::mpsc::sync_channel::<CapturedFrame>(1);
+        let (audio_tx, audio_rx) = std::sync::mpsc::sync_channel::<(i64, Vec<i16>)>(8);
         let ctx = Box::new(SckSharedCtx {
             clock,
             origin,

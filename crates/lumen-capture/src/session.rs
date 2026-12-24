@@ -25,7 +25,7 @@ use crate::finalize::{
     finalize_recording,
 };
 #[cfg(target_os = "macos")]
-use crate::mac_mouse::{MouseTracker, MouseTrackerHandle, primary_monitor_map};
+use crate::mac_mouse::{MouseTracker, MouseTrackerHandle};
 #[cfg(windows)]
 use crate::mouse::{MouseTracker, MouseTrackerHandle, primary_monitor_map};
 use crate::platform::{CapturedFrame, PlatformScreenCapture, open_native_camera};
@@ -127,6 +127,7 @@ impl RecordingSession {
             cfg!(target_os = "macos") && config.enable_system_audio,
             config.project_dir.join("media/system.wav"),
             config.telemetry_flush_interval,
+            &config.target,
             clock,
             origin,
             frame_tx,
@@ -165,6 +166,9 @@ impl RecordingSession {
             .then(|| clock.since_us(&origin).max(0));
 
         let (mouse, mouse_rx, probe_tx, probe_join) = if config.enable_input_telemetry {
+            #[cfg(target_os = "macos")]
+            let map = crate::mac_sck_sources::screen_map_for_target(&config.target)?;
+            #[cfg(windows)]
             let map = primary_monitor_map()?;
             let (m_tx, m_rx) = mpsc::channel::<TelemetryEvent>();
             let tracker = MouseTracker::start(clock, origin, map, m_tx)?;

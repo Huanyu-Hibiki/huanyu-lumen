@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
 import { RecordingHud } from "./RecordingHud";
+import { RegionSelector } from "./RegionSelector";
 import { Teleprompter } from "./Teleprompter";
 import { WebcamBubble } from "./WebcamBubble";
 import "./styles.css";
@@ -15,6 +16,8 @@ const view =
     <RecordingHud />
   ) : mode === "webcam" ? (
     <WebcamBubble />
+  ) : mode === "region" ? (
+    <RegionSelector />
   ) : (
     <App />
   );

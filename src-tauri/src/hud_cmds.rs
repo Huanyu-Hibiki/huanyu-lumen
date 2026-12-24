@@ -3,30 +3,25 @@
 
 #![cfg(any(windows, target_os = "macos"))]
 
-use serde::Serialize;
-use tauri::{Emitter, LogicalPosition, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use lumen_capture::{CaptureDisplayInfo, CaptureSourceCatalog};
+use tauri::{
+    Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+};
 
 use crate::AppState;
+use crate::region_cmds::REGION_LABEL;
 use crate::teleprompter_cmds::{TELEPROMPTER_LABEL, teleprompter_toggle};
 
 pub const HUD_LABEL: &str = "recording-hud";
 pub const WEBCAM_LABEL: &str = "webcam-bubble";
 
-const HUD_W: f64 = 640.0;
-const HUD_H: f64 = 96.0;
-const HUD_BOTTOM_MARGIN: f64 = 36.0;
+pub(crate) const HUD_W: f64 = 620.0;
+pub(crate) const HUD_COLLAPSED_H: f64 = 80.0;
+pub(crate) const HUD_EXPANDED_H: f64 = 380.0;
+const HUD_BOTTOM_MARGIN: f64 = 32.0;
 const WEBCAM_SIZE: f64 = 224.0;
 
-#[derive(Debug, Clone, Serialize)]
-pub struct CaptureSourceInfo {
-    pub id: String,
-    pub label: String,
-    pub width: u32,
-    pub height: u32,
-    pub is_primary: bool,
-}
-
-fn native_window_handle(win: &WebviewWindow) -> Result<isize, String> {
+pub(crate) fn native_window_handle(win: &WebviewWindow) -> Result<isize, String> {
     #[cfg(windows)]
     {
         Ok(win.hwnd().map_err(|e| e.to_string())?.0 as isize)
@@ -37,7 +32,7 @@ fn native_window_handle(win: &WebviewWindow) -> Result<isize, String> {
     }
 }
 
-fn monitor_logical_bounds(app: &tauri::AppHandle) -> Option<(f64, f64, f64, f64)> {
+pub(crate) fn monitor_logical_bounds(app: &tauri::AppHandle) -> Option<(f64, f64, f64, f64)> {
     let m = app.primary_monitor().ok().flatten()?;
     let scale = m.scale_factor();
     let scale = if scale.is_finite() && scale > 0.0 {
@@ -70,11 +65,11 @@ fn compute_bottom_center_pos(
 fn compute_webcam_pos(app: &tauri::AppHandle, h: f64) -> Option<(f64, f64)> {
     let (mx, my, _mw, mh) = monitor_logical_bounds(app)?;
     let x = mx + 48.0;
-    let y = my + (mh - h - HUD_H - HUD_BOTTOM_MARGIN - 20.0).max(48.0);
+    let y = my + (mh - h - HUD_COLLAPSED_H - HUD_BOTTOM_MARGIN - 20.0).max(48.0);
     Some((x, y))
 }
 
-fn exclude_window_from_capture(win: &WebviewWindow) -> Result<(), String> {
+pub(crate) fn exclude_window_from_capture(win: &WebviewWindow) -> Result<(), String> {
     let handle = native_window_handle(win)?;
     lumen_capture::set_window_capture_excluded(handle, true).map_err(|e| e.to_string())
 }
@@ -121,50 +116,95 @@ fn open_webcam_window(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn close_floating_window(app: &tauri::AppHandle, label: &str) {
+pub(crate) fn close_floating_window(app: &tauri::AppHandle, label: &str) {
     if let Some(win) = app.get_webview_window(label) {
         let _ = win.close();
     }
 }
 
-#[tauri::command]
-pub(crate) fn capture_list_sources(
-    app: tauri::AppHandle,
-) -> Result<Vec<CaptureSourceInfo>, String> {
+fn tauri_fallback_displays(app: &tauri::AppHandle) -> Vec<CaptureDisplayInfo> {
     let primary_name = app
         .primary_monitor()
         .ok()
         .flatten()
         .and_then(|m| m.name().cloned());
-    let mut sources = Vec::new();
+    let mut displays = Vec::new();
     if let Ok(monitors) = app.available_monitors() {
         for (idx, m) in monitors.into_iter().enumerate() {
+            let scale = m.scale_factor().max(1.0);
             let name = m.name().cloned();
             let is_primary = match (&primary_name, &name) {
                 (Some(p), Some(n)) => p == n,
                 _ => idx == 0,
             };
-            let label = name.unwrap_or_else(|| format!("Display {}", idx + 1));
+            let pos = m.position();
             let size = m.size();
-            sources.push(CaptureSourceInfo {
-                id: format!("display-{idx}"),
-                label,
-                width: size.width,
-                height: size.height,
+            displays.push(CaptureDisplayInfo {
+                display_id: idx as u32 + 1,
+                label: name.unwrap_or_else(|| format!("Display {}", idx + 1)),
+                x: (f64::from(pos.x) / scale).round() as i32,
+                y: (f64::from(pos.y) / scale).round() as i32,
+                width: (f64::from(size.width) / scale).round().max(1.0) as u32,
+                height: (f64::from(size.height) / scale).round().max(1.0) as u32,
+                scale_factor: scale,
                 is_primary,
             });
         }
     }
-    if sources.is_empty() {
-        sources.push(CaptureSourceInfo {
-            id: "display-0".into(),
-            label: "Primary Display".into(),
-            width: 1920,
-            height: 1080,
-            is_primary: true,
-        });
+    displays
+}
+
+#[tauri::command]
+pub(crate) fn capture_list_sources(app: tauri::AppHandle) -> Result<CaptureSourceCatalog, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut catalog = lumen_capture::list_capture_sources(std::process::id());
+        if catalog.displays.is_empty() {
+            catalog.displays = tauri_fallback_displays(&app);
+        }
+        Ok(catalog)
     }
-    Ok(sources)
+    #[cfg(windows)]
+    {
+        Ok(CaptureSourceCatalog {
+            displays: tauri_fallback_displays(&app),
+            windows: Vec::new(),
+        })
+    }
+}
+
+pub(crate) fn resize_hud_anchored_bottom(app: &tauri::AppHandle, expanded: bool) {
+    let Some(win) = app.get_webview_window(HUD_LABEL) else {
+        return;
+    };
+    let target_h = if expanded {
+        HUD_EXPANDED_H
+    } else {
+        HUD_COLLAPSED_H
+    };
+    let scale = win
+        .scale_factor()
+        .ok()
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(1.0);
+    let cur_pos = win
+        .outer_position()
+        .ok()
+        .map(|p| p.to_logical::<f64>(scale));
+    let cur_size = win.inner_size().ok().map(|s| s.to_logical::<f64>(scale));
+    let _ = win.set_size(LogicalSize::new(HUD_W, target_h));
+    if let (Some(pos), Some(sz)) = (cur_pos, cur_size) {
+        let bottom_y = pos.y + sz.height;
+        let min_y = monitor_logical_bounds(app).map_or(24.0, |(_, my, _, _)| my + 24.0);
+        let next_y = (bottom_y - target_h).max(min_y);
+        let _ = win.set_position(LogicalPosition::new(pos.x, next_y));
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn hud_set_expanded(app: tauri::AppHandle, expanded: bool) -> Result<(), String> {
+    resize_hud_anchored_bottom(&app, expanded);
+    Ok(())
 }
 
 #[tauri::command]
@@ -200,6 +240,7 @@ pub(crate) async fn hud_open(
     }
 
     if let Some(win) = app.get_webview_window(HUD_LABEL) {
+        resize_hud_anchored_bottom(&app, false);
         let _ = win.show();
         let _ = win.set_focus();
     } else {
@@ -209,7 +250,7 @@ pub(crate) async fn hud_open(
             WebviewUrl::App("index.html?mode=hud".into()),
         )
         .title("huanyu-lumen · Recording HUD")
-        .inner_size(HUD_W, HUD_H)
+        .inner_size(HUD_W, HUD_COLLAPSED_H)
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
@@ -217,7 +258,9 @@ pub(crate) async fn hud_open(
         .skip_taskbar(true)
         .shadow(false)
         .visible(false);
-        if let Some((x, y)) = compute_bottom_center_pos(&app, HUD_W, HUD_H, HUD_BOTTOM_MARGIN) {
+        if let Some((x, y)) =
+            compute_bottom_center_pos(&app, HUD_W, HUD_COLLAPSED_H, HUD_BOTTOM_MARGIN)
+        {
             builder = builder.position(x, y);
         }
         let win = match builder.build() {
@@ -232,7 +275,9 @@ pub(crate) async fn hud_open(
             restore_main_window(&app);
             return Err(e);
         }
-        if let Some((x, y)) = compute_bottom_center_pos(&app, HUD_W, HUD_H, HUD_BOTTOM_MARGIN) {
+        if let Some((x, y)) =
+            compute_bottom_center_pos(&app, HUD_W, HUD_COLLAPSED_H, HUD_BOTTOM_MARGIN)
+        {
             let _ = win.set_position(LogicalPosition::new(x, y));
         }
         if let Err(e) = win.show() {
@@ -257,6 +302,7 @@ pub(crate) async fn hud_close(
     show_main: bool,
     navigate_home: Option<bool>,
 ) -> Result<(), String> {
+    close_floating_window(&app, REGION_LABEL);
     close_floating_window(&app, HUD_LABEL);
     close_floating_window(&app, WEBCAM_LABEL);
     if navigate_home.unwrap_or(false) {
@@ -272,6 +318,7 @@ pub(crate) async fn hud_close(
 /// Closes recording overlays, brings `main` back, and notifies it to open the
 /// newly finalized `.lumenproj` in the editor paused at `00:00.00`.
 pub(crate) fn finish_recording_to_editor(app: &tauri::AppHandle, project_dir: &str) {
+    close_floating_window(app, REGION_LABEL);
     close_floating_window(app, HUD_LABEL);
     close_floating_window(app, WEBCAM_LABEL);
     close_floating_window(app, TELEPROMPTER_LABEL);

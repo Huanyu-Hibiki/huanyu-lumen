@@ -1,11 +1,67 @@
-//! [`SessionConfig`] — plain recording parameters for [`crate::session::RecordingSession`].
-//! Kept apart from `session.rs` so the session coordinator stays within the
-//! 400-line guardrail now that both Windows and macOS backends live in it.
+//! [`SessionConfig`] and capture-target/source DTOs shared across Windows and macOS.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::segmented::DEFAULT_SEGMENT_DURATION_US;
+
+/// Selected recording scope for screen capture.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CaptureTarget {
+    #[default]
+    PrimaryDisplay,
+    Display {
+        display_id: u32,
+    },
+    Window {
+        window_id: u32,
+        #[serde(default)]
+        bounds_logical: Option<[i32; 4]>,
+    },
+    Region {
+        display_id: u32,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    },
+}
+
+/// Logical display descriptor returned to the HUD source selector.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CaptureDisplayInfo {
+    pub display_id: u32,
+    pub label: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale_factor: f64,
+    pub is_primary: bool,
+}
+
+/// Shareable on-screen application window descriptor (logical coordinates).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureWindowInfo {
+    pub window_id: u32,
+    pub pid: u32,
+    pub app_name: String,
+    pub title: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Snapshot of shareable displays and open windows for the source picker & overlay.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CaptureSourceCatalog {
+    pub displays: Vec<CaptureDisplayInfo>,
+    pub windows: Vec<CaptureWindowInfo>,
+}
 
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
@@ -24,6 +80,7 @@ pub struct SessionConfig {
     pub enable_system_audio: bool,
     pub enable_camera: bool,
     pub camera_bitrate_bps: u32,
+    pub target: CaptureTarget,
 }
 
 impl SessionConfig {
@@ -42,6 +99,7 @@ impl SessionConfig {
             enable_system_audio: false,
             enable_camera: false,
             camera_bitrate_bps: 4_000_000,
+            target: CaptureTarget::PrimaryDisplay,
         }
     }
 
@@ -49,6 +107,11 @@ impl SessionConfig {
         self.enable_mic = mic;
         self.enable_system_audio = system_audio;
         self.enable_camera = camera;
+        self
+    }
+
+    pub fn with_target(mut self, target: CaptureTarget) -> Self {
+        self.target = target;
         self
     }
 }

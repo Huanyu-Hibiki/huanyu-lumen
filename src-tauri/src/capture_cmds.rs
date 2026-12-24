@@ -27,6 +27,8 @@ pub struct CaptureStartOptions {
     pub enable_camera: bool,
     #[serde(default)]
     pub output_dir: Option<String>,
+    #[serde(default)]
+    pub target: lumen_capture::CaptureTarget,
 }
 
 fn default_true() -> bool {
@@ -40,6 +42,7 @@ impl Default for CaptureStartOptions {
             enable_system_audio: false,
             enable_camera: false,
             output_dir: None,
+            target: lumen_capture::CaptureTarget::PrimaryDisplay,
         }
     }
 }
@@ -210,11 +213,13 @@ pub(crate) async fn capture_start(
         return Err(clear_recording_with_error(&state.capture.snapshot, e));
     }
 
-    let mut cfg = SessionConfig::new(&project_dir, project_id).with_av(
-        opts.enable_mic,
-        opts.enable_system_audio,
-        opts.enable_camera,
-    );
+    let mut cfg = SessionConfig::new(&project_dir, project_id)
+        .with_av(
+            opts.enable_mic,
+            opts.enable_system_audio,
+            opts.enable_camera,
+        )
+        .with_target(opts.target);
     cfg.disabled_pids = vec![std::process::id()];
     cfg.excluded_capture_pids = vec![std::process::id()];
 

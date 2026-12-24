@@ -19,6 +19,10 @@ pub mod mac_ocr;
 pub mod mac_probe;
 #[cfg(target_os = "macos")]
 pub mod mac_sck;
+#[cfg(target_os = "macos")]
+mod mac_sck_audio;
+#[cfg(target_os = "macos")]
+pub mod mac_sck_sources;
 #[cfg(windows)]
 pub mod mouse;
 pub mod ocr;
@@ -65,6 +69,8 @@ pub use mac_ocr::{MacVisionOcrEngine, render_text_gray8_macos};
 pub use mac_probe::{AxProbe, ax_is_trusted, clip_rect_to_window};
 #[cfg(target_os = "macos")]
 pub use mac_sck::screen_capture_preflight;
+#[cfg(target_os = "macos")]
+pub use mac_sck_sources::list_capture_sources;
 #[cfg(windows)]
 pub use mouse::{MouseTracker, MouseTrackerHandle, primary_monitor_map};
 pub use ocr::{
@@ -85,8 +91,9 @@ pub use segmented::{
 pub use semantic::{SemanticHit, SemanticOutcome, SemanticProbe, missing_semantic_line};
 #[cfg(any(windows, target_os = "macos"))]
 pub use session::RecordingSession;
-#[cfg(any(windows, target_os = "macos"))]
-pub use session_config::SessionConfig;
+pub use session_config::{
+    CaptureDisplayInfo, CaptureSourceCatalog, CaptureTarget, CaptureWindowInfo, SessionConfig,
+};
 pub use sync::{
     MAX_AV_SYNC_DRIFT_US, SyncReport, TrackSyncMetrics, evaluate_sync, nearest_frame_offset_us,
 };
