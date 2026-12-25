@@ -27,12 +27,16 @@ export function PreviewSlot({
   lang,
   tool = "zoom",
   refreshKey = 0,
+  aspectKey = "16:9",
+  canvasAspect = 16 / 9,
   onZoomAdded,
   onSelectionChange,
 }: {
   lang: Lang;
   tool?: CanvasTool;
   refreshKey?: number;
+  aspectKey?: string;
+  canvasAspect?: number;
   onZoomAdded?: () => void;
   onSelectionChange?: (hasSelection: boolean) => void;
 }) {
@@ -62,7 +66,7 @@ export function PreviewSlot({
 
   useEffect(() => {
     void fetchAnnotations();
-  }, [fetchAnnotations, refreshKey]);
+  }, [fetchAnnotations, refreshKey, aspectKey]);
 
   useEffect(() => {
     let disposed = false;
@@ -124,7 +128,7 @@ export function PreviewSlot({
       } catch {
         const availW = Math.max(160, stage.clientWidth - 48);
         const availH = Math.max(90, stage.clientHeight - 40);
-        const aspect = 16 / 9;
+        const aspect = Number.isFinite(canvasAspect) && canvasAspect > 0 ? canvasAspect : 16 / 9;
         let fitW = availW;
         let fitH = fitW / aspect;
         if (fitH > availH) {
@@ -163,7 +167,7 @@ export function PreviewSlot({
       window.removeEventListener("resize", sync);
       dprCleanup?.();
     };
-  }, []);
+  }, [aspectKey, canvasAspect]);
 
   const handleDeleteSelected = useCallback(async () => {
     if (!selectedId) return;

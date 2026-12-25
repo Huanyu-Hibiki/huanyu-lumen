@@ -160,6 +160,7 @@ pub fn run() {
                 commands::timeline_resolve_subtitle_correction,
                 commands::timeline_add_manual_zoom,
                 commands::timeline_set_camera_layout,
+                commands::timeline_set_canvas_layout,
                 commands::export_current_project,
                 commands::export_current_srt,
                 commands::timeline_undo,

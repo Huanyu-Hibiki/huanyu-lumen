@@ -323,6 +323,18 @@ impl TimelineSession {
         Ok(self.state())
     }
 
+    pub fn set_canvas_layout(
+        &mut self,
+        aspect: &str,
+        framing_mode: Option<lumen_ir::FramingMode>,
+    ) -> Result<TimelineState, TimelineSessionError> {
+        self.commit(Command::SetCanvasLayout {
+            aspect: aspect.into(),
+            framing_mode,
+        })?;
+        Ok(self.state())
+    }
+
     /// Current `context_fingerprint` seeded by package open or transcript persistence.
     pub fn context_fingerprint(&self) -> Option<lumen_ir::Fingerprint> {
         self.session.context_fingerprint().cloned()

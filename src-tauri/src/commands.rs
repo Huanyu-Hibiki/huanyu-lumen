@@ -210,16 +210,28 @@ pub(crate) fn timeline_add_manual_zoom(
                 .filter(|&end| end > src_start)
                 .unwrap_or_else(|| (src_start + 2_000_000).min(mat_dur));
         let safe_end = src_end.max((src_start + 1).min(mat_dur));
-        let zoom = lumen_ir::eval_zoom(ir, &screen_id, lumen_ir::TimeUs(src_start));
+        let src_at_playhead =
+            lumen_ir::project_timeline_to_source(ir, &screen_id, lumen_ir::TimeUs(center))
+                .map_or(src_start, |t| t.0);
         let video_aspect = ir
             .materials
             .get(&screen_id)
             .and_then(|m| Some(m.width? as f32 / m.height?.max(1) as f32))
             .unwrap_or(16.0 / 9.0);
+        let framing = crate::preview_layout::resolve_active_framing(
+            ir,
+            session.root(),
+            &screen_id,
+            center,
+            src_at_playhead,
+            video_aspect,
+        );
         let mapped = crate::preview_layout::slot_rect_to_source_uv(
             &ir.canvas,
             video_aspect,
-            zoom,
+            framing.camera_layout,
+            framing.has_camera,
+            framing.viewport,
             rect,
             false,
         );
@@ -234,6 +246,24 @@ pub(crate) fn timeline_set_camera_layout(
     layout: String,
 ) -> Result<serde_json::Value, String> {
     timeline_edit(&state, |session| session.set_camera_layout(&layout))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[tauri::command]
+pub(crate) fn timeline_set_canvas_layout(
+    state: tauri::State<'_, AppState>,
+    aspect: String,
+    framing_mode: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let parsed_mode = match framing_mode.as_deref() {
+        None => None,
+        Some("fit_card") => Some(lumen_ir::FramingMode::FitCard),
+        Some("smart_crop") => Some(lumen_ir::FramingMode::SmartCrop),
+        Some(other) => return Err(format!("unknown framing_mode: {other}")),
+    };
+    timeline_edit(&state, |session| {
+        session.set_canvas_layout(&aspect, parsed_mode)
+    })
 }
 
 #[cfg(any(windows, target_os = "macos"))]
