@@ -51,7 +51,7 @@ npx tauri build --bundles dmg
 - `APPLE_ID` / `APPLE_PASSWORD`（App 专用密码）/ `APPLE_TEAM_ID`（公证用）
 - `TAURI_SIGNING_PRIVATE_KEY` 与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（Tauri Updater 签名）
 
-通过 GitHub Actions 手动触发：在 Actions 页面运行 `CI` 的 `workflow_dispatch` 并勾选 `build_dmg`（对应 `.github/workflows/ci.yml` 的 `macos-release` 作业，产物名 `huanyu-lumen-macos-dmg`）。
+通过 GitHub Actions 触发（已与 PR CI 拆分为独立工作流 `.github/workflows/release.yml`，不会连带重跑双端全量检查）：在 Actions 页面运行 `Release` 的 `workflow_dispatch` 并勾选 `build_dmg`、推送 `v*` tag，或给 PR 添加 `build-dmg` 标签（对应 `macos-release` 作业；必需产物 `huanyu-lumen-macos-dmg`，可选 updater 产物 `huanyu-lumen-macos-updater`）。未配置 `TAURI_SIGNING_PRIVATE_KEY` 时会自动通过临时 `--config` 关闭 `createUpdaterArtifacts`，避免构建失败。
 
 ## 5. macOS 出口量化门禁复测（16:9 + 9:16）
 

@@ -14,7 +14,7 @@
 - macOS 冷启动（含 `.scratch/samples/lumen-sample.lumenproj`）`internal_ready_ms < 2000 ms`；
 - macOS 30s 静音播放 `>= 55 fps` 且音画误差 `p95 < 16 ms`；
 - 实录 1 条真实技术教程并导出一横（16:9）一竖（9:16）确认观感与字幕安全区（D10 / V2-8 自用打磨槽位）；
-- GitHub Actions PR CI（`windows-checks`、`macos-checks`、`cross-interop-win-opens-mac`、`cross-interop-mac-opens-win`，16:9 与 9:16 双向 `SSIM >= 0.99`）及 `workflow_dispatch`（`build_dmg=true`）全绿；
+- GitHub Actions PR CI（`windows-checks`、`macos-checks`、`cross-interop-win-opens-mac`、`cross-interop-mac-opens-win`，16:9 与 9:16 双向 `SSIM >= 0.99`）及独立发布工作流 `.github/workflows/release.yml`（`build_dmg` / `build-dmg` 与 `build_nsis` / `build-nsis`）全绿；
 - 将实测数据回填至 `docs/research/2026-12-25-v02-exit-gates.md`，并把本交接文件归档至 `docs/handoff/archive/`。
 
 ## 2. 已确认决策与明确不做（Out of Scope）
@@ -38,6 +38,8 @@
 - `de76a77` — 双轴 Review 修复（Core）：`split_top` 无真实摄像头退化为全主屏、`WinMfDecoder` 空样本有界重试 + `parse_mf_media_type_meta`、`ReframeSampler`（`O(N)` 预计算 / `O(log N)` 查询）、`context.rs` 两遍密码脱敏 + `from_utf8_lossy`、`context_telemetry.rs` 64 MiB 限额 + `.CACHE` 校验、马赛克方形比例修复、`audio_mix.rs` 4 小时分配上限
 - `2f4c2d9` — 双轴 Review 修复（App）：`review_cmds.rs::timeline_accept_proposal` 补调 `sync_playback_audio`、`CursorTrackCache` 锁外读盘与 `LiveCameraState` 缓存 `ReframeSampler`、`audio_projection_signature` 跳过非音频重载、消除 `playback_audio.rs` 1.88 let-chain、`PreviewSlot.tsx` 异步取消守卫、`useTimelineEdgeDrag.ts` 随 `state` 变更取消拖边、`ci.yml` 拆分 DMG（`error`）与 updater（`warn`）上传
 - `e41b631` — `retro` 固化 `docs/CODING_STANDARDS.md` 并补录 Windows 含样例包冷启动实测
+- `563d3be` — 修复非 Windows 平台 `crates/lumen-media/src/decoder_meta.rs` `dead_code` clippy 报错
+- `5e62877` — 修复 macOS `AVAssetWriter` interleave 死锁、`CLOCK_MONOTONIC` 超时与 `playback_audio_tests.rs` 抖动（PR #1 `CI` run `51748810673` 含 16:9 + 9:16 双向 `cross-ssim` 全绿）
 
 ### 3.2 Windows 全量验证与实机门禁（`2f4c2d9` / `e41b631`）
 - 最终 8 项联合门禁：`cargo fmt --all --check`、`npx tsc --noEmit`、`npm test`（14/14）、`npm run build`、`cargo clippy --workspace --all-targets --offline -- -D warnings`、`cargo run --offline -p xtask -- check-guardrails`（`0 error(s), 0 warning(s)`）、`cargo deny check`（`advisories ok, bans ok, licenses ok, sources ok`）、`cargo test --workspace --offline --no-fail-fast`（**111 suites / 444 passed / 0 failed / 1 ignored**）。
@@ -47,7 +49,7 @@
 ## 4. 阻塞点、未决假设与已知风险
 
 - **待 macOS 实机验证**：`#[cfg(target_os = "macos")]` 的 VideoToolbox 9:16/1:1 硬编、Metal `FrameComposer`、`MacMetalSurfaceHost` 动态画幅重排（几何与显隐解耦）、`split_top` 分屏与实时双音轨变速混音尚未在 M5 实机手测。
-- **待 CI 验证**：`.github/workflows/ci.yml` 新增的 `macos-release` DMG 打包与 9:16 双向 `cross-ssim` 尚待 GitHub Actions 实跑。
+- **待 CI 验证**：拆分后的 `.github/workflows/ci.yml`（CI `opt-level=2`、复用预编译 `xtask`、Node 24 Actions、`concurrency` + `timeout-minutes`）与 `.github/workflows/release.yml`（`windows-release` NSIS + `macos-release` DMG）待本轮 PR #1 实跑验证。
 - **已知非阻塞项（Axis A 审查留存）**：
   - `crates/lumen-ir/src/reframe.rs` 空闲段当前为恒速线性夹紧（`1.2 UV/s`）且仅跟随 `moves`，非阻尼弹簧 / 不含独立点击事件跳转；
   - 尚无交互式修改 `Payload::Audio { gain_db, muted }` 的前端/CLI 命令；
