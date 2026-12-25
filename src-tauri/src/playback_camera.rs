@@ -118,6 +118,7 @@ pub(crate) fn placeholder_canvas() -> lumen_ir::Canvas {
         padding_ratio: 0.06,
         corner_radius_px: 16.0,
         shadow_intensity: 0.35,
+        framing_mode: None,
     }
 }
 

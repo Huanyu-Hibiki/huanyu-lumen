@@ -123,6 +123,7 @@ mod coord_tests {
             padding_ratio: 0.06,
             corner_radius_px: 16.0,
             shadow_intensity: 0.0,
+            framing_mode: None,
         }
     }
 

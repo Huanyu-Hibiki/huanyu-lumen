@@ -70,6 +70,7 @@ pub(crate) fn default_export_canvas(width: u32, height: u32) -> lumen_ir::Canvas
         padding_ratio: 0.06,
         corner_radius_px: 16.0,
         shadow_intensity: 0.35,
+        framing_mode: None,
     }
 }
 

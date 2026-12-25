@@ -35,6 +35,7 @@ fn bgra_and_rgba_targets_match_byte_for_byte() {
         padding_ratio: 0.06,
         corner_radius_px: 16.0,
         shadow_intensity: 0.35,
+        framing_mode: None,
     };
     // Solid non-neutral chroma so the BT.709 path is exercised too.
     let y = vec![128u8; (W * H) as usize];

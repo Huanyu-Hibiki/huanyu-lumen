@@ -53,6 +53,7 @@ fn ir_with_screen(duration_us: i64, with_screen: bool) -> ProjectIr {
             padding_ratio: 0.0,
             corner_radius_px: 0.0,
             shadow_intensity: 0.0,
+            framing_mode: None,
         },
         materials,
         tracks,

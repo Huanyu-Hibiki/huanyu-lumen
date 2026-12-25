@@ -89,6 +89,7 @@ fn win_preview_host_creates_child_presents_and_rejects_readback() {
         padding_ratio: 0.06,
         corner_radius_px: 16.0,
         shadow_intensity: 0.35,
+        framing_mode: None,
     };
     let input = FrameInput {
         canvas: &canvas,
