@@ -9,9 +9,7 @@ use std::time::{Duration, Instant};
 
 use lumen_ir::Canvas;
 use lumen_media::{AudioEncoderConfig, DecodedFrame, EncoderConfig, open_video_encoder_for};
-use lumen_render::{
-    FrameComposer, FrameInput, Nv12Frame, OffscreenNv12Pipeline, WebcamOverlay, ZoomState,
-};
+use lumen_render::{FrameComposer, FrameInput, OffscreenNv12Pipeline, WebcamOverlay, ZoomState};
 
 use crate::export_audio::{AUDIO_LEAD_US, AudioMuxCursor};
 pub use crate::export_audio::{
@@ -27,6 +25,7 @@ pub(crate) struct ExportFrameSpec {
     pub(crate) pts_us: i64,
     pub(crate) source_us: i64,
     pub(crate) zoom: ZoomState,
+    pub(crate) viewport: lumen_ir::ViewportCrop,
     pub(crate) cursor: Option<lumen_render::CursorOverlay>,
     pub(crate) webcam: Option<WebcamOverlay>,
     pub(crate) camera_source_us: Option<i64>,
@@ -75,6 +74,7 @@ pub fn export_segment(
                 pts_us,
                 source_us: pts_us,
                 zoom: ZoomState::default(),
+                viewport: lumen_ir::ViewportCrop::IDENTITY,
                 cursor: None,
                 webcam: None,
                 camera_source_us: None,
@@ -169,22 +169,11 @@ pub(crate) fn run_export_pipeline(
             let mut active = 0.0_f64;
             let mut disconnected = false;
             for item in frame_rx.iter() {
-                let nv12 = Nv12Frame {
-                    width: item.frame.width,
-                    height: item.frame.height,
-                    y: &item.frame.y,
-                    y_stride: item.frame.y_stride,
-                    uv: &item.frame.uv,
-                    uv_stride: item.frame.uv_stride,
-                };
-                let camera_video = item.cam_frame.as_ref().map(|f| Nv12Frame {
-                    width: f.width,
-                    height: f.height,
-                    y: &f.y,
-                    y_stride: f.y_stride,
-                    uv: &f.uv,
-                    uv_stride: f.uv_stride,
-                });
+                let nv12 = crate::export_camera::as_nv12_frame(&item.frame);
+                let camera_video = item
+                    .cam_frame
+                    .as_ref()
+                    .map(crate::export_camera::as_nv12_frame);
                 let camera_matte = item
                     .cam_matte
                     .as_ref()
@@ -197,6 +186,7 @@ pub(crate) fn run_export_pipeline(
                     canvas: &canvas,
                     video: Some(nv12),
                     zoom: item.spec.zoom,
+                    viewport: Some(item.spec.viewport),
                     cursor: item.spec.cursor,
                     webcam: item.spec.webcam,
                     camera_video,

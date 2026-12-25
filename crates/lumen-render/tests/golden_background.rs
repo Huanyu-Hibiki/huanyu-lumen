@@ -44,6 +44,7 @@ fn offscreen_host_composes_gradient_background_golden() {
             canvas: &sample_canvas(),
             video: None,
             zoom: ZoomState::default(),
+            viewport: None,
             cursor: None,
             webcam: None,
             camera_video: None,

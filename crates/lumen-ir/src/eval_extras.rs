@@ -21,6 +21,7 @@ pub struct EvaluatedCamera {
     pub circular: bool,
     pub cutout: bool,
     pub source_us: TimeUs,
+    pub split_top: bool,
 }
 
 /// Resolved active annotation overlay on `TrackKind::Annotation` for one frame.
@@ -258,7 +259,21 @@ pub fn eval_camera(ir: &ProjectIr, timeline_us: TimeUs) -> Option<EvaluatedCamer
             let circular = shape == "circle";
             return match layout.as_str() {
                 "hidden" => None,
-                "pip_auto_avoid" => {
+                "split_top" if ir.canvas.aspect == "9:16" => Some(EvaluatedCamera {
+                    preferred: PipCorner::TopLeft,
+                    dwell_us: TimeUs(0),
+                    layout: PipLayout {
+                        size: 1.0,
+                        margin: 0.0,
+                        subtitle_safe_bottom: 1.0,
+                    },
+                    mirror: *mirror,
+                    circular: false,
+                    cutout: *cutout,
+                    source_us,
+                    split_top: true,
+                }),
+                "pip_auto_avoid" | "split_top" => {
                     let pip_layout = PipLayout {
                         size: *size,
                         margin: *margin,
@@ -273,6 +288,7 @@ pub fn eval_camera(ir: &ProjectIr, timeline_us: TimeUs) -> Option<EvaluatedCamer
                         circular,
                         cutout: *cutout,
                         source_us,
+                        split_top: false,
                     })
                 }
                 "pip_fixed" => Some(EvaluatedCamera {
@@ -287,6 +303,7 @@ pub fn eval_camera(ir: &ProjectIr, timeline_us: TimeUs) -> Option<EvaluatedCamer
                     circular,
                     cutout: *cutout,
                     source_us,
+                    split_top: false,
                 }),
                 "fullscreen" => Some(EvaluatedCamera {
                     preferred: PipCorner::TopLeft,
@@ -300,6 +317,7 @@ pub fn eval_camera(ir: &ProjectIr, timeline_us: TimeUs) -> Option<EvaluatedCamer
                     circular: false,
                     cutout: *cutout,
                     source_us,
+                    split_top: false,
                 }),
                 _ => None,
             };

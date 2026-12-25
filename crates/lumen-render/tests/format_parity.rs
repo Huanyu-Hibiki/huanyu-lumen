@@ -58,6 +58,7 @@ fn bgra_and_rgba_targets_match_byte_for_byte() {
             uv_stride: UV_STRIDE,
         }),
         zoom: ZoomState::default(),
+        viewport: None,
         cursor: None,
         webcam: None,
         camera_video: None,

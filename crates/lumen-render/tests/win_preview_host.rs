@@ -95,6 +95,7 @@ fn win_preview_host_creates_child_presents_and_rejects_readback() {
         canvas: &canvas,
         video: None,
         zoom: Default::default(),
+        viewport: None,
         cursor: None,
         webcam: None,
         camera_video: None,

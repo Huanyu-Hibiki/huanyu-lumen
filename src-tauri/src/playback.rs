@@ -221,8 +221,8 @@ pub(crate) fn render_loop(
             screen_origin_us,
             cam_origin_delta,
             cursor_style,
-            cursor_path,
             zoom,
+            viewport,
             eval_cam,
             cam_path,
             annotations,
@@ -252,24 +252,37 @@ pub(crate) fn render_loop(
             let c = lumen_ir::eval_camera(ir, lumen_ir::TimeUs(tl_us));
             let sub = lumen_ir::eval_subtitle(ir, lumen_ir::TimeUs(tl_us));
             let anns = lumen_ir::eval_annotations(ir, screen_id, lumen_ir::TimeUs(src_us));
+            cam_state.sync_cursor_path(Some(session.root().join(&ir.telemetry.input)));
+            let v_aspect = screen_mat
+                .and_then(|(_, m)| Some(m.width? as f32 / m.height?.max(1) as f32))
+                .unwrap_or(16.0 / 9.0);
+            let vp = crate::playback_camera::resolve_live_viewport(
+                ir,
+                cam_state.cursor_track(),
+                screen_id,
+                src_us,
+                v_aspect,
+                c,
+            );
             (
                 ir.canvas.clone(),
                 src_us,
                 scr_origin,
                 cam_delta,
                 ir.cursor,
-                Some(session.root().join(&ir.telemetry.input)),
                 ZoomState {
                     center_x: z.center_x,
                     center_y: z.center_y,
                     scale: z.scale,
                 },
+                Some(vp),
                 c,
                 cam_path,
                 anns,
                 sub,
             )
         } else {
+            cam_state.sync_cursor_path(None);
             (
                 fallback_canvas.clone(),
                 clock_pos.max(0),
@@ -281,8 +294,8 @@ pub(crate) fn render_loop(
                     size_scale: 1.0,
                     click_ripple: false,
                 },
-                None,
                 ZoomState::default(),
+                None,
                 None,
                 None,
                 Vec::new(),
@@ -290,16 +303,9 @@ pub(crate) fn render_loop(
             )
         };
         cam_state.sync_project(current_gen, cam_path);
-        cam_state.sync_cursor_path(cursor_path);
         let cursor =
             cam_state.sample_cursor(source_us.saturating_add(screen_origin_us), cursor_style);
-        let webcam = eval_cam.map(|c| lumen_render::WebcamOverlay {
-            preferred: c.preferred,
-            dwell_us: c.dwell_us,
-            layout: c.layout,
-            mirror: c.mirror,
-            circular: c.circular,
-        });
+        let webcam = eval_cam.map(crate::playback_camera::to_webcam_overlay);
         let (cam_frame, cam_matte) = eval_cam
             .map(|c| {
                 cam_state.sample(
@@ -352,6 +358,7 @@ pub(crate) fn render_loop(
                     uv_stride: frame.uv_stride,
                 }),
                 zoom,
+                viewport,
                 cursor,
                 webcam,
                 camera_video,
@@ -365,6 +372,7 @@ pub(crate) fn render_loop(
                 canvas: &canvas,
                 video: None,
                 zoom: ZoomState::default(),
+                viewport: None,
                 cursor: None,
                 webcam: None,
                 camera_video: None,

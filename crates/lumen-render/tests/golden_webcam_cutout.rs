@@ -114,6 +114,7 @@ fn real_webcam_nv12_mirror_matte_cutout_and_export_parity() {
             uv_stride: W,
         }),
         zoom: ZoomState::default(),
+        viewport: None,
         cursor: None,
         webcam: Some(WebcamOverlay {
             preferred: PipCorner::BottomRight,
@@ -121,6 +122,7 @@ fn real_webcam_nv12_mirror_matte_cutout_and_export_parity() {
             layout,
             mirror: false,
             circular: false,
+            split_top: false,
         }),
         camera_video: Some(Nv12Frame {
             width: 64,
@@ -156,6 +158,7 @@ fn real_webcam_nv12_mirror_matte_cutout_and_export_parity() {
             layout,
             mirror: true,
             circular: false,
+            split_top: false,
         }),
         ..input_plain
     };
@@ -185,6 +188,7 @@ fn real_webcam_nv12_mirror_matte_cutout_and_export_parity() {
             uv_stride: W,
         }),
         zoom: ZoomState::default(),
+        viewport: None,
         cursor: None,
         webcam: Some(WebcamOverlay {
             preferred: PipCorner::BottomRight,
@@ -192,6 +196,7 @@ fn real_webcam_nv12_mirror_matte_cutout_and_export_parity() {
             layout,
             mirror: false,
             circular: false,
+            split_top: false,
         }),
         camera_video: Some(Nv12Frame {
             width: 64,

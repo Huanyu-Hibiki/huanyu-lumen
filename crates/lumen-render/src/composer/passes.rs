@@ -5,10 +5,9 @@
 use super::video_planes::validate_nv12;
 use super::{FormatResources, FrameComposer};
 use crate::color::parse_stop_linear;
-use crate::geometry::card_rect_uv;
 use crate::uniforms::{BgUniforms, CardUniforms};
-use crate::{FrameInput, Nv12Frame, RenderError, ZoomState};
-use lumen_ir::Canvas;
+use crate::{FrameInput, Nv12Frame, RenderError};
+use lumen_ir::{Canvas, EvaluatedZoom, StageLayout, ViewportCrop, resolve_stage_layout};
 
 impl FrameComposer {
     /// Encodes the §6.2 pass sequence onto `view` inside a caller-owned
@@ -47,6 +46,33 @@ impl FrameComposer {
             .as_ref()
             .map(|v| (v.width, v.height))
             .or(zc_dims);
+        let video_aspect = active_dims
+            .map(|(vw, vh)| vw as f32 / vh.max(1) as f32)
+            .unwrap_or_else(|| input.canvas.width as f32 / input.canvas.height.max(1) as f32);
+        let camera_layout_str = match &input.webcam {
+            Some(w) if w.split_top => "split_top",
+            Some(w) if w.layout.size >= 0.999 && w.layout.margin <= 0.001 => "fullscreen",
+            Some(_) => "pip_auto_avoid",
+            None => "hidden",
+        };
+        let stage = resolve_stage_layout(
+            input.canvas,
+            video_aspect,
+            camera_layout_str,
+            input.webcam.is_some(),
+        );
+        let vp = input.viewport.unwrap_or_else(|| {
+            ViewportCrop::from_zoom_and_layout(
+                EvaluatedZoom {
+                    center_x: input.zoom.center_x,
+                    center_y: input.zoom.center_y,
+                    scale: input.zoom.scale,
+                },
+                input.canvas,
+                video_aspect,
+                &stage,
+            )
+        });
         if let Some((vw, vh)) = active_dims {
             let dummy = Nv12Frame {
                 width: vw,
@@ -65,7 +91,8 @@ impl FrameComposer {
                 width,
                 height,
                 input.canvas,
-                input.zoom,
+                &stage,
+                vp,
                 format,
                 video,
                 upload,
@@ -80,8 +107,8 @@ impl FrameComposer {
                     width,
                     height,
                     input.canvas,
-                    input.zoom,
-                    video,
+                    &stage,
+                    vp,
                     cursor,
                 )?;
             }
@@ -92,9 +119,9 @@ impl FrameComposer {
                     width,
                     height,
                     input.canvas,
-                    input.zoom,
+                    &stage,
+                    vp,
                     format,
-                    video,
                     webcam,
                     input.camera_video.as_ref(),
                     input.camera_matte.as_ref(),
@@ -107,7 +134,8 @@ impl FrameComposer {
                     width,
                     height,
                     input.canvas,
-                    input.zoom,
+                    &stage,
+                    vp,
                     format,
                     video,
                     input.annotations,
@@ -115,7 +143,15 @@ impl FrameComposer {
             }
         }
         if let Some(subtitle) = &input.subtitle {
-            self.encode_subtitle(encoder, view, width, height, format, subtitle)?;
+            self.encode_subtitle(
+                encoder,
+                view,
+                width,
+                height,
+                format,
+                stage.subtitle_safe,
+                subtitle,
+            )?;
         }
         Ok(())
     }
@@ -199,7 +235,8 @@ impl FrameComposer {
         width: u32,
         height: u32,
         canvas: &Canvas,
-        zoom: ZoomState,
+        stage: &StageLayout,
+        vp: ViewportCrop,
         format: wgpu::TextureFormat,
         video: &Nv12Frame,
         upload: bool,
@@ -253,16 +290,20 @@ impl FrameComposer {
             );
         }
 
-        let (origin, size) = card_rect_uv(
-            width,
-            height,
-            canvas.padding_ratio,
-            video.width as f32 / video.height as f32,
-        );
+        let corner_radius = if stage.split_webcam_rect_uv.is_some() {
+            0.0
+        } else {
+            canvas.corner_radius_px
+        };
         let uniform = CardUniforms {
-            frame: [width as f32, height as f32, canvas.corner_radius_px, 0.0],
-            card: [origin[0], origin[1], size[0], size[1]],
-            zoom: [zoom.center_x, zoom.center_y, zoom.scale, 0.0],
+            frame: [width as f32, height as f32, corner_radius, 0.0],
+            card: [
+                stage.card_origin_uv[0],
+                stage.card_origin_uv[1],
+                stage.card_size_uv[0],
+                stage.card_size_uv[1],
+            ],
+            zoom: [vp.center_x, vp.center_y, vp.scale_x, vp.scale_y],
         };
         self.queue
             .write_buffer(&self.card_uniform, 0, bytemuck::bytes_of(&uniform));

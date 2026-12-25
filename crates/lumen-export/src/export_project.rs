@@ -6,8 +6,9 @@
 use std::path::{Path, PathBuf};
 
 use lumen_ir::{
-    CursorTrack, MaterialKind, ProjectIr, TimeUs, eval_camera, eval_zoom,
-    project_timeline_to_source, timeline_duration,
+    CursorTrack, EvaluatedZoom, MaterialKind, ProjectIr, TimeUs, ViewportCrop, eval_camera,
+    eval_reframe_viewport, eval_zoom, project_timeline_to_source, resolve_stage_layout,
+    timeline_duration,
 };
 use lumen_media::color::rgba_to_nv12;
 use lumen_media::{DecodedFrame, FrameDecoder, open_decoder};
@@ -16,6 +17,7 @@ use lumen_render::{
     WebcamOverlay, ZoomState,
 };
 
+use crate::export_camera::{camera_layout_and_flag, screen_video_aspect};
 use crate::export_service::{ExportError, ExportResult, run_export_pipeline};
 
 const JUMP_SEEK_THRESHOLD_US: i64 = 1_500_000;
@@ -99,6 +101,7 @@ fn to_webcam_overlay(c: lumen_ir::EvaluatedCamera) -> WebcamOverlay {
         layout: c.layout,
         mirror: c.mirror,
         circular: c.circular,
+        split_top: c.split_top,
     }
 }
 
@@ -185,6 +188,26 @@ pub fn render_frame_rgba_at(
         _ => (None, None),
     };
     let cursor_track = load_cursor_track(project_root, ir);
+    let video_aspect = frame.width as f32 / frame.height.max(1) as f32;
+    let (cam_layout, has_cam) = camera_layout_and_flag(eval_cam);
+    let stage = resolve_stage_layout(&ir.canvas, video_aspect, cam_layout, has_cam);
+    let viewport = if apply_edits {
+        eval_reframe_viewport(
+            ir,
+            &cursor_track,
+            &screen_id,
+            TimeUs(source_us),
+            video_aspect,
+            &stage,
+        )
+    } else {
+        ViewportCrop::from_zoom_and_layout(
+            EvaluatedZoom::IDENTITY,
+            &ir.canvas,
+            video_aspect,
+            &stage,
+        )
+    };
     let cursor_overlay = if apply_edits {
         sample_cursor_overlay(
             &cursor_track,
@@ -222,6 +245,7 @@ pub fn render_frame_rgba_at(
         canvas: &ir.canvas,
         video: Some(nv12),
         zoom,
+        viewport: Some(viewport),
         cursor: cursor_overlay,
         webcam,
         camera_video,
@@ -266,6 +290,7 @@ pub fn export_project(
     let cam_origin_delta =
         screen_origin_us.saturating_sub(origin_us_for(ir, MaterialKind::CameraVideo));
     let cursor_track = load_cursor_track(project_root, ir);
+    let video_aspect = screen_video_aspect(ir, &screen_id);
     let mut schedule = Vec::with_capacity(total_frames);
     for index in 0..total_frames {
         let timeline_us = (index as i64 * 1_000_000) / i64::from(fps);
@@ -275,6 +300,16 @@ pub fn export_project(
         };
         let zoom = to_zoom_state(eval_zoom(ir, &screen_id, source_us));
         let eval_cam = eval_camera(ir, TimeUs(timeline_us));
+        let (cam_layout, has_cam) = camera_layout_and_flag(eval_cam);
+        let stage = resolve_stage_layout(&ir.canvas, video_aspect, cam_layout, has_cam);
+        let viewport = eval_reframe_viewport(
+            ir,
+            &cursor_track,
+            &screen_id,
+            source_us,
+            video_aspect,
+            &stage,
+        );
         let webcam = eval_cam.map(to_webcam_overlay);
         let annotations = lumen_ir::eval_annotations(ir, &screen_id, source_us);
         let subtitle = lumen_ir::eval_subtitle(ir, TimeUs(timeline_us));
@@ -284,6 +319,7 @@ pub fn export_project(
             pts_us: timeline_us,
             source_us: source_us.0,
             zoom,
+            viewport,
             cursor,
             webcam,
             camera_source_us: eval_cam

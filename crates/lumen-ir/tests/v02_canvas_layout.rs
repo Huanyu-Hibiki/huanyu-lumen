@@ -243,8 +243,8 @@ fn resolve_stage_layout_matches_16_9_golden_card_rect() {
         assert_eq!(
             layout.subtitle_safe,
             SubtitleSafeArea {
-                max_width_ratio: 0.88,
-                bottom_margin_ratio: 0.08,
+                max_width_ratio: 0.80,
+                bottom_margin_ratio: 0.055,
                 center_x_uv: 0.5,
             }
         );
@@ -341,9 +341,54 @@ fn resolve_stage_layout_handles_portrait_square_and_split_top_degradation() {
     assert_eq!(
         sq.subtitle_safe,
         SubtitleSafeArea {
-            max_width_ratio: 0.88,
-            bottom_margin_ratio: 0.10,
+            max_width_ratio: 0.84,
+            bottom_margin_ratio: 0.09,
             center_x_uv: 0.5,
         }
     );
+}
+
+#[test]
+fn eval_camera_supports_split_top_on_portrait_and_degrades_elsewhere() {
+    use lumen_ir::{Payload, Segment, SegmentAnchor, TimeUs, Track, TrackKind, eval_camera};
+    let mut ir = v01_ir();
+    ir.tracks.retain(|t| t.kind != TrackKind::Camera);
+    ir.tracks.push(Track {
+        id: "t_cam_test".into(),
+        kind: TrackKind::Camera,
+        segments: vec![Segment {
+            id: "s_cam_test".into(),
+            anchor: SegmentAnchor::Media {
+                material_id: "m_screen".into(),
+                source: [TimeUs(0), TimeUs(1_000_000)],
+                speed: 1.0,
+            },
+            payload: Payload::Camera {
+                layout: "split_top".into(),
+                shape: "circle".into(),
+                mirror: true,
+                size: 0.25,
+                margin: 0.035,
+                cutout: false,
+            },
+        }],
+    });
+
+    // 16:9 degrades split_top to pip_auto_avoid (split_top: false, keeps circle).
+    let land = eval_camera(&ir, TimeUs(100_000)).expect("landscape camera");
+    assert!(!land.split_top);
+    assert!(land.circular);
+    assert!(land.mirror);
+    assert!((land.layout.size - 0.25).abs() < 1e-6);
+
+    // 9:16 activates split_top (split_top: true, rectangular, full-pane layout).
+    ir.canvas.aspect = "9:16".into();
+    ir.canvas.width = 1080;
+    ir.canvas.height = 1920;
+    let port = eval_camera(&ir, TimeUs(100_000)).expect("portrait camera");
+    assert!(port.split_top);
+    assert!(!port.circular);
+    assert!(port.mirror);
+    assert_eq!(port.layout.size, 1.0);
+    assert_eq!(port.layout.margin, 0.0);
 }

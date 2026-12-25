@@ -81,6 +81,7 @@ fn frame_input<'a>(canvas: &'a Canvas, nv: &'a SolidNv12, zoom: ZoomState) -> Fr
             uv_stride: UV_STRIDE,
         }),
         zoom,
+        viewport: None,
         cursor: None,
         webcam: None,
         camera_video: None,

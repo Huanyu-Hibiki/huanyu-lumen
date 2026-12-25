@@ -44,6 +44,10 @@ impl LiveCameraState {
             .unwrap_or_default();
     }
 
+    pub(crate) fn cursor_track(&self) -> &CursorTrack {
+        &self.cursor_track
+    }
+
     pub(crate) fn sample_cursor(
         &self,
         recording_us: i64,
@@ -102,6 +106,42 @@ impl LiveCameraState {
             (Some(frame), None)
         }
     }
+}
+
+pub(crate) fn to_webcam_overlay(c: lumen_ir::EvaluatedCamera) -> lumen_render::WebcamOverlay {
+    lumen_render::WebcamOverlay {
+        preferred: c.preferred,
+        dwell_us: c.dwell_us,
+        layout: c.layout,
+        mirror: c.mirror,
+        circular: c.circular,
+        split_top: c.split_top,
+    }
+}
+
+pub(crate) fn resolve_live_viewport(
+    ir: &lumen_ir::ProjectIr,
+    cursor_track: &CursorTrack,
+    screen_id: &str,
+    src_us: i64,
+    video_aspect: f32,
+    eval_cam: Option<lumen_ir::EvaluatedCamera>,
+) -> lumen_ir::ViewportCrop {
+    let (cam_layout, has_cam) = match eval_cam {
+        Some(c) if c.split_top => ("split_top", true),
+        Some(c) if c.layout.size >= 0.999 && c.layout.margin <= 0.001 => ("fullscreen", true),
+        Some(_) => ("pip_auto_avoid", true),
+        None => ("hidden", false),
+    };
+    let stage = lumen_ir::resolve_stage_layout(&ir.canvas, video_aspect, cam_layout, has_cam);
+    lumen_ir::eval_reframe_viewport(
+        ir,
+        cursor_track,
+        screen_id,
+        lumen_ir::TimeUs(src_us),
+        video_aspect,
+        &stage,
+    )
 }
 
 pub(crate) fn placeholder_canvas() -> lumen_ir::Canvas {

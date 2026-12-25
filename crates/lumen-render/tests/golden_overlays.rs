@@ -76,6 +76,7 @@ fn frame_input<'a>(
             uv_stride: UV_STRIDE,
         }),
         zoom,
+        viewport: None,
         cursor,
         webcam,
         camera_video: None,
@@ -242,6 +243,7 @@ fn webcam_pip_corner_geometry_and_avoidance() {
             layout,
             mirror: false,
             circular: false,
+            split_top: false,
         })
     };
 

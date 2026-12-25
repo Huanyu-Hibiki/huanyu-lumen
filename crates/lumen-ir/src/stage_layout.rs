@@ -48,13 +48,13 @@ fn subtitle_safe_area(aspect: &str) -> SubtitleSafeArea {
             center_x_uv: 0.5,
         },
         "1:1" => SubtitleSafeArea {
-            max_width_ratio: 0.88,
-            bottom_margin_ratio: 0.10,
+            max_width_ratio: 0.84,
+            bottom_margin_ratio: 0.09,
             center_x_uv: 0.5,
         },
         _ => SubtitleSafeArea {
-            max_width_ratio: 0.88,
-            bottom_margin_ratio: 0.08,
+            max_width_ratio: 0.80,
+            bottom_margin_ratio: 0.055,
             center_x_uv: 0.5,
         },
     }

@@ -4,10 +4,9 @@ use std::collections::HashMap;
 
 use super::FrameComposer;
 use crate::color::parse_stop_linear;
-use crate::geometry::card_rect_uv;
 use crate::uniforms::{ANNOTATION_STRIDE, AnnotationUniforms, MAX_ANNOTATIONS};
-use crate::{AnnotationKind, AnnotationOverlay, Nv12Frame, RenderError, ZoomState};
-use lumen_ir::Canvas;
+use crate::{AnnotationKind, AnnotationOverlay, Nv12Frame, RenderError};
+use lumen_ir::{Canvas, StageLayout, ViewportCrop};
 
 #[derive(Default)]
 pub(super) struct AnnotationGpuState {
@@ -116,7 +115,8 @@ impl FrameComposer {
         width: u32,
         height: u32,
         canvas: &Canvas,
-        zoom: ZoomState,
+        stage: &StageLayout,
+        vp: ViewportCrop,
         format: wgpu::TextureFormat,
         video: &Nv12Frame,
         annotations: &[AnnotationOverlay],
@@ -177,30 +177,26 @@ impl FrameComposer {
             self.annotation_state.binds.insert(format, bind);
         }
 
-        let (origin, size) = card_rect_uv(
-            width,
-            height,
-            canvas.padding_ratio,
-            video.width as f32 / video.height as f32,
-        );
+        let origin = stage.card_origin_uv;
+        let size = stage.card_size_uv;
+        let corner_radius = if stage.split_webcam_rect_uv.is_some() {
+            0.0
+        } else {
+            canvas.corner_radius_px
+        };
         for (i, ann) in annotations.iter().take(count).enumerate() {
             let color = parse_stop_linear(&ann.color).unwrap_or([0.92, 0.35, 0.01, 1.0]);
             let uniform = AnnotationUniforms {
                 frame: [
                     width as f32,
                     height as f32,
-                    canvas.corner_radius_px,
+                    corner_radius,
                     kind_id(ann.kind),
                 ],
                 card: [origin[0], origin[1], size[0], size[1]],
-                zoom: [
-                    zoom.center_x,
-                    zoom.center_y,
-                    zoom.scale,
-                    ann.strength.clamp(0.05, 1.0),
-                ],
+                zoom: [vp.center_x, vp.center_y, vp.scale_x, vp.scale_y],
                 rect: ann.rect,
-                color,
+                color: [color[0], color[1], color[2], ann.strength.clamp(0.05, 1.0)],
             };
             self.queue.write_buffer(
                 &self.annotation_uniform,
