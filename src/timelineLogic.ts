@@ -1,5 +1,19 @@
 import type { ResolvedTheme } from "./theme";
 
+export {
+  computeResizedSourceRange,
+  hitTestSegmentEdge,
+  segmentTimelineLength,
+  snapTimelineUs,
+  sourceRangeToTimelineRange,
+  timelineUsToSourceUs,
+} from "./timeline/edgeDrag.ts";
+export type {
+  EdgeSide,
+  MainMediaSegment,
+  NeighborBoundsSource,
+} from "./timeline/edgeDrag.ts";
+
 export interface KindStyle {
   fill: string;
   stroke: string;
