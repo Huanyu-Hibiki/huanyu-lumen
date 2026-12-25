@@ -6,6 +6,7 @@
 //! `{"ok":true,"data":…}` or `{"ok":false,"error":{"code","message",…}}`.
 //! The `code` field is the stable machine contract; `message` is prose.
 
+mod context_telemetry;
 mod render;
 mod subtitles;
 
@@ -32,7 +33,7 @@ pub type CliResult = Result<Value, CliError>;
 
 const USAGE: &str = "usage: lumen <command>\n\
      lumen status\n\
-     lumen context <proj> [--out <file>]\n\
+     lumen context <proj> [--timeline-range <start_us>:<end_us>] [--out <file>]\n\
      lumen plan validate <proj> <plan.json>\n\
      lumen plan submit <proj> <plan.json>\n\
      lumen subtitles get <proj> [--out <file>]\n\
@@ -181,6 +182,7 @@ fn cmd_status() -> CliResult {
         "cli": { "name": "lumen", "version": env!("CARGO_PKG_VERSION") },
         "capabilities": {
             "context": true,
+            "context_telemetry": true,
             "plan_validate": true,
             "plan_submit": true,
             "undo": false,
@@ -217,9 +219,13 @@ fn pending_summary(store: &DirProjectStore) -> Result<Option<Value>, CliError> {
 }
 
 fn cmd_context(rest: &[String]) -> CliResult {
-    let (proj, out) = parse_context_args(rest)?;
-    let (store, session) = open_session(&proj)?;
-    let ctx = session.query_context(lumen_ir::ContextQuery::default());
+    let args = context_telemetry::parse_context_args(rest)?;
+    let (store, session) = open_session(&args.proj)?;
+    let query = lumen_ir::ContextQuery {
+        timeline_range: args.timeline_range,
+    };
+    let mut ctx = session.query_context(query);
+    context_telemetry::enrich_context(&mut ctx, Path::new(&args.proj), session.ir(), query)?;
     let ctx_json = serde_json::to_value(&ctx).expect("ProjectContext serialization cannot fail");
     let item_count = ctx.items.len();
     let project_fingerprint = ctx.project_fingerprint.to_string();
@@ -227,7 +233,7 @@ fn cmd_context(rest: &[String]) -> CliResult {
     let timeline_duration_us = ctx.timeline_duration_us.0;
     let pending = pending_summary(&store)?;
 
-    let data = if let Some(out_path) = out {
+    let data = if let Some(out_path) = args.out {
         write_out_file(&out_path, &ctx_json)?;
         json!({
             "project_fingerprint": project_fingerprint,
@@ -249,31 +255,6 @@ fn cmd_context(rest: &[String]) -> CliResult {
         })
     };
     Ok(data)
-}
-
-fn parse_context_args(rest: &[String]) -> Result<(String, Option<String>), CliError> {
-    let mut proj: Option<String> = None;
-    let mut out: Option<String> = None;
-    let mut i = 0;
-    while i < rest.len() {
-        match rest[i].as_str() {
-            "--out" => {
-                out = Some(
-                    rest.get(i + 1)
-                        .ok_or_else(|| err("USAGE", "--out requires a file path"))?
-                        .clone(),
-                );
-                i += 2;
-            }
-            other if proj.is_none() && !other.starts_with("--") => {
-                proj = Some(other.to_owned());
-                i += 1;
-            }
-            _ => return Err(err("USAGE", USAGE)),
-        }
-    }
-    let proj = proj.ok_or_else(|| err("USAGE", USAGE))?;
-    Ok((proj, out))
 }
 
 fn write_out_file(path: &str, value: &Value) -> Result<(), CliError> {
