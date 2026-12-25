@@ -15,6 +15,8 @@ pub struct PlaybackSession {
     pub(crate) clock: lumen_media::AudioClock,
     pub(crate) duration_us: i64,
     pub(crate) pos_handle: Arc<AtomicI64>,
+    pub(crate) project_root: Option<std::path::PathBuf>,
+    pub(crate) muted: bool,
     #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     pub(crate) generation: u64,
 }
@@ -51,6 +53,8 @@ impl PlaybackSession {
             clock,
             duration_us,
             pos_handle,
+            project_root: None,
+            muted,
             generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
         })
     }
@@ -78,27 +82,8 @@ impl PlaybackSession {
             .map_err(|e| e.to_string())?;
         let duration_us = lumen_ir::timeline_duration(ir).0.max(1);
         let engine = lumen_media::PlaybackEngine::new(dec);
-        let audio_mat = ir
-            .materials
-            .values()
-            .find(|m| m.kind == MaterialKind::MicAudio)
-            .or_else(|| {
-                ir.materials
-                    .values()
-                    .find(|m| m.kind == MaterialKind::SystemAudio)
-            });
-        let (mut samples, sample_rate) = audio_mat
-            .and_then(|m| {
-                let bytes = std::fs::read(project_root.join(&m.rel_path)).ok()?;
-                let pcm = lumen_media::parse_pcm_mono(&bytes).ok()?;
-                Some((pcm.samples, pcm.sample_rate.max(8_000)))
-            })
-            .unwrap_or_else(|| (Vec::new(), 48_000));
-        let target_len =
-            ((duration_us as u128 * u128::from(sample_rate)) / 1_000_000).max(480) as usize;
-        if samples.len() < target_len {
-            samples.resize(target_len, 0.0);
-        }
+        let (samples, sample_rate) =
+            crate::playback_audio::build_project_audio_buffer(project_root, ir, duration_us);
         let clock = lumen_media::AudioClock::start(Arc::from(samples), sample_rate, muted)
             .map_err(|e| e.to_string())?;
         let pos_handle = clock.position_handle();
@@ -107,6 +92,8 @@ impl PlaybackSession {
             clock,
             duration_us,
             pos_handle,
+            project_root: Some(project_root.to_path_buf()),
+            muted,
             generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
         })
     }

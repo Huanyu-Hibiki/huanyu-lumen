@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use lumen_ir::{Payload, ProjectIr, SegmentAnchor, TrackKind, segment_timeline_length};
-use lumen_media::{PcmMono, parse_pcm_mono};
+use lumen_media::{AudioMixClip, PcmMono, mix_clips_mono, mono_f32_to_stereo_s16, parse_pcm_mono};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -63,14 +63,24 @@ pub struct MixedAudioTrack {
     pub pcm_s16: Vec<i16>,
 }
 
+struct PendingMixClip {
+    timeline_start_us: i64,
+    timeline_end_us: i64,
+    source_start_us: i64,
+    speed: f64,
+    gain_db: f32,
+    material_id: String,
+}
+
 /// Mixes every audible `TrackKind::Audio` track (`m_mic`, `m_system`, etc.)
-/// across `[0, total_duration_us)` respecting `gain_db`, `muted`, and `speed`.
-/// Returns `None` if no audible audio samples exist.
-pub fn mix_project_audio(
+/// across `[0, total_duration_us)` into clamped mono `f32` PCM at 48 kHz,
+/// respecting `origin_us`, `gain_db`, `muted`, and `speed`.
+/// Returns `None` if no audible audio clips exist.
+pub fn mix_project_audio_mono(
     project_root: &Path,
     ir: &ProjectIr,
     total_duration_us: i64,
-) -> Option<MixedAudioTrack> {
+) -> Option<(u32, Vec<f32>)> {
     if total_duration_us <= 0 {
         return None;
     }
@@ -85,9 +95,8 @@ pub fn mix_project_audio(
         .values()
         .find(|m| m.kind == lumen_ir::MaterialKind::ScreenVideo)
         .map_or(0_i64, |m| m.origin_us.0);
-    let mut mix_mono = vec![0.0_f32; total_frames];
     let mut wav_cache: HashMap<String, Option<(i64, PcmMono)>> = HashMap::new();
-    let mut any_audible = false;
+    let mut pending: Vec<PendingMixClip> = Vec::new();
 
     for track in &ir.tracks {
         if track.kind != TrackKind::Audio {
@@ -110,7 +119,8 @@ pub fn mix_project_audio(
             let Payload::Audio { gain_db, muted } = &seg.payload else {
                 continue;
             };
-            if *muted || dur_us == 0 {
+            if *muted || dur_us == 0 || !speed.is_finite() || *speed <= 0.0 || !gain_db.is_finite()
+            {
                 continue;
             }
             let pcm_opt = wav_cache.entry(material_id.clone()).or_insert_with(|| {
@@ -129,52 +139,64 @@ pub fn mix_project_audio(
                 / 1_000_000) as usize;
             let end_idx = ((cursor_us.max(0) as u128 * u128::from(EXPORT_AUDIO_SAMPLE_RATE))
                 / 1_000_000) as usize;
-            let start_idx = start_idx.min(total_frames);
-            let end_idx = end_idx.min(total_frames);
-            if start_idx >= end_idx {
+            if start_idx.min(total_frames) >= end_idx.min(total_frames) {
                 continue;
             }
 
-            let gain = 10.0_f32.powf(*gain_db / 20.0);
             let origin_delta_us = screen_origin_us.saturating_sub(*mat_origin_us);
-            let src_start_sec = source[0].0.saturating_add(origin_delta_us) as f64 / 1_000_000.0;
-            let src_rate = pcm.sample_rate as f64;
-            let inv_out_rate = 1.0 / f64::from(EXPORT_AUDIO_SAMPLE_RATE);
-            let max_idx = (pcm.samples.len() - 1) as f64;
-
-            for (offset, dst) in mix_mono[start_idx..end_idx].iter_mut().enumerate() {
-                let src_pos = (src_start_sec + offset as f64 * inv_out_rate * *speed) * src_rate;
-                if src_pos < 0.0 || src_pos > max_idx {
-                    continue;
-                }
-                let idx0 = src_pos.floor() as usize;
-                let frac = (src_pos - idx0 as f64) as f32;
-                let s0 = pcm.samples[idx0];
-                let s1 = if idx0 + 1 < pcm.samples.len() {
-                    pcm.samples[idx0 + 1]
-                } else {
-                    s0
-                };
-                *dst += (s0 + (s1 - s0) * frac) * gain;
-            }
-            any_audible = true;
+            pending.push(PendingMixClip {
+                timeline_start_us: seg_start_us,
+                timeline_end_us: cursor_us,
+                source_start_us: source[0].0.saturating_add(origin_delta_us),
+                speed: *speed,
+                gain_db: *gain_db,
+                material_id: material_id.clone(),
+            });
         }
     }
 
-    if !any_audible {
+    if pending.is_empty() {
         return None;
     }
 
-    let mut pcm_s16 = Vec::with_capacity(total_frames * usize::from(EXPORT_AUDIO_CHANNELS));
-    for sample in mix_mono {
-        let q = (sample.clamp(-1.0, 1.0) * 32_767.0).round() as i16;
-        pcm_s16.push(q);
-        pcm_s16.push(q);
+    let clips: Vec<AudioMixClip<'_>> = pending
+        .iter()
+        .filter_map(|p| {
+            let (_, pcm) = wav_cache.get(&p.material_id)?.as_ref()?;
+            Some(AudioMixClip {
+                timeline_start_us: p.timeline_start_us,
+                timeline_end_us: p.timeline_end_us,
+                source_start_us: p.source_start_us,
+                speed: p.speed,
+                gain_db: p.gain_db,
+                pcm,
+            })
+        })
+        .collect();
+    if clips.is_empty() {
+        return None;
     }
+
+    let mix_mono = mix_clips_mono(&clips, total_duration_us, EXPORT_AUDIO_SAMPLE_RATE);
+    if mix_mono.is_empty() {
+        return None;
+    }
+    Some((EXPORT_AUDIO_SAMPLE_RATE, mix_mono))
+}
+
+/// Mixes every audible `TrackKind::Audio` track (`m_mic`, `m_system`, etc.)
+/// across `[0, total_duration_us)` respecting `gain_db`, `muted`, and `speed`.
+/// Returns `None` if no audible audio samples exist.
+pub fn mix_project_audio(
+    project_root: &Path,
+    ir: &ProjectIr,
+    total_duration_us: i64,
+) -> Option<MixedAudioTrack> {
+    let (sample_rate, mix_mono) = mix_project_audio_mono(project_root, ir, total_duration_us)?;
     Some(MixedAudioTrack {
-        sample_rate: EXPORT_AUDIO_SAMPLE_RATE,
+        sample_rate,
         channels: EXPORT_AUDIO_CHANNELS,
-        pcm_s16,
+        pcm_s16: mono_f32_to_stereo_s16(&mix_mono),
     })
 }
 

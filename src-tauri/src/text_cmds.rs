@@ -98,7 +98,7 @@ pub(crate) fn timeline_ripple_delete_range(
     start_us: i64,
     end_us: i64,
 ) -> Result<serde_json::Value, String> {
-    edit(&state, |session| {
+    crate::commands::timeline_edit_with_audio_sync(&state, |session| {
         session.ripple_delete_range(start_us, end_us)
     })
 }
@@ -110,7 +110,7 @@ pub(crate) fn timeline_delete_transcript_words(
     cue_id: String,
     word_indices: Vec<usize>,
 ) -> Result<serde_json::Value, String> {
-    edit(&state, |session| {
+    crate::commands::timeline_edit_with_audio_sync(&state, |session| {
         session.delete_transcript_words(&cue_id, word_indices)
     })
 }

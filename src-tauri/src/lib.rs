@@ -22,6 +22,7 @@ pub mod hud_cmds;
 #[cfg(any(windows, target_os = "macos"))]
 mod main_thread;
 pub mod playback;
+mod playback_audio;
 #[cfg(any(windows, target_os = "macos"))]
 mod playback_camera;
 pub mod playback_cmds;
