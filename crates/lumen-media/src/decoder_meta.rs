@@ -4,6 +4,7 @@
 use crate::decoder::DecoderError;
 
 /// Validated NV12 plane geometry extracted from an `IMFMediaType`.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MfMediaMeta {
     pub width: u32,
@@ -15,6 +16,7 @@ pub(crate) struct MfMediaMeta {
 /// Validates and extracts display dimensions, luma stride, and aligned buffer
 /// height from `MF_MT_FRAME_SIZE`, optional `MF_MT_DEFAULT_STRIDE`, and
 /// optional 16-byte `MF_MT_MINIMUM_DISPLAY_APERTURE`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn parse_mf_media_type_meta(
     fs_w: u32,
     fs_h: u32,
