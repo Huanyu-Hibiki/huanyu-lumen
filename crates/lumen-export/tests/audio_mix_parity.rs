@@ -141,6 +141,7 @@ fn make_dual_track_ir(
             height: 180,
             fps: 60,
             aspect: "16:9".into(),
+            framing_mode: None,
             background: Background {
                 kind: BackgroundKind::Gradient,
                 angle_deg: 135,
