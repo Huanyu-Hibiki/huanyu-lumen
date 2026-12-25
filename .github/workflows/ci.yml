@@ -11,6 +11,11 @@ on:
         required: false
         type: boolean
         default: false
+      build_dmg:
+        description: "Build macOS DMG installer and updater artifacts"
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   windows-checks:
@@ -61,6 +66,9 @@ jobs:
 
       - name: Render Windows cross-platform golden frames
         run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim render --project "${{ runner.temp }}/cross-interop/win-sample.lumenproj" --out "${{ runner.temp }}/cross-interop/win-golden" --seconds 2
+
+      - name: Render Windows cross-platform golden frames (9:16)
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim render --project "${{ runner.temp }}/cross-interop/win-sample.lumenproj" --out "${{ runner.temp }}/cross-interop/win-golden-9x16" --seconds 2 --aspect 9:16
 
       - name: Upload Windows interop artifact
         uses: actions/upload-artifact@v4
@@ -119,6 +127,9 @@ jobs:
       - name: Render macOS cross-platform golden frames
         run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim render --project "${{ runner.temp }}/cross-interop/mac-sample.lumenproj" --out "${{ runner.temp }}/cross-interop/mac-golden" --seconds 2
 
+      - name: Render macOS cross-platform golden frames (9:16)
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim render --project "${{ runner.temp }}/cross-interop/mac-sample.lumenproj" --out "${{ runner.temp }}/cross-interop/mac-golden-9x16" --seconds 2 --aspect 9:16
+
       - name: Upload macOS interop artifact
         uses: actions/upload-artifact@v4
         with:
@@ -156,6 +167,15 @@ jobs:
       - name: Compare Win-exported vs Mac-exported sample parity (SSIM >= 0.99)
         run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim compare --a "${{ runner.temp }}/cross-interop/win-golden" --b "${{ runner.temp }}/cross-interop/mac-golden" --min-ssim 0.99
 
+      - name: Windows opens & exports macOS .lumenproj (9:16)
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim render --project "${{ runner.temp }}/cross-interop/mac-sample.lumenproj" --out "${{ runner.temp }}/cross-interop/win-from-mac-golden-9x16" --seconds 2 --aspect 9:16
+
+      - name: Compare Mac-exported vs Win-exported macOS .lumenproj (9:16, SSIM >= 0.99)
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim compare --a "${{ runner.temp }}/cross-interop/mac-golden-9x16" --b "${{ runner.temp }}/cross-interop/win-from-mac-golden-9x16" --min-ssim 0.99
+
+      - name: Compare Win-exported vs Mac-exported sample parity (9:16, SSIM >= 0.99)
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim compare --a "${{ runner.temp }}/cross-interop/win-golden-9x16" --b "${{ runner.temp }}/cross-interop/mac-golden-9x16" --min-ssim 0.99
+
   cross-interop-mac-opens-win:
     needs: [windows-checks, macos-checks]
     runs-on: macos-15
@@ -176,6 +196,12 @@ jobs:
 
       - name: Compare Win-exported vs Mac-exported Windows .lumenproj (SSIM >= 0.99)
         run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim compare --a "${{ runner.temp }}/cross-interop/win-golden" --b "${{ runner.temp }}/cross-interop/mac-from-win-golden" --min-ssim 0.99
+
+      - name: macOS opens & exports Windows .lumenproj (9:16)
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim render --project "${{ runner.temp }}/cross-interop/win-sample.lumenproj" --out "${{ runner.temp }}/cross-interop/mac-from-win-golden-9x16" --seconds 2 --aspect 9:16
+
+      - name: Compare Win-exported vs Mac-exported Windows .lumenproj (9:16, SSIM >= 0.99)
+        run: cargo run --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16' -p xtask -- cross-ssim compare --a "${{ runner.temp }}/cross-interop/win-golden-9x16" --b "${{ runner.temp }}/cross-interop/mac-from-win-golden-9x16" --min-ssim 0.99
 
   windows-release:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_nsis }}
@@ -209,3 +235,45 @@ jobs:
             target/release/bundle/nsis/*.exe
             target/release/bundle/nsis/*.nsis.zip
             target/release/bundle/nsis/*.sig
+
+  macos-release:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_dmg }}
+    needs: macos-checks
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build DMG installer (+ optional signing, notarization & updater signatures)
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          for v in APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+            if [ -z "${!v}" ]; then unset "$v"; fi
+          done
+          npx tauri build --bundles dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: huanyu-lumen-macos-dmg
+          if-no-files-found: warn
+          path: |
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/macos/*.app.tar.gz
+            target/release/bundle/macos/*.sig
