@@ -8,6 +8,7 @@
 
 pub mod audio;
 pub mod audio_capture;
+pub mod audio_mix;
 mod audio_wav;
 pub mod camera;
 pub mod color;
@@ -37,6 +38,7 @@ pub use audio_capture::{
     AudioCaptureError, AudioCaptureReport, AudioTrackKind, CAPTURE_SAMPLE_RATE, LinearResampler,
     WasapiAudioCapture, WavStreamWriter, WavWriteSummary, repair_wav_header,
 };
+pub use audio_mix::{AudioMixClip, mix_clips_mono, mono_f32_to_stereo_s16};
 pub use camera::{
     CameraDeviceInfo, CameraError, CameraFrame, CameraInfo, CameraSource, SyntheticCameraSource,
 };

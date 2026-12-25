@@ -34,12 +34,36 @@ fn timeline_edit(
 }
 
 #[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn timeline_edit_with_audio_sync(
+    state: &AppState,
+    apply: impl FnOnce(
+        &mut timeline_session::TimelineSession,
+    ) -> Result<
+        timeline_session::TimelineState,
+        timeline_session::TimelineSessionError,
+    >,
+) -> Result<serde_json::Value, String> {
+    let (ir, value) = {
+        let mut guard = state.timeline.lock().map_err(|e| e.to_string())?;
+        let session = guard
+            .as_mut()
+            .ok_or_else(|| "timeline session unavailable".to_string())?;
+        let new_state = apply(session).map_err(|e| e.to_string())?;
+        let ir = session.ir_snapshot();
+        let value = serde_json::to_value(new_state).map_err(|e| e.to_string())?;
+        (ir, value)
+    };
+    crate::playback_audio::sync_playback_audio(&state.playback, &ir);
+    Ok(value)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub(crate) fn timeline_split(
     state: tauri::State<'_, AppState>,
     t_us: i64,
 ) -> Result<serde_json::Value, String> {
-    timeline_edit(&state, |session| session.split(t_us))
+    timeline_edit_with_audio_sync(&state, |session| session.split(t_us))
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -48,7 +72,7 @@ pub(crate) fn timeline_delete(
     state: tauri::State<'_, AppState>,
     segment_id: String,
 ) -> Result<serde_json::Value, String> {
-    timeline_edit(&state, |session| session.delete(&segment_id))
+    timeline_edit_with_audio_sync(&state, |session| session.delete(&segment_id))
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -58,7 +82,7 @@ pub(crate) fn timeline_set_speed(
     segment_id: String,
     speed: f64,
 ) -> Result<serde_json::Value, String> {
-    timeline_edit(&state, |session| session.set_speed(&segment_id, speed))
+    timeline_edit_with_audio_sync(&state, |session| session.set_speed(&segment_id, speed))
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -70,7 +94,7 @@ pub(crate) fn timeline_move_at_px(
     px_per_second: f64,
     scroll_us: i64,
 ) -> Result<serde_json::Value, String> {
-    timeline_edit(&state, |session| {
+    timeline_edit_with_audio_sync(&state, |session| {
         session.move_at_px(&segment_id, drop_px, px_per_second, scroll_us)
     })
 }
@@ -279,7 +303,7 @@ pub(crate) fn export_current_srt(
 pub(crate) fn timeline_undo(
     state: tauri::State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
-    timeline_edit(&state, |session| session.undo())
+    timeline_edit_with_audio_sync(&state, |session| session.undo())
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -287,5 +311,5 @@ pub(crate) fn timeline_undo(
 pub(crate) fn timeline_redo(
     state: tauri::State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
-    timeline_edit(&state, |session| session.redo())
+    timeline_edit_with_audio_sync(&state, |session| session.redo())
 }
