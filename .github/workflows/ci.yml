@@ -269,11 +269,18 @@ jobs:
           done
           npx tauri build --bundles dmg
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload macOS DMG installer
+        uses: actions/upload-artifact@v4
         with:
           name: huanyu-lumen-macos-dmg
+          if-no-files-found: error
+          path: target/release/bundle/dmg/*.dmg
+
+      - name: Upload optional macOS updater artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: huanyu-lumen-macos-updater
           if-no-files-found: warn
           path: |
-            target/release/bundle/dmg/*.dmg
             target/release/bundle/macos/*.app.tar.gz
             target/release/bundle/macos/*.sig

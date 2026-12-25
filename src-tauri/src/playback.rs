@@ -19,6 +19,7 @@ pub struct PlaybackSession {
     pub(crate) muted: bool,
     #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     pub(crate) generation: u64,
+    pub(crate) last_audio_sig: Option<u64>,
 }
 
 impl PlaybackSession {
@@ -56,6 +57,7 @@ impl PlaybackSession {
             project_root: None,
             muted,
             generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+            last_audio_sig: None,
         })
     }
 
@@ -95,6 +97,7 @@ impl PlaybackSession {
             project_root: Some(project_root.to_path_buf()),
             muted,
             generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+            last_audio_sig: Some(crate::playback_audio::audio_projection_signature(ir)),
         })
     }
 
@@ -256,14 +259,9 @@ pub(crate) fn render_loop(
             let v_aspect = screen_mat
                 .and_then(|(_, m)| Some(m.width? as f32 / m.height?.max(1) as f32))
                 .unwrap_or(16.0 / 9.0);
-            let vp = crate::playback_camera::resolve_live_viewport(
-                ir,
-                cam_state.cursor_track(),
-                screen_id,
-                src_us,
-                v_aspect,
-                c,
-            );
+            let has_cam_file = cam_state.has_camera_file_cached(current_gen, cam_path.as_deref());
+            let c = crate::playback_camera::effective_camera(c, has_cam_file);
+            let vp = cam_state.resolve_live_viewport(ir, screen_id, src_us, v_aspect, c);
             (
                 ir.canvas.clone(),
                 src_us,

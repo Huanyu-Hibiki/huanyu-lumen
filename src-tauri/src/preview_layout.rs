@@ -29,32 +29,115 @@ pub(crate) struct ActiveFraming {
     pub(crate) viewport: lumen_ir::ViewportCrop,
 }
 
+/// Cached `CursorTrack` and camera-file existence inputs collected outside
+/// `state.timeline.lock()` so hot-path IPC avoids disk I/O under the mutex.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) struct FramingInputs {
+    pub(crate) cursor_track: std::sync::Arc<lumen_ir::CursorTrack>,
+    pub(crate) has_camera_file: bool,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+type CursorCacheKey = (std::path::PathBuf, u64, Option<std::time::SystemTime>);
+
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Default)]
+struct CursorTrackCache {
+    key: Option<CursorCacheKey>,
+    track: std::sync::Arc<lumen_ir::CursorTrack>,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn load_cursor_track_with_cache(
+    cache: &std::sync::Mutex<CursorTrackCache>,
+    path: &std::path::Path,
+) -> std::sync::Arc<lumen_ir::CursorTrack> {
+    use std::sync::Arc;
+    let Some(meta) = std::fs::metadata(path).ok() else {
+        return Arc::new(lumen_ir::CursorTrack::default());
+    };
+    let key = (path.to_path_buf(), meta.len(), meta.modified().ok());
+    if let Ok(guard) = cache.lock() {
+        if guard.key.as_ref() == Some(&key) {
+            return Arc::clone(&guard.track);
+        }
+    }
+    let track = Arc::new(
+        std::fs::read(path)
+            .map(|b| lumen_ir::CursorTrack::parse_jsonl(&b))
+            .unwrap_or_default(),
+    );
+    if let Ok(mut guard) = cache.lock() {
+        guard.key = Some(key);
+        guard.track = Arc::clone(&track);
+    }
+    track
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn load_cursor_track_cached(
+    path: &std::path::Path,
+) -> std::sync::Arc<lumen_ir::CursorTrack> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<CursorTrackCache>> = OnceLock::new();
+    load_cursor_track_with_cache(
+        CACHE.get_or_init(|| Mutex::new(CursorTrackCache::default())),
+        path,
+    )
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn session_framing_paths(
+    session: &crate::timeline_session::TimelineSession,
+) -> (std::path::PathBuf, Option<std::path::PathBuf>) {
+    let ir = session.session_ir();
+    let root = session.root();
+    let cursor_path = root.join(&ir.telemetry.input);
+    let cam_path = ir
+        .materials
+        .values()
+        .find(|m| m.kind == lumen_ir::MaterialKind::CameraVideo)
+        .map(|m| root.join(&m.rel_path));
+    (cursor_path, cam_path)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn load_framing_inputs(
+    cursor_path: Option<&std::path::Path>,
+    cam_path: Option<&std::path::Path>,
+) -> FramingInputs {
+    FramingInputs {
+        cursor_track: cursor_path
+            .map(load_cursor_track_cached)
+            .unwrap_or_default(),
+        has_camera_file: cam_path.is_some_and(|p| p.is_file()),
+    }
+}
+
 /// Evaluates the live camera layout, stage bounds, and reframed viewport crop
-/// matching `playback_camera::resolve_live_viewport` so hit-testing aligns 1:1
+/// matching `LiveCameraState::resolve_live_viewport` so hit-testing aligns 1:1
 /// with rendered pixels across 16:9, 9:16 `smart_crop`, `split_top`, and 1:1.
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn resolve_active_framing(
     ir: &lumen_ir::ProjectIr,
-    project_root: &std::path::Path,
+    inputs: &FramingInputs,
     screen_id: &str,
     tl_us: i64,
     src_us: i64,
     video_aspect: f32,
 ) -> ActiveFraming {
-    let eval_cam = lumen_ir::eval_camera(ir, lumen_ir::TimeUs(tl_us));
+    let eval_cam = crate::playback_camera::effective_camera(
+        lumen_ir::eval_camera(ir, lumen_ir::TimeUs(tl_us)),
+        inputs.has_camera_file,
+    );
     let (camera_layout, has_camera) = match eval_cam {
-        Some(c) if c.split_top => ("split_top", true),
-        Some(c) if c.layout.size >= 0.999 && c.layout.margin <= 0.001 => ("fullscreen", true),
-        Some(_) => ("pip_auto_avoid", true),
+        Some(c) => (c.stage_layout_key(), true),
         None => ("hidden", false),
     };
-    let cursor_track = std::fs::read(project_root.join(&ir.telemetry.input))
-        .map(|b| lumen_ir::CursorTrack::parse_jsonl(&b))
-        .unwrap_or_default();
     let stage = lumen_ir::resolve_stage_layout(&ir.canvas, video_aspect, camera_layout, has_camera);
     let viewport = lumen_ir::eval_reframe_viewport(
         ir,
-        &cursor_track,
+        &inputs.cursor_track,
         screen_id,
         lumen_ir::TimeUs(src_us),
         video_aspect,
@@ -138,3 +221,7 @@ pub(crate) fn source_uv_to_slot_rect(
 #[cfg(test)]
 #[path = "preview_layout_tests.rs"]
 mod tests;
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[path = "preview_layout_framing_tests.rs"]
+mod framing_tests;

@@ -43,17 +43,21 @@ pub(crate) fn timeline_edit_with_audio_sync(
         timeline_session::TimelineSessionError,
     >,
 ) -> Result<serde_json::Value, String> {
-    let (ir, value) = {
+    let (ir_opt, value) = {
         let mut guard = state.timeline.lock().map_err(|e| e.to_string())?;
         let session = guard
             .as_mut()
             .ok_or_else(|| "timeline session unavailable".to_string())?;
+        let before_sig = crate::playback_audio::audio_projection_signature(session.session_ir());
         let new_state = apply(session).map_err(|e| e.to_string())?;
-        let ir = session.ir_snapshot();
+        let after_sig = crate::playback_audio::audio_projection_signature(session.session_ir());
+        let ir = (before_sig != after_sig).then(|| session.ir_snapshot());
         let value = serde_json::to_value(new_state).map_err(|e| e.to_string())?;
         (ir, value)
     };
-    crate::playback_audio::sync_playback_audio(&state.playback, &ir);
+    if let Some(ir) = ir_opt {
+        crate::playback_audio::sync_playback_audio(&state.playback, &ir);
+    }
     Ok(value)
 }
 
@@ -176,6 +180,16 @@ pub(crate) fn timeline_add_manual_zoom(
         .map_err(|e| e.to_string())?
         .as_ref()
         .map_or(-1_i64, |s| s.position_us());
+    let paths = {
+        let guard = state.timeline.lock().map_err(|e| e.to_string())?;
+        guard
+            .as_ref()
+            .map(crate::preview_layout::session_framing_paths)
+    };
+    let framing_inputs = paths
+        .as_ref()
+        .map(|(cur, cam)| crate::preview_layout::load_framing_inputs(Some(cur), cam.as_deref()))
+        .unwrap_or_else(|| crate::preview_layout::load_framing_inputs(None, None));
     timeline_edit(&state, |session| {
         let ir = session.session_ir();
         let screen_id = ir
@@ -220,7 +234,7 @@ pub(crate) fn timeline_add_manual_zoom(
             .unwrap_or(16.0 / 9.0);
         let framing = crate::preview_layout::resolve_active_framing(
             ir,
-            session.root(),
+            &framing_inputs,
             &screen_id,
             center,
             src_at_playhead,

@@ -1,12 +1,76 @@
 //! Unified dual-track variable-speed preview audio construction and live clock
 //! rebuild (V2-5, split from [`crate::playback`] to keep every file `<= 400` lines).
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
 #[cfg(any(windows, target_os = "macos"))]
 use std::sync::Mutex;
 
+use lumen_ir::{MaterialKind, Payload, SegmentAnchor, TrackKind};
+
 use crate::playback::PlaybackSession;
+
+/// Computes a signature over every IR field that affects the mixed preview
+/// audio buffer (`TrackKind::MainVideo`, `TrackKind::Audio`, referenced material
+/// `(rel_path, origin_us)`, and `screen_origin_us`) so non-audio edits and
+/// undos (subtitles, zoom cues, canvas aspect) skip reloading & resampling WAVs.
+pub(crate) fn audio_projection_signature(ir: &lumen_ir::ProjectIr) -> u64 {
+    let mut h = DefaultHasher::new();
+    let screen_origin_us = ir
+        .materials
+        .values()
+        .find(|m| m.kind == MaterialKind::ScreenVideo)
+        .map_or(0_i64, |m| m.origin_us.0);
+    screen_origin_us.hash(&mut h);
+    lumen_ir::timeline_duration(ir).0.hash(&mut h);
+    for track in &ir.tracks {
+        let kind_tag = match track.kind {
+            TrackKind::MainVideo => 0_u8,
+            TrackKind::Audio => 1_u8,
+            _ => continue,
+        };
+        kind_tag.hash(&mut h);
+        track.id.hash(&mut h);
+        track.segments.len().hash(&mut h);
+        for seg in &track.segments {
+            seg.id.hash(&mut h);
+            match &seg.anchor {
+                SegmentAnchor::Media {
+                    material_id,
+                    source,
+                    speed,
+                } => {
+                    0_u8.hash(&mut h);
+                    material_id.hash(&mut h);
+                    source[0].0.hash(&mut h);
+                    source[1].0.hash(&mut h);
+                    speed.to_bits().hash(&mut h);
+                    ir.materials
+                        .get(material_id)
+                        .map(|m| (m.rel_path.as_str(), m.origin_us.0))
+                        .hash(&mut h);
+                }
+                SegmentAnchor::Derived { anchor } => {
+                    1_u8.hash(&mut h);
+                    anchor.material_id.hash(&mut h);
+                    anchor.source[0].0.hash(&mut h);
+                    anchor.source[1].0.hash(&mut h);
+                }
+            }
+            match &seg.payload {
+                Payload::Audio { gain_db, muted } => {
+                    1_u8.hash(&mut h);
+                    gain_db.to_bits().hash(&mut h);
+                    muted.hash(&mut h);
+                }
+                _ => 0_u8.hash(&mut h),
+            }
+        }
+    }
+    h.finish()
+}
 
 /// Builds the mono `f32` preview buffer for `ir` using the exact same mixer as
 /// export (`lumen_export::export_audio::mix_project_audio_mono`), falling back
@@ -40,6 +104,10 @@ impl PlaybackSession {
         let Some(root) = self.project_root.clone() else {
             return Ok(());
         };
+        let sig = audio_projection_signature(ir);
+        if self.last_audio_sig == Some(sig) {
+            return Ok(());
+        }
         let new_duration_us = lumen_ir::timeline_duration(ir).0.max(1);
         let (samples, sample_rate) = build_project_audio_buffer(&root, ir, new_duration_us);
         let was_paused = self.clock.is_paused();
@@ -55,6 +123,7 @@ impl PlaybackSession {
         self.clock = new_clock;
         self.pos_handle = new_pos_handle;
         self.duration_us = new_duration_us;
+        self.last_audio_sig = Some(sig);
         Ok(())
     }
 }
@@ -68,10 +137,10 @@ pub(crate) fn sync_playback_audio(
 ) {
     match playback.lock() {
         Ok(mut guard) => {
-            if let Some(session) = guard.as_mut()
-                && let Err(e) = session.sync_audio_from_ir(ir)
-            {
-                eprintln!("[lumen] audio sync failed: {e}");
+            if let Some(session) = guard.as_mut() {
+                if let Err(e) = session.sync_audio_from_ir(ir) {
+                    eprintln!("[lumen] audio sync failed: {e}");
+                }
             }
         }
         Err(e) => eprintln!("[lumen] audio sync skipped (playback lock poisoned): {e}"),
@@ -79,156 +148,5 @@ pub(crate) fn sync_playback_audio(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use lumen_ir::{
-        Background, BackgroundKind, Canvas, CursorStyle, Material, MaterialKind, Payload,
-        ProjectIr, Segment, SegmentAnchor, Telemetry, TimeUs, Track, TrackKind, Transcript,
-    };
-    use lumen_media::{DecodedFrame, DecoderError, DecoderInfo, FrameDecoder, PlaybackEngine};
-    use std::collections::BTreeMap;
-
-    struct DummyDecoder(DecoderInfo);
-
-    impl FrameDecoder for DummyDecoder {
-        fn info(&self) -> &DecoderInfo {
-            &self.0
-        }
-
-        fn seek_and_read(&mut self, t_us: i64) -> Result<DecodedFrame, DecoderError> {
-            Ok(DecodedFrame {
-                width: 2,
-                height: 2,
-                y: vec![16; 4],
-                y_stride: 2,
-                uv: vec![128; 2],
-                uv_stride: 2,
-                pts_us: t_us,
-            })
-        }
-
-        fn read_sequential(&mut self) -> Result<Option<DecodedFrame>, DecoderError> {
-            Ok(None)
-        }
-    }
-
-    fn make_ir(duration_us: i64) -> ProjectIr {
-        let mut materials = BTreeMap::new();
-        materials.insert(
-            "m_screen".into(),
-            Material {
-                kind: MaterialKind::ScreenVideo,
-                rel_path: "media/screen.mp4".into(),
-                duration_us: TimeUs(duration_us),
-                origin_us: TimeUs(0),
-                width: Some(2),
-                height: Some(2),
-                sample_rate: None,
-                channels: None,
-                has_cursor_baked: Some(false),
-            },
-        );
-        ProjectIr {
-            schema_version: 2,
-            project_id: "sync_test".into(),
-            canvas: Canvas {
-                width: 2,
-                height: 2,
-                fps: 60,
-                aspect: "16:9".into(),
-                framing_mode: None,
-                background: Background {
-                    kind: BackgroundKind::Gradient,
-                    angle_deg: 135,
-                    stops: vec!["#000000".into(), "#000000".into()],
-                },
-                padding_ratio: 0.0,
-                corner_radius_px: 0.0,
-                shadow_intensity: 0.0,
-            },
-            telemetry: Telemetry {
-                input: "telemetry/input.jsonl".into(),
-                semantic: "telemetry/semantic.jsonl".into(),
-            },
-            transcript: Transcript {
-                rel_path: "transcript/words.json".into(),
-                model: "none".into(),
-                engine: "none".into(),
-            },
-            cursor: CursorStyle {
-                visible: false,
-                smoothing: 0.5,
-                size_scale: 1.0,
-                click_ripple: false,
-            },
-            markers: Vec::new(),
-            materials,
-            tracks: vec![Track {
-                id: "t_main".into(),
-                kind: TrackKind::MainVideo,
-                segments: vec![Segment {
-                    id: "s_main".into(),
-                    anchor: SegmentAnchor::Media {
-                        material_id: "m_screen".into(),
-                        source: [TimeUs(0), TimeUs(duration_us)],
-                        speed: 1.0,
-                    },
-                    payload: Payload::Plain,
-                }],
-            }],
-        }
-    }
-
-    fn make_session(duration_us: i64, project_root: Option<std::path::PathBuf>) -> PlaybackSession {
-        let dec = DummyDecoder(DecoderInfo {
-            width: 2,
-            height: 2,
-            duration_us,
-        });
-        let engine = PlaybackEngine::new(Box::new(dec));
-        let samples: Arc<[f32]> = Arc::from(vec![0.0_f32; 48_000]);
-        let clock = lumen_media::AudioClock::start(samples, 48_000, true).expect("clock starts");
-        let pos_handle = clock.position_handle();
-        PlaybackSession {
-            engine,
-            clock,
-            duration_us,
-            pos_handle,
-            project_root,
-            muted: true,
-            generation: 1,
-        }
-    }
-
-    #[test]
-    fn sync_audio_from_ir_preserves_pause_and_clamps_position() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let mut no_root = make_session(1_000_000, None);
-        no_root.set_paused(true);
-        no_root.seek_to(400_000);
-        no_root
-            .sync_audio_from_ir(&make_ir(200_000))
-            .expect("noop without root");
-        assert_eq!(no_root.duration_us(), 1_000_000);
-        assert_eq!(no_root.position_us(), 400_000);
-
-        let mut session = make_session(1_000_000, Some(tmp.path().to_path_buf()));
-        session.set_paused(true);
-        session.seek_to(800_000);
-        session
-            .sync_audio_from_ir(&make_ir(500_000))
-            .expect("sync shrinks and clamps");
-        assert!(session.is_paused());
-        assert_eq!(session.duration_us(), 500_000);
-        assert_eq!(session.position_us(), 500_000);
-
-        session.set_paused(false);
-        session.seek_to(100_000);
-        session
-            .sync_audio_from_ir(&make_ir(700_000))
-            .expect("sync keeps running state");
-        assert!(!session.is_paused());
-        assert_eq!(session.duration_us(), 700_000);
-        assert!((session.position_us() - 100_000).abs() <= 50_000);
-    }
-}
+#[path = "playback_audio_tests.rs"]
+mod tests;

@@ -102,6 +102,10 @@ export function useTimelineEdgeDrag({
   useEffect(() => restoreBodyCursor, [restoreBodyCursor]);
 
   useEffect(() => {
+    cancelEdgeDragIfActive();
+  }, [state, cancelEdgeDragIfActive]);
+
+  useEffect(() => {
     const onWindowMouseMove = (e: MouseEvent) => {
       const drag = dragStateRef.current.current();
       const cv = canvasRef.current;
