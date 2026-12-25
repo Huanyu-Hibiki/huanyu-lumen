@@ -48,8 +48,11 @@
    - `> 512 KB` 帧缓冲跨线程池化复用（规避 Windows `HeapAlloc` 直走 `VirtualAlloc` 清零与 TLB shootdown）。
    - 防录屏浮窗须先 `.visible(false)` 创建，成功应用 `WDA_EXCLUDEFROMCAPTURE` 后再 `.show()`，失败即关闭防止入镜。
 
-5. **无头 CI 与 macOS M3-2 对等**
+5. **无头 CI、跨端布局与凭据安全（双端对等）**
    - `wgpu::Instance::request_adapter` 在无物理 GPU 环境须链式回退 `force_fallback_adapter: true`（WARP）。
    - 静音播放时钟在无物理输出音频设备时须回退 `Instant` 墙钟。
    - 仅真正依赖物理显示器 / WGC / 摄像头 / `SendInput` 的实机测试在 `CI` 或硬件缺失时显式跳过。
    - 打开共享 `.lumenproj` 样例的测试一律使用 `open_package`（只读内存会话），仅需写盘验证的临时拷贝测试使用 `open_package_persisting`。
+   - **原生预览层几何与显隐解耦**：`place_slot`（Windows 子 HWND / macOS `CAMetalLayer`）仅负责几何与缩放同步，严禁顺手 `show()` / `setHidden(false)`；显隐状态必须由独立的 `set_visible` 幂等原语控制。
+   - **外部 CLI 凭据与管道安全**：调用系统 `curl` 等子进程传密钥或带签名 URL 时，严禁走命令行 `argv`，改写 `0o600`（Unix）或句柄级受保护 owner-only NTFS DACL（Windows，零 TOCTOU）临时 `-K` 配置文件，且必须并发排空 stdout/stderr 防 >64 KB 管道死锁；外部 `base_url` 须做 host allowlist 校验，密钥结构体手写脱敏 `Debug`。
+   - **前端异步初始化竞态与多屏混合 DPI**：`settings_get` 首次返回前触发的主题/语言变更不得整块写回覆盖既有凭据；多屏混合 DPI 采集与指针映射须以全局物理锚点（`max(main, active displays)`）统一正逆变换，浮窗缩放锚定自身 `current_monitor()`。

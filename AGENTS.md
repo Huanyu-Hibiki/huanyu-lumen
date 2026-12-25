@@ -6,9 +6,9 @@
 跨平台智能录屏与剪辑器（Windows 11 x64 + macOS 15+ Apple Silicon），面向开发者 / 技术教程创作者。两大独门壁垒：① 语义采集 → 不裁字智能缩放；② 屏幕上下文反向校准本地字幕。栈：Tauri 2 + 纯 Rust Core Workspace + `wgpu` 统一合成器 + React 19。工程包 `.lumenproj` 双端字节级互通。
 
 ## 真相源（改前必读）
-- 决策：`docs/designs/2026-12-21-decision-alignment-final.md`（P/L/T/I 四表）
+- 决策：`docs/designs/2026-12-21-decision-alignment-final.md`（v0.1）· `docs/designs/2026-12-25-v02-decision-alignment.md`（v0.2 D1–D10）
 - 架构：`docs/designs/2026-12-21-architecture-design-final.md`（§3 七条接缝 · §5 IR v2 · §6 渲染 · §7 语义/字幕/CLI）
-- 计划：`docs/plans/2026-12-21-implementation-plan-final.md`（L3 切片 DAG；每片全新上下文按 `tdd`）
+- 计划：`docs/plans/2026-12-25-v02-implementation-plan.md`（v0.2 L3 切片 DAG `V2-1..V2-8`；每片全新上下文按 `tdd`）
 - 规范与守卫对照表：`docs/CODING_STANDARDS.md`（`Rule -> Enforcer` 表 + 轴 B 高危清单）
 - 术语：`GLOSSARY.md` · 决策记录：`docs/adr/0001–0009`
 
@@ -33,4 +33,4 @@
 - `tauri-webview2-vs-electron-memory-benchmark`：WebView2 内存对比方法与参考数量级
 
 ## 阶段
-Windows M0–M4 交付完成 → **当前：macOS M3-2 核心门禁收敛**（M4 体验项 HUD/浮窗/项目库/设置/标注已先行落主路径，须与 M3-2 验收分开判断）；Windows 实机复测与双端同日发布门禁随后进行。
+v0.1 双端（Windows 11 x64 + macOS 15+ Apple Silicon）M0–M4 核心开发、12-24 双轴 Review 修复与跨端 SSIM CI 均已合入 `main`；**当前：v0.1 收口完成，准备进入 v0.2 规划**（双端同日公开发布门禁打包按需执行）。
