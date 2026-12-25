@@ -13,9 +13,9 @@ pub const EXPORT_AUDIO_SAMPLE_RATE: u32 = 48_000;
 pub const EXPORT_AUDIO_CHANNELS: u16 = 2;
 const AUDIO_CHUNK_FRAMES: usize = 4_800; // 100 ms @ 48 kHz
 /// Audio muxed this far ahead of the current video frame. `AVAssetWriter` (macOS) stalls
-/// its interleaving without a lead; Media Foundation needs none, so it stays 0 there.
+/// its interleaving without a lead exceeding its ~1s interleave window; Media Foundation needs none.
 pub(crate) const AUDIO_LEAD_US: i64 = if cfg!(target_os = "macos") {
-    200_000
+    1_500_000
 } else {
     0
 };
@@ -218,6 +218,10 @@ impl AudioMuxCursor {
         }
     }
 
+    pub(crate) fn is_exhausted(&self) -> bool {
+        self.next_frame >= self.total_frames
+    }
+
     pub(crate) fn flush_up_to(
         &mut self,
         encoder: &mut dyn lumen_media::VideoEncoder,
@@ -226,7 +230,27 @@ impl AudioMuxCursor {
         let target_frame = ((video_pts_us.max(0) as u128 * u128::from(self.track.sample_rate))
             / 1_000_000) as usize;
         let limit = target_frame.min(self.total_frames);
-        self.write_chunks_until(encoder, limit, false)
+        let flush_partial = limit >= self.total_frames;
+        self.write_chunks_until(encoder, limit, flush_partial)
+    }
+
+    pub(crate) fn flush_next_chunk(
+        &mut self,
+        encoder: &mut dyn lumen_media::VideoEncoder,
+    ) -> Result<bool, String> {
+        if self.next_frame >= self.total_frames {
+            return Ok(false);
+        }
+        let end_frame = (self.next_frame + AUDIO_CHUNK_FRAMES).min(self.total_frames);
+        let ch = usize::from(self.track.channels.max(1));
+        let pts_us =
+            ((self.next_frame as u128 * 1_000_000) / u128::from(self.track.sample_rate)) as i64;
+        let slice = &self.track.pcm_s16[self.next_frame * ch..end_frame * ch];
+        encoder
+            .write_audio_pcm_s16(pts_us, slice)
+            .map_err(|e| format!("encode audio @ {pts_us}us: {e}"))?;
+        self.next_frame = end_frame;
+        Ok(true)
     }
 
     pub(crate) fn flush_remaining(
@@ -258,5 +282,118 @@ impl AudioMuxCursor {
             self.next_frame = end_frame;
         }
         Ok(())
+    }
+}
+
+/// Flushes audio ahead of `video_pts_us`, marks audio finished once exhausted,
+/// and cooperatively pumps additional audio chunks whenever `video_ready()` is
+/// paused while `audio_ready()` is true (breaking `AVAssetWriter` interleaving stalls).
+pub(crate) fn pump_audio_before_video(
+    cursor: Option<&mut AudioMuxCursor>,
+    encoder: &mut dyn lumen_media::VideoEncoder,
+    audio_finished: &mut bool,
+    video_pts_us: i64,
+) -> Result<(), String> {
+    let Some(cursor) = cursor else {
+        return Ok(());
+    };
+    if *audio_finished {
+        return Ok(());
+    }
+    cursor.flush_up_to(encoder, video_pts_us + AUDIO_LEAD_US)?;
+    if cursor.is_exhausted() {
+        encoder
+            .finish_audio()
+            .map_err(|e| format!("finish audio: {e}"))?;
+        *audio_finished = true;
+        return Ok(());
+    }
+    while !encoder.video_ready() && !*audio_finished {
+        if !encoder.audio_ready() {
+            break;
+        }
+        if !cursor.flush_next_chunk(encoder)? {
+            encoder
+                .finish_audio()
+                .map_err(|e| format!("finish audio: {e}"))?;
+            *audio_finished = true;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumen_media::{EncoderError, VideoEncoder};
+
+    struct InterleavingMockEncoder {
+        video_ready_flag: bool,
+        audio_ready_flag: bool,
+        audio_chunks: usize,
+        audio_finished: bool,
+        unblock_after_chunks: usize,
+    }
+
+    impl VideoEncoder for InterleavingMockEncoder {
+        fn write_frame(&mut self, _pts_us: i64, _nv12: &[u8]) -> Result<(), EncoderError> {
+            Ok(())
+        }
+        fn write_audio_pcm_s16(
+            &mut self,
+            _pts_us: i64,
+            _pcm_s16: &[i16],
+        ) -> Result<(), EncoderError> {
+            assert!(!self.audio_finished, "must not write audio after finish");
+            self.audio_chunks += 1;
+            if self.audio_chunks >= self.unblock_after_chunks {
+                self.video_ready_flag = true;
+            }
+            Ok(())
+        }
+        fn video_ready(&self) -> bool {
+            self.video_ready_flag
+        }
+        fn audio_ready(&self) -> bool {
+            self.audio_ready_flag && !self.audio_finished
+        }
+        fn finish_audio(&mut self) -> Result<(), EncoderError> {
+            self.audio_finished = true;
+            self.video_ready_flag = true;
+            Ok(())
+        }
+        fn finalize(self: Box<Self>) -> Result<(), EncoderError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn cooperative_pump_breaks_video_stall_by_advancing_or_finishing_audio() {
+        let track = MixedAudioTrack {
+            sample_rate: 48_000,
+            channels: 2,
+            pcm_s16: vec![0; 48_000 * 2 * 2 + 200], // 2s + partial tail
+        };
+        let mut cursor = AudioMuxCursor::new(track);
+        let mut enc = InterleavingMockEncoder {
+            video_ready_flag: false,
+            audio_ready_flag: true,
+            audio_chunks: 0,
+            audio_finished: false,
+            unblock_after_chunks: 18,
+        };
+        let mut finished = false;
+        pump_audio_before_video(Some(&mut cursor), &mut enc, &mut finished, 0).expect("pump");
+        assert!(enc.video_ready());
+        assert!(enc.audio_chunks >= 18);
+
+        // Once remaining chunks exhaust, audio is finished idempotently.
+        enc.video_ready_flag = false;
+        enc.unblock_after_chunks = usize::MAX;
+        pump_audio_before_video(Some(&mut cursor), &mut enc, &mut finished, 1_100_000)
+            .expect("pump to finish");
+        assert!(finished);
+        assert!(enc.audio_finished);
+        assert!(cursor.is_exhausted());
     }
 }

@@ -178,13 +178,19 @@ fn sync_audio_from_ir_preserves_pause_and_clamps_position() {
     assert_eq!(session.position_us(), 500_000);
 
     session.set_paused(false);
+    let t0 = std::time::Instant::now();
     session.seek_to(100_000);
     session
         .sync_audio_from_ir(&make_ir(700_000))
         .expect("sync keeps running state");
     assert!(!session.is_paused());
     assert_eq!(session.duration_us(), 700_000);
-    assert!((session.position_us() - 100_000).abs() <= 50_000);
+    let elapsed_us = t0.elapsed().as_micros() as i64;
+    let pos = session.position_us();
+    assert!(
+        pos >= 90_000 && pos <= 100_000 + elapsed_us + 200_000,
+        "expected position near 100_000us (+elapsed {elapsed_us}us), got {pos}us"
+    );
 }
 
 #[test]

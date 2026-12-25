@@ -114,12 +114,13 @@ impl PlaybackSession {
         let prev_pos = self.position_us().clamp(0, new_duration_us);
         let new_clock = lumen_media::AudioClock::start(Arc::from(samples), sample_rate, self.muted)
             .map_err(|e| e.to_string())?;
-        new_clock.set_paused(was_paused);
+        new_clock.set_paused(true);
         new_clock.seek_to(prev_pos);
         let new_pos_handle = new_clock.position_handle();
         self.engine
             .start_playback(new_pos_handle.clone())
             .map_err(|e| e.to_string())?;
+        new_clock.set_paused(was_paused);
         self.clock = new_clock;
         self.pos_handle = new_pos_handle;
         self.duration_us = new_duration_us;
