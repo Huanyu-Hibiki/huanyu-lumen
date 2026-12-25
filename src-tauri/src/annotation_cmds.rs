@@ -1,9 +1,7 @@
 //! Tauri IPC commands for interactive canvas annotation creation, listing, and editing.
 
 #[cfg(any(windows, target_os = "macos"))]
-use lumen_ir::{
-    AnnotationKind, EvaluatedZoom, MaterialKind, Payload, SegmentAnchor, TimeUs, TrackKind,
-};
+use lumen_ir::{AnnotationKind, MaterialKind, Payload, SegmentAnchor, TimeUs, TrackKind};
 #[cfg(any(windows, target_os = "macos"))]
 use serde::Serialize;
 
@@ -64,7 +62,6 @@ struct ScreenContext {
     tl_us: i64,
     src_us: i64,
     video_aspect: f32,
-    zoom: EvaluatedZoom,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -97,7 +94,6 @@ fn resolve_screen_context(
             )
         })?
         .0;
-    let zoom = lumen_ir::eval_zoom(ir, &screen_id, TimeUs(src_us));
     Ok(ScreenContext {
         screen_id,
         mat_dur,
@@ -105,7 +101,6 @@ fn resolve_screen_context(
         tl_us,
         src_us,
         video_aspect,
-        zoom,
     })
 }
 
@@ -154,6 +149,16 @@ pub(crate) fn timeline_add_annotation(
         .map_or(-1_i64, |s| s.position_us());
     let color = color.unwrap_or_else(|| "#f59e0b".into());
     let strength = strength.unwrap_or(0.65);
+    let paths = {
+        let guard = state.timeline.lock().map_err(|e| e.to_string())?;
+        guard
+            .as_ref()
+            .map(crate::preview_layout::session_framing_paths)
+    };
+    let framing_inputs = paths
+        .as_ref()
+        .map(|(cur, cam)| crate::preview_layout::load_framing_inputs(Some(cur), cam.as_deref()))
+        .unwrap_or_else(|| crate::preview_layout::load_framing_inputs(None, None));
     let mut guard = state.timeline.lock().map_err(|e| e.to_string())?;
     let session = guard
         .as_mut()
@@ -167,10 +172,20 @@ pub(crate) fn timeline_add_annotation(
     };
     let ctx = resolve_screen_context(ir, center).map_err(|e| e.to_string())?;
     let (src_start, safe_end) = resolve_annotation_source_span(ir, &ctx)?;
+    let framing = crate::preview_layout::resolve_active_framing(
+        ir,
+        &framing_inputs,
+        &ctx.screen_id,
+        ctx.tl_us,
+        ctx.src_us,
+        ctx.video_aspect,
+    );
     let mapped = crate::preview_layout::slot_rect_to_source_uv(
         &ir.canvas,
         ctx.video_aspect,
-        ctx.zoom,
+        framing.camera_layout,
+        framing.has_camera,
+        framing.viewport,
         rect,
         ann_kind == AnnotationKind::Arrow,
     );
@@ -192,6 +207,22 @@ pub(crate) fn timeline_active_annotations(
     t_us: Option<i64>,
 ) -> Result<Vec<ActiveAnnotationView>, String> {
     let playhead = current_playhead_us(&state, t_us)?;
+    let paths = {
+        let guard = state.timeline.lock().map_err(|e| e.to_string())?;
+        let Some(session) = guard.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let has_anns = session
+            .session_ir()
+            .track(TrackKind::Annotation)
+            .is_some_and(|t| !t.segments.is_empty());
+        if !has_anns {
+            return Ok(Vec::new());
+        }
+        crate::preview_layout::session_framing_paths(session)
+    };
+    let framing_inputs =
+        crate::preview_layout::load_framing_inputs(Some(&paths.0), paths.1.as_deref());
     let guard = state.timeline.lock().map_err(|e| e.to_string())?;
     let Some(session) = guard.as_ref() else {
         return Ok(Vec::new());
@@ -203,6 +234,17 @@ pub(crate) fn timeline_active_annotations(
     let Some(track) = ir.track(TrackKind::Annotation) else {
         return Ok(Vec::new());
     };
+    if track.segments.is_empty() {
+        return Ok(Vec::new());
+    }
+    let framing = crate::preview_layout::resolve_active_framing(
+        ir,
+        &framing_inputs,
+        &ctx.screen_id,
+        ctx.tl_us,
+        ctx.src_us,
+        ctx.video_aspect,
+    );
     let mut out = Vec::new();
     for seg in &track.segments {
         let (
@@ -226,7 +268,9 @@ pub(crate) fn timeline_active_annotations(
         let slot_rect = crate::preview_layout::source_uv_to_slot_rect(
             &ir.canvas,
             ctx.video_aspect,
-            ctx.zoom,
+            framing.camera_layout,
+            framing.has_camera,
+            framing.viewport,
             *rect,
             *kind == AnnotationKind::Arrow,
         );
@@ -256,6 +300,19 @@ pub(crate) fn timeline_update_annotation(
     t_us: Option<i64>,
 ) -> Result<serde_json::Value, String> {
     let playhead = current_playhead_us(&state, t_us)?;
+    let framing_inputs = if rect.is_some() {
+        let paths = {
+            let guard = state.timeline.lock().map_err(|e| e.to_string())?;
+            guard
+                .as_ref()
+                .map(crate::preview_layout::session_framing_paths)
+        };
+        paths.map(|(cur, cam)| {
+            crate::preview_layout::load_framing_inputs(Some(&cur), cam.as_deref())
+        })
+    } else {
+        None
+    };
     let mut guard = state.timeline.lock().map_err(|e| e.to_string())?;
     let session = guard
         .as_mut()
@@ -276,10 +333,28 @@ pub(crate) fn timeline_update_annotation(
             })
             .ok_or_else(|| format!("unknown annotation segment: {segment_id}"))?;
         let ctx = resolve_screen_context(ir, playhead).map_err(|e| e.to_string())?;
+        let fallback;
+        let inputs = match framing_inputs.as_ref() {
+            Some(f) => f,
+            None => {
+                fallback = crate::preview_layout::load_framing_inputs(None, None);
+                &fallback
+            }
+        };
+        let framing = crate::preview_layout::resolve_active_framing(
+            ir,
+            inputs,
+            &ctx.screen_id,
+            ctx.tl_us,
+            ctx.src_us,
+            ctx.video_aspect,
+        );
         Some(crate::preview_layout::slot_rect_to_source_uv(
             &ir.canvas,
             ctx.video_aspect,
-            ctx.zoom,
+            framing.camera_layout,
+            framing.has_camera,
+            framing.viewport,
             slot_rect,
             is_arrow,
         ))

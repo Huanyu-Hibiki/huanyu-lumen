@@ -85,6 +85,7 @@ fn make_pkg(root: &Path, id: &str) -> ProjectIr {
             padding_ratio: 0.0,
             corner_radius_px: 0.0,
             shadow_intensity: 0.0,
+            framing_mode: None,
         },
         materials: BTreeMap::from([
             (

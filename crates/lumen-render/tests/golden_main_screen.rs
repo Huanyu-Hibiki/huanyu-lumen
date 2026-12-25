@@ -43,6 +43,7 @@ fn sample_canvas() -> Canvas {
         padding_ratio: 0.06,
         corner_radius_px: 16.0,
         shadow_intensity: 0.35,
+        framing_mode: None,
     }
 }
 
@@ -80,6 +81,7 @@ fn frame_input<'a>(canvas: &'a Canvas, nv: &'a SolidNv12, zoom: ZoomState) -> Fr
             uv_stride: UV_STRIDE,
         }),
         zoom,
+        viewport: None,
         cursor: None,
         webcam: None,
         camera_video: None,

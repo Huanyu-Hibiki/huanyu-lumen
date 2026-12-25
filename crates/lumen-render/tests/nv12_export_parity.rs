@@ -34,6 +34,7 @@ fn sample_canvas(width: u32, height: u32) -> Canvas {
         padding_ratio: 0.06,
         corner_radius_px: 16.0,
         shadow_intensity: 0.35,
+        framing_mode: None,
     }
 }
 
@@ -94,6 +95,7 @@ fn gpu_nv12_matches_offscreen_rgba_bt709_within_one_lsb() {
             uv_stride: W,
         }),
         zoom: ZoomState::default(),
+        viewport: None,
         cursor: None,
         webcam: None,
         camera_video: None,
@@ -169,6 +171,7 @@ fn ring_pipeline_preserves_fifo_order_across_more_than_ring_depth_frames() {
                 uv_stride: W_SMALL,
             }),
             zoom: ZoomState::default(),
+            viewport: None,
             cursor: None,
             webcam: None,
             camera_video: None,
@@ -233,6 +236,7 @@ fn limited_range_black_and_white_survive_compose_nv12_roundtrip() {
                 uv_stride: W,
             }),
             zoom: ZoomState::default(),
+            viewport: None,
             cursor: None,
             webcam: None,
             camera_video: None,

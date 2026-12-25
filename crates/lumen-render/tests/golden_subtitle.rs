@@ -20,6 +20,7 @@ fn sample_canvas() -> Canvas {
         padding_ratio: 0.06,
         corner_radius_px: 16.0,
         shadow_intensity: 0.35,
+        framing_mode: None,
     }
 }
 
@@ -72,6 +73,7 @@ fn renders_bilingual_two_line_subtitle_with_active_word_highlight_deterministica
         canvas: &canvas,
         video: None,
         zoom: ZoomState::default(),
+        viewport: None,
         cursor: None,
         webcam: None,
         camera_video: None,
@@ -107,6 +109,7 @@ fn renders_bilingual_two_line_subtitle_with_active_word_highlight_deterministica
         canvas: &canvas,
         video: None,
         zoom: ZoomState::default(),
+        viewport: None,
         cursor: None,
         webcam: None,
         camera_video: None,
@@ -131,6 +134,7 @@ fn renders_bilingual_two_line_subtitle_with_active_word_highlight_deterministica
         canvas: &canvas,
         video: None,
         zoom: ZoomState::default(),
+        viewport: None,
         cursor: None,
         webcam: None,
         camera_video: None,
@@ -180,6 +184,7 @@ fn renders_bilingual_two_line_subtitle_with_active_word_highlight_deterministica
         canvas: &canvas,
         video: None,
         zoom: ZoomState::default(),
+        viewport: None,
         cursor: None,
         webcam: None,
         camera_video: None,

@@ -37,6 +37,7 @@ fn sample_canvas() -> Canvas {
         padding_ratio: 0.06,
         corner_radius_px: 16.0,
         shadow_intensity: 0.35,
+        framing_mode: None,
     }
 }
 
@@ -138,6 +139,7 @@ fn dx12_zero_copy_shared_nv12_matches_cpu_upload_pixels() {
             uv_stride: W,
         }),
         zoom: ZoomState::default(),
+        viewport: None,
         cursor: None,
         webcam: None,
         camera_video: None,
@@ -170,6 +172,7 @@ fn dx12_zero_copy_shared_nv12_matches_cpu_upload_pixels() {
         canvas: &canvas,
         video: None,
         zoom: ZoomState::default(),
+        viewport: None,
         cursor: None,
         webcam: None,
         camera_video: None,

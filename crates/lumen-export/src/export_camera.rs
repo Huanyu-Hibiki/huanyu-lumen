@@ -56,6 +56,34 @@ impl CameraExportState {
     }
 }
 
+pub(crate) fn as_nv12_frame(frame: &DecodedFrame) -> lumen_render::Nv12Frame<'_> {
+    lumen_render::Nv12Frame {
+        width: frame.width,
+        height: frame.height,
+        y: &frame.y,
+        y_stride: frame.y_stride,
+        uv: &frame.uv,
+        uv_stride: frame.uv_stride,
+    }
+}
+
+pub(crate) fn camera_layout_and_flag(
+    eval_cam: Option<lumen_ir::EvaluatedCamera>,
+) -> (&'static str, bool) {
+    match eval_cam {
+        Some(c) => (c.stage_layout_key(), true),
+        None => ("hidden", false),
+    }
+}
+
+pub(crate) fn screen_video_aspect(ir: &ProjectIr, screen_id: &str) -> f32 {
+    ir.materials
+        .get(screen_id)
+        .and_then(|m| Some(m.width? as f32 / m.height?.max(1) as f32))
+        .filter(|a| a.is_finite() && *a > 0.0)
+        .unwrap_or(16.0 / 9.0)
+}
+
 pub(crate) fn default_export_canvas(width: u32, height: u32) -> lumen_ir::Canvas {
     lumen_ir::Canvas {
         width,
@@ -70,6 +98,7 @@ pub(crate) fn default_export_canvas(width: u32, height: u32) -> lumen_ir::Canvas
         padding_ratio: 0.06,
         corner_radius_px: 16.0,
         shadow_intensity: 0.35,
+        framing_mode: None,
     }
 }
 

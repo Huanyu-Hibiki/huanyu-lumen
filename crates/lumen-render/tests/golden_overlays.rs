@@ -42,6 +42,7 @@ fn sample_canvas() -> lumen_ir::Canvas {
         padding_ratio: 0.06,
         corner_radius_px: 16.0,
         shadow_intensity: 0.35,
+        framing_mode: None,
     }
 }
 
@@ -75,6 +76,7 @@ fn frame_input<'a>(
             uv_stride: UV_STRIDE,
         }),
         zoom,
+        viewport: None,
         cursor,
         webcam,
         camera_video: None,
@@ -241,6 +243,7 @@ fn webcam_pip_corner_geometry_and_avoidance() {
             layout,
             mirror: false,
             circular: false,
+            split_top: false,
         })
     };
 

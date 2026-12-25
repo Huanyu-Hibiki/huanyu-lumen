@@ -9,7 +9,6 @@
 mod color;
 pub(crate) mod composer;
 mod export_nv12;
-mod geometry;
 #[cfg(target_os = "macos")]
 mod host_macos;
 #[cfg(target_os = "macos")]
@@ -22,6 +21,7 @@ mod host_offscreen;
 #[cfg(windows)]
 mod host_windows;
 mod subtitle;
+mod subtitle_draw;
 mod uniforms;
 mod zero_copy_dx12;
 
@@ -39,6 +39,7 @@ pub use zero_copy_dx12::SharedNv12Textures;
 
 pub use lumen_ir::{
     AnnotationKind, Canvas, CursorStyle, EvaluatedSubtitle, PipCorner, PipLayout, TimeUs,
+    ViewportCrop,
 };
 
 /// Active subtitle cue + spoken word index evaluated by `lumen-ir`.
@@ -115,6 +116,8 @@ pub struct FrameInput<'a> {
     /// `None` composes the stage background only (no decoded frame yet).
     pub video: Option<Nv12Frame<'a>>,
     pub zoom: ZoomState,
+    /// Optional explicit reframed viewport crop (overrides `zoom` derivation when set).
+    pub viewport: Option<ViewportCrop>,
     /// Composited cursor (§6.2 pass 3); drawn on top of the card.
     pub cursor: Option<CursorOverlay>,
     /// Webcam PiP (§6.2 pass 4); corner resolved via `lumen-ir` avoidance.
@@ -150,6 +153,7 @@ pub struct WebcamOverlay {
     pub layout: PipLayout,
     pub mirror: bool,
     pub circular: bool,
+    pub split_top: bool,
 }
 
 /// Platform surface binding seam (§4): surface creation, resize sync and —

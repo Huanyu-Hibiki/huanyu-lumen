@@ -22,6 +22,7 @@ pub mod hud_cmds;
 #[cfg(any(windows, target_os = "macos"))]
 mod main_thread;
 pub mod playback;
+mod playback_audio;
 #[cfg(any(windows, target_os = "macos"))]
 mod playback_camera;
 pub mod playback_cmds;
@@ -159,6 +160,7 @@ pub fn run() {
                 commands::timeline_resolve_subtitle_correction,
                 commands::timeline_add_manual_zoom,
                 commands::timeline_set_camera_layout,
+                commands::timeline_set_canvas_layout,
                 commands::export_current_project,
                 commands::export_current_srt,
                 commands::timeline_undo,

@@ -7,10 +7,9 @@ use super::FrameComposer;
 use super::overlays::overlay_pass;
 use super::video_planes::validate_nv12;
 use crate::color::srgb_to_linear;
-use crate::geometry::card_rect_uv;
 use crate::uniforms::{WEBCAM_PLACEHOLDER_SRGB, WebcamUniforms};
-use crate::{AlphaMatteFrame, Nv12Frame, RenderError, WebcamOverlay, ZoomState};
-use lumen_ir::{Canvas, NormRect, solve_webcam_corner};
+use crate::{AlphaMatteFrame, Nv12Frame, RenderError, WebcamOverlay};
+use lumen_ir::{Canvas, NormRect, StageLayout, ViewportCrop, solve_webcam_corner};
 
 #[derive(Default)]
 pub(super) struct WebcamGpuState {
@@ -128,9 +127,9 @@ impl FrameComposer {
         width: u32,
         height: u32,
         canvas: &Canvas,
-        zoom: ZoomState,
+        stage: &StageLayout,
+        vp: ViewportCrop,
         format: wgpu::TextureFormat,
-        video: &Nv12Frame,
         webcam: &WebcamOverlay,
         camera_video: Option<&Nv12Frame>,
         camera_matte: Option<&AlphaMatteFrame>,
@@ -301,8 +300,7 @@ impl FrameComposer {
             self.webcam_state.binds.insert(format, bind);
         }
 
-        let s = zoom.scale.max(1e-6);
-        let focus = if zoom.scale <= 1.0 + 1e-4 {
+        let focus = if vp.scale_x <= 1.0 + 1e-4 && vp.scale_y <= 1.0 + 1e-4 {
             NormRect {
                 x: 0.0,
                 y: 0.0,
@@ -310,38 +308,55 @@ impl FrameComposer {
                 h: 0.0,
             }
         } else {
+            let sx = vp.scale_x.max(1e-6);
+            let sy = vp.scale_y.max(1e-6);
             NormRect {
-                x: zoom.center_x - 0.5 / s,
-                y: zoom.center_y - 0.5 / s,
-                w: 1.0 / s,
-                h: 1.0 / s,
+                x: vp.center_x - 0.5 / sx,
+                y: vp.center_y - 0.5 / sy,
+                w: 1.0 / sx,
+                h: 1.0 / sy,
             }
         };
         let is_fullscreen = webcam.layout.size >= 0.999 && webcam.layout.margin <= 0.001;
-        let (pip_uv, corner_radius) = if is_fullscreen {
-            ([0.0, 0.0, 1.0, 1.0], 0.0)
-        } else {
-            let corner =
-                solve_webcam_corner(focus, &webcam.layout, webcam.preferred, webcam.dwell_us);
-            let rect = webcam.layout.corner_rect(corner);
-            let (origin, size) = card_rect_uv(
-                width,
-                height,
-                canvas.padding_ratio,
-                video.width as f32 / video.height as f32,
-            );
-            (
-                [
-                    origin[0] + rect.x * size[0],
-                    origin[1] + rect.y * size[1],
-                    rect.w * size[0],
-                    rect.h * size[1],
-                ],
-                canvas.corner_radius_px,
-            )
-        };
+        let (pip_uv, corner_radius, circular, uv_scale) =
+            if let Some(rect) = stage.split_webcam_rect_uv {
+                let scale = match camera_video {
+                    Some(cv) => {
+                        let pane_w = (rect[2] * width as f32).max(1.0);
+                        let pane_h = (rect[3] * height as f32).max(1.0);
+                        let pane_aspect = pane_w / pane_h;
+                        let cam_aspect = (cv.width as f32 / cv.height.max(1) as f32).max(1e-4);
+                        if cam_aspect >= pane_aspect {
+                            (pane_aspect / cam_aspect, 1.0)
+                        } else {
+                            (1.0, cam_aspect / pane_aspect)
+                        }
+                    }
+                    None => (1.0, 1.0),
+                };
+                (rect, 0.0, false, scale)
+            } else if is_fullscreen {
+                ([0.0, 0.0, 1.0, 1.0], 0.0, webcam.circular, (1.0, 1.0))
+            } else {
+                let corner =
+                    solve_webcam_corner(focus, &webcam.layout, webcam.preferred, webcam.dwell_us);
+                let rect = webcam.layout.corner_rect(corner);
+                let origin = stage.card_origin_uv;
+                let size = stage.card_size_uv;
+                (
+                    [
+                        origin[0] + rect.x * size[0],
+                        origin[1] + rect.y * size[1],
+                        rect.w * size[0],
+                        rect.h * size[1],
+                    ],
+                    canvas.corner_radius_px,
+                    webcam.circular,
+                    (1.0, 1.0),
+                )
+            };
         let uniform = WebcamUniforms {
-            frame: [width as f32, height as f32, corner_radius, 0.0],
+            frame: [width as f32, height as f32, corner_radius, uv_scale.0],
             pip: pip_uv,
             fill: [
                 srgb_to_linear(f32::from(WEBCAM_PLACEHOLDER_SRGB[0]) / 255.0),
@@ -351,9 +366,9 @@ impl FrameComposer {
             ],
             flags: [
                 if webcam.mirror { 1.0 } else { 0.0 },
-                if webcam.circular { 1.0 } else { 0.0 },
+                if circular { 1.0 } else { 0.0 },
                 if has_matte { 1.0 } else { 0.0 },
-                0.0,
+                uv_scale.1,
             ],
         };
         self.queue

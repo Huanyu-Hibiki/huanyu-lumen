@@ -1,23 +1,38 @@
 //! Optional live camera frame, AI portrait matte, and cursor track cache for `render_loop`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use lumen_ir::{CursorStyle, CursorTrack};
 use lumen_media::{
     AlphaMatte, DecodedFrame, FrameDecoder, PortraitMatteSeam, open_decoder, open_default_matting,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReframeSamplerKey {
+    cursor_gen: u64,
+    screen_origin_us: i64,
+    canvas_w: u32,
+    canvas_h: u32,
+    video_aspect_bits: u32,
+    card_w_bits: u32,
+    card_h_bits: u32,
+    framing_mode: lumen_ir::FramingMode,
+}
+
 #[derive(Default)]
 pub(crate) struct LiveCameraState {
     bound_generation: u64,
     camera_path: Option<PathBuf>,
+    camera_exists: bool,
     decoder: Option<Box<dyn FrameDecoder>>,
     last_frame: Option<DecodedFrame>,
     matte_engine: Option<Box<dyn PortraitMatteSeam>>,
     last_matte_pts: Option<i64>,
     last_matte: Option<AlphaMatte>,
     cursor_path: Option<PathBuf>,
+    cursor_gen: u64,
     cursor_track: CursorTrack,
+    reframe_cache: Option<(ReframeSamplerKey, lumen_ir::ReframeSampler)>,
 }
 
 impl LiveCameraState {
@@ -26,11 +41,23 @@ impl LiveCameraState {
             return;
         }
         self.bound_generation = generation;
-        self.camera_path = path.clone();
-        self.decoder = path.and_then(|p| p.is_file().then(|| open_decoder(&p).ok()).flatten());
+        self.camera_exists = path.as_deref().is_some_and(|p| p.is_file());
+        self.decoder = if self.camera_exists {
+            path.as_deref().and_then(|p| open_decoder(p).ok())
+        } else {
+            None
+        };
+        self.camera_path = path;
         self.last_frame = None;
         self.last_matte_pts = None;
         self.last_matte = None;
+    }
+
+    pub(crate) fn has_camera_file_cached(&self, generation: u64, path: Option<&Path>) -> bool {
+        if self.bound_generation == generation && self.camera_path.as_deref() == path {
+            return self.camera_exists;
+        }
+        path.is_some_and(|p| p.is_file())
     }
 
     pub(crate) fn sync_cursor_path(&mut self, path: Option<PathBuf>) {
@@ -38,10 +65,57 @@ impl LiveCameraState {
             return;
         }
         self.cursor_path = path.clone();
+        self.cursor_gen = self.cursor_gen.wrapping_add(1);
+        self.reframe_cache = None;
         self.cursor_track = path
             .and_then(|p| std::fs::read(p).ok())
             .map(|b| CursorTrack::parse_jsonl(&b))
             .unwrap_or_default();
+    }
+
+    pub(crate) fn resolve_live_viewport(
+        &mut self,
+        ir: &lumen_ir::ProjectIr,
+        screen_id: &str,
+        src_us: i64,
+        video_aspect: f32,
+        eval_cam: Option<lumen_ir::EvaluatedCamera>,
+    ) -> lumen_ir::ViewportCrop {
+        let (cam_layout, has_cam) = match eval_cam {
+            Some(c) => (c.stage_layout_key(), true),
+            None => ("hidden", false),
+        };
+        let stage = lumen_ir::resolve_stage_layout(&ir.canvas, video_aspect, cam_layout, has_cam);
+        let screen_origin_us = ir.materials.get(screen_id).map_or(0, |m| m.origin_us.0);
+        let key = ReframeSamplerKey {
+            cursor_gen: self.cursor_gen,
+            screen_origin_us,
+            canvas_w: ir.canvas.width,
+            canvas_h: ir.canvas.height,
+            video_aspect_bits: video_aspect.to_bits(),
+            card_w_bits: stage.card_size_uv[0].to_bits(),
+            card_h_bits: stage.card_size_uv[1].to_bits(),
+            framing_mode: stage.framing_mode,
+        };
+        let rebuild = self
+            .reframe_cache
+            .as_ref()
+            .is_none_or(|(cached_key, _)| *cached_key != key);
+        if rebuild {
+            let sampler = lumen_ir::ReframeSampler::new(
+                ir,
+                &self.cursor_track,
+                screen_id,
+                video_aspect,
+                &stage,
+            );
+            self.reframe_cache = Some((key, sampler));
+        }
+        self.reframe_cache
+            .as_ref()
+            .expect("reframe sampler cached")
+            .1
+            .eval(ir, screen_id, lumen_ir::TimeUs(src_us))
     }
 
     pub(crate) fn sample_cursor(
@@ -104,6 +178,29 @@ impl LiveCameraState {
     }
 }
 
+pub(crate) fn to_webcam_overlay(c: lumen_ir::EvaluatedCamera) -> lumen_render::WebcamOverlay {
+    lumen_render::WebcamOverlay {
+        preferred: c.preferred,
+        dwell_us: c.dwell_us,
+        layout: c.layout,
+        mirror: c.mirror,
+        circular: c.circular,
+        split_top: c.split_top,
+    }
+}
+
+/// Drops a `split_top` camera evaluation when no real camera file exists on
+/// disk so preview layout, webcam overlay, and annotation hit-testing match 1:1.
+pub(crate) fn effective_camera(
+    eval_cam: Option<lumen_ir::EvaluatedCamera>,
+    has_camera_file: bool,
+) -> Option<lumen_ir::EvaluatedCamera> {
+    match eval_cam {
+        Some(c) if c.split_top && !has_camera_file => None,
+        other => other,
+    }
+}
+
 pub(crate) fn placeholder_canvas() -> lumen_ir::Canvas {
     lumen_ir::Canvas {
         width: 1920,
@@ -118,6 +215,7 @@ pub(crate) fn placeholder_canvas() -> lumen_ir::Canvas {
         padding_ratio: 0.06,
         corner_radius_px: 16.0,
         shadow_intensity: 0.35,
+        framing_mode: None,
     }
 }
 

@@ -6,10 +6,11 @@ use super::FrameComposer;
 use crate::subtitle::SubtitleRasterizer;
 use crate::uniforms::SubtitleUniforms;
 use crate::{RenderError, SubtitleOverlay};
+use lumen_ir::SubtitleSafeArea;
 
 pub(super) struct SubtitleGpuState {
     rasterizer: Option<SubtitleRasterizer>,
-    cached_key: Option<(u32, u32, SubtitleOverlay)>,
+    cached_key: Option<(u32, u32, [u32; 3], SubtitleOverlay)>,
     cached_rect_uv: [f32; 4],
     tex_dims: (u32, u32),
     texture: Option<wgpu::Texture>,
@@ -30,6 +31,7 @@ impl Default for SubtitleGpuState {
 }
 
 impl FrameComposer {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn encode_subtitle(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -37,19 +39,27 @@ impl FrameComposer {
         width: u32,
         height: u32,
         format: wgpu::TextureFormat,
+        safe: SubtitleSafeArea,
         subtitle: &SubtitleOverlay,
     ) -> Result<(), RenderError> {
-        let needs_raster = self
-            .subtitle_state
-            .cached_key
-            .as_ref()
-            .is_none_or(|(cw, ch, cs)| *cw != width || *ch != height || cs != subtitle);
+        let safe_bits = [
+            safe.max_width_ratio.to_bits(),
+            safe.bottom_margin_ratio.to_bits(),
+            safe.center_x_uv.to_bits(),
+        ];
+        let needs_raster =
+            self.subtitle_state
+                .cached_key
+                .as_ref()
+                .is_none_or(|(cw, ch, csafe, cs)| {
+                    *cw != width || *ch != height || *csafe != safe_bits || cs != subtitle
+                });
         if needs_raster {
             let rasterizer = self
                 .subtitle_state
                 .rasterizer
                 .get_or_insert_with(SubtitleRasterizer::new);
-            let Some(band) = rasterizer.rasterize(subtitle, width, height) else {
+            let Some(band) = rasterizer.rasterize(subtitle, width, height, safe) else {
                 return Ok(());
             };
             if self.subtitle_state.tex_dims != (band.width, band.height) {
@@ -96,7 +106,7 @@ impl FrameComposer {
                 },
             );
             self.subtitle_state.cached_rect_uv = band.rect_uv;
-            self.subtitle_state.cached_key = Some((width, height, subtitle.clone()));
+            self.subtitle_state.cached_key = Some((width, height, safe_bits, subtitle.clone()));
         }
 
         if !self.subtitle_state.binds.contains_key(&format) {

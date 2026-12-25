@@ -9,11 +9,9 @@ use std::time::{Duration, Instant};
 
 use lumen_ir::Canvas;
 use lumen_media::{AudioEncoderConfig, DecodedFrame, EncoderConfig, open_video_encoder_for};
-use lumen_render::{
-    FrameComposer, FrameInput, Nv12Frame, OffscreenNv12Pipeline, WebcamOverlay, ZoomState,
-};
+use lumen_render::{FrameComposer, FrameInput, OffscreenNv12Pipeline, WebcamOverlay, ZoomState};
 
-use crate::export_audio::{AUDIO_LEAD_US, AudioMuxCursor};
+use crate::export_audio::{AudioMuxCursor, pump_audio_before_video};
 pub use crate::export_audio::{
     ExportConfig, ExportError, ExportResult, ExportStageTimings, MixedAudioTrack,
 };
@@ -27,6 +25,7 @@ pub(crate) struct ExportFrameSpec {
     pub(crate) pts_us: i64,
     pub(crate) source_us: i64,
     pub(crate) zoom: ZoomState,
+    pub(crate) viewport: lumen_ir::ViewportCrop,
     pub(crate) cursor: Option<lumen_render::CursorOverlay>,
     pub(crate) webcam: Option<WebcamOverlay>,
     pub(crate) camera_source_us: Option<i64>,
@@ -75,6 +74,7 @@ pub fn export_segment(
                 pts_us,
                 source_us: pts_us,
                 zoom: ZoomState::default(),
+                viewport: lumen_ir::ViewportCrop::IDENTITY,
                 cursor: None,
                 webcam: None,
                 camera_source_us: None,
@@ -169,22 +169,11 @@ pub(crate) fn run_export_pipeline(
             let mut active = 0.0_f64;
             let mut disconnected = false;
             for item in frame_rx.iter() {
-                let nv12 = Nv12Frame {
-                    width: item.frame.width,
-                    height: item.frame.height,
-                    y: &item.frame.y,
-                    y_stride: item.frame.y_stride,
-                    uv: &item.frame.uv,
-                    uv_stride: item.frame.uv_stride,
-                };
-                let camera_video = item.cam_frame.as_ref().map(|f| Nv12Frame {
-                    width: f.width,
-                    height: f.height,
-                    y: &f.y,
-                    y_stride: f.y_stride,
-                    uv: &f.uv,
-                    uv_stride: f.uv_stride,
-                });
+                let nv12 = crate::export_camera::as_nv12_frame(&item.frame);
+                let camera_video = item
+                    .cam_frame
+                    .as_ref()
+                    .map(crate::export_camera::as_nv12_frame);
                 let camera_matte = item
                     .cam_matte
                     .as_ref()
@@ -197,6 +186,7 @@ pub(crate) fn run_export_pipeline(
                     canvas: &canvas,
                     video: Some(nv12),
                     zoom: item.spec.zoom,
+                    viewport: Some(item.spec.viewport),
                     cursor: item.spec.cursor,
                     webcam: item.spec.webcam,
                     camera_video,
@@ -282,6 +272,7 @@ pub(crate) fn run_export_pipeline(
         let mut ref_y: Option<Vec<u8>> = None;
         let mut written = 0_usize;
         let mut active = 0.0_f64;
+        let mut audio_finished = audio_cursor.is_none();
         let y_bytes = width as usize * height as usize;
         while written < scheduled_count {
             let item = match nv12_rx.recv_timeout(Duration::from_secs(STALL_TIMEOUT_SECS)) {
@@ -297,9 +288,12 @@ pub(crate) fn run_export_pipeline(
                 ref_y = item.nv12.get(..y_bytes).map(|s| s.to_vec());
             }
             let t0 = Instant::now();
-            if let Some(cursor) = audio_cursor.as_mut()
-                && let Err(e) = cursor.flush_up_to(encoder.as_mut(), item.pts_us + AUDIO_LEAD_US)
-            {
+            if let Err(e) = pump_audio_before_video(
+                audio_cursor.as_mut(),
+                encoder.as_mut(),
+                &mut audio_finished,
+                item.pts_us,
+            ) {
                 drop(encoder);
                 let _ = std::fs::remove_file(&out_buf);
                 return Err(e);
@@ -321,13 +315,14 @@ pub(crate) fn run_export_pipeline(
             return Err("export aborted before finalize".into());
         }
 
-        if let Some(cursor) = audio_cursor.as_mut() {
+        if !audio_finished && let Some(cursor) = audio_cursor.as_mut() {
             let t0 = Instant::now();
             if let Err(e) = cursor.flush_remaining(encoder.as_mut()) {
                 drop(encoder);
                 let _ = std::fs::remove_file(&out_buf);
                 return Err(e);
             }
+            let _ = encoder.finish_audio();
             active += t0.elapsed().as_secs_f64();
         }
 

@@ -10,6 +10,8 @@ use cosmic_text::{
 };
 
 use crate::SubtitleOverlay;
+use crate::subtitle_draw::{blend_premul, draw_rounded_rect};
+use lumen_ir::SubtitleSafeArea;
 
 const NOTO_SANS_SC_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/NotoSansSC-Medium.otf");
 
@@ -65,10 +67,8 @@ impl SubtitleRasterizer {
         sub: &SubtitleOverlay,
         frame_w: u32,
         frame_h: u32,
+        safe: SubtitleSafeArea,
     ) -> Option<RasterizedSubtitle> {
-        if frame_w == 0 || frame_h == 0 {
-            return None;
-        }
         if frame_w < 2 || frame_h < 2 {
             return None;
         }
@@ -77,9 +77,10 @@ impl SubtitleRasterizer {
             return None;
         }
 
-        let font_size = (frame_h as f32 * 0.040).clamp(16.0, 56.0);
+        let ref_dim = frame_h.min(frame_w) as f32;
+        let font_size = (ref_dim * 0.040).clamp(16.0, 56.0);
         let line_height = (font_size * 1.35).round();
-        let max_w = (frame_w as f32 * 0.80).max(64.0);
+        let max_w = (frame_w as f32 * safe.max_width_ratio).max(64.0);
         let pad_x = (font_size * 0.65).round();
         let pad_y = (font_size * 0.35).round();
 
@@ -265,8 +266,9 @@ impl SubtitleRasterizer {
             rgba.push((a * 255.0).round() as u8);
         }
 
-        let pos_x = (frame_w.saturating_sub(band_w) / 2) as f32;
-        let bottom_margin = (frame_h as f32 * 0.055).round();
+        let pos_x = (safe.center_x_uv * frame_w as f32 - band_w as f32 * 0.5)
+            .clamp(0.0, frame_w.saturating_sub(band_w) as f32);
+        let bottom_margin = (frame_h as f32 * safe.bottom_margin_ratio).round();
         let pos_y = (frame_h as f32 - bottom_margin - band_h as f32).max(0.0);
         Some(RasterizedSubtitle {
             width: band_w,
@@ -315,54 +317,6 @@ fn build_display_and_highlight(sub: &SubtitleOverlay) -> (String, Option<(usize,
     (out, hl)
 }
 
-fn blend_premul(dst: &mut [f32; 4], src_srgb: [f32; 4], coverage: f32) {
-    let sa = (src_srgb[3] * coverage).clamp(0.0, 1.0);
-    let inv = 1.0 - sa;
-    dst[0] = src_srgb[0] * sa + dst[0] * inv;
-    dst[1] = src_srgb[1] * sa + dst[1] * inv;
-    dst[2] = src_srgb[2] * sa + dst[2] * inv;
-    dst[3] = sa + dst[3] * inv;
-}
-
-fn draw_rounded_rect(
-    canvas: &mut [[f32; 4]],
-    cw: u32,
-    ch: u32,
-    rect: [f32; 4],
-    radius: f32,
-    color: [f32; 4],
-) {
-    let [rx, ry, rw, rh] = rect;
-    let x0 = (rx.floor() as i32 - 1).max(0) as u32;
-    let y0 = (ry.floor() as i32 - 1).max(0) as u32;
-    let x1 = ((rx + rw).ceil() as i32 + 1).min(cw as i32).max(0) as u32;
-    let y1 = ((ry + rh).ceil() as i32 + 1).min(ch as i32).max(0) as u32;
-    let hw = rw * 0.5;
-    let hh = rh * 0.5;
-    let r = radius.min(hw).min(hh).max(0.0);
-    let cx = rx + hw;
-    let cy = ry + hh;
-    for y in y0..y1 {
-        let py = y as f32 + 0.5;
-        for x in x0..x1 {
-            let px = x as f32 + 0.5;
-            let qx = (px - cx).abs() - (hw - r);
-            let qy = (py - cy).abs() - (hh - r);
-            let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-            let inside = qx.max(qy).min(0.0);
-            let sdf = outside + inside - r;
-            let cov = (0.5 - sdf).clamp(0.0, 1.0);
-            if cov > 0.0 {
-                blend_premul(
-                    &mut canvas[y as usize * cw as usize + x as usize],
-                    color,
-                    cov,
-                );
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,8 +330,15 @@ mod tests {
             words: vec!["Hi".into()],
             active_word_index: Some(0),
         };
-        assert!(r.rasterize(&sub, 1, 1080).is_none());
-        assert!(r.rasterize(&sub, 1920, 1).is_none());
+        let safe = SubtitleSafeArea {
+            max_width_ratio: 0.80,
+            bottom_margin_ratio: 0.055,
+            center_x_uv: 0.5,
+        };
+        assert!(
+            r.rasterize(&sub, 1, 1080, safe).is_none()
+                && r.rasterize(&sub, 1920, 1, safe).is_none()
+        );
     }
 
     #[test]
