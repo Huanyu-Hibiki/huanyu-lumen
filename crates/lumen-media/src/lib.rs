@@ -13,6 +13,7 @@ mod audio_wav;
 pub mod camera;
 pub mod color;
 pub mod decoder;
+mod decoder_meta;
 pub mod encoder;
 pub mod engine;
 pub mod engine_worker;

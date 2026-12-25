@@ -6,15 +6,15 @@
 use std::path::{Path, PathBuf};
 
 use lumen_ir::{
-    CursorTrack, EvaluatedZoom, MaterialKind, ProjectIr, TimeUs, ViewportCrop, eval_camera,
-    eval_reframe_viewport, eval_zoom, project_timeline_to_source, resolve_stage_layout,
-    timeline_duration,
+    CursorTrack, EvaluatedZoom, MaterialKind, ProjectIr, ReframeSampler, TimeUs, ViewportCrop,
+    eval_camera, eval_reframe_viewport, eval_zoom, project_timeline_to_source,
+    resolve_stage_layout, timeline_duration,
 };
 use lumen_media::color::rgba_to_nv12;
 use lumen_media::{DecodedFrame, FrameDecoder, open_decoder};
 use lumen_render::{
-    CursorOverlay, FrameComposer, FrameInput, Nv12Frame, OffscreenHeadlessHost, SurfaceHost,
-    WebcamOverlay, ZoomState,
+    CursorOverlay, FrameComposer, FrameInput, OffscreenHeadlessHost, SurfaceHost, WebcamOverlay,
+    ZoomState,
 };
 
 use crate::export_camera::{camera_layout_and_flag, screen_video_aspect};
@@ -156,29 +156,24 @@ pub fn render_frame_rgba_at(
         FrameComposer::new_headless().map_err(|e| ExportError::Failed(format!("composer: {e}")))?;
     let (w, h) = (ir.canvas.width, ir.canvas.height);
     let mut host = OffscreenHeadlessHost::new(w, h);
-    let nv12 = Nv12Frame {
-        width: frame.width,
-        height: frame.height,
-        y: &frame.y,
-        y_stride: frame.y_stride,
-        uv: &frame.uv,
-        uv_stride: frame.uv_stride,
-    };
+    let nv12 = crate::export_camera::as_nv12_frame(&frame);
     let zoom = if apply_edits {
         to_zoom_state(eval_zoom(ir, &screen_id, TimeUs(source_us)))
     } else {
         ZoomState::default()
     };
-    let eval_cam = if apply_edits {
-        eval_camera(ir, TimeUs(timeline_us))
+    let camera_path = crate::export_camera::camera_material_path(project_root, ir);
+    let has_camera_file = camera_path.as_ref().is_some_and(|p| p.is_file());
+    let mut eval_cam = if apply_edits {
+        eval_camera(ir, TimeUs(timeline_us)).filter(|c| !c.split_top || has_camera_file)
     } else {
         None
     };
-    let webcam = eval_cam.map(to_webcam_overlay);
     let (cam_frame, cam_matte) = match (
         eval_cam,
-        crate::export_camera::camera_material_path(project_root, ir)
-            .and_then(|p| crate::export_camera::CameraExportState::open(&p, ir.canvas.fps.max(1))),
+        camera_path
+            .as_deref()
+            .and_then(|p| crate::export_camera::CameraExportState::open(p, ir.canvas.fps.max(1))),
     ) {
         (Some(c), Some(mut state)) => {
             let delta = origin_us_for(ir, MaterialKind::ScreenVideo)
@@ -187,6 +182,10 @@ pub fn render_frame_rgba_at(
         }
         _ => (None, None),
     };
+    if eval_cam.is_some_and(|c| c.split_top) && cam_frame.is_none() {
+        eval_cam = None;
+    }
+    let webcam = eval_cam.map(to_webcam_overlay);
     let cursor_track = load_cursor_track(project_root, ir);
     let video_aspect = frame.width as f32 / frame.height.max(1) as f32;
     let (cam_layout, has_cam) = camera_layout_and_flag(eval_cam);
@@ -218,14 +217,7 @@ pub fn render_frame_rgba_at(
     } else {
         None
     };
-    let camera_video = cam_frame.as_ref().map(|f| Nv12Frame {
-        width: f.width,
-        height: f.height,
-        y: &f.y,
-        y_stride: f.y_stride,
-        uv: &f.uv,
-        uv_stride: f.uv_stride,
-    });
+    let camera_video = cam_frame.as_ref().map(crate::export_camera::as_nv12_frame);
     let camera_matte = cam_matte.as_ref().map(|m| lumen_render::AlphaMatteFrame {
         width: m.width,
         height: m.height,
@@ -291,6 +283,9 @@ pub fn export_project(
         screen_origin_us.saturating_sub(origin_us_for(ir, MaterialKind::CameraVideo));
     let cursor_track = load_cursor_track(project_root, ir);
     let video_aspect = screen_video_aspect(ir, &screen_id);
+    let camera_path = crate::export_camera::camera_material_path(project_root, ir);
+    let has_camera_file = camera_path.as_ref().is_some_and(|p| p.is_file());
+    let mut samplers: Vec<(([u32; 2], lumen_ir::FramingMode), ReframeSampler)> = Vec::new();
     let mut schedule = Vec::with_capacity(total_frames);
     for index in 0..total_frames {
         let timeline_us = (index as i64 * 1_000_000) / i64::from(fps);
@@ -299,17 +294,26 @@ pub fn export_project(
             continue;
         };
         let zoom = to_zoom_state(eval_zoom(ir, &screen_id, source_us));
-        let eval_cam = eval_camera(ir, TimeUs(timeline_us));
+        let eval_cam =
+            eval_camera(ir, TimeUs(timeline_us)).filter(|c| !c.split_top || has_camera_file);
         let (cam_layout, has_cam) = camera_layout_and_flag(eval_cam);
         let stage = resolve_stage_layout(&ir.canvas, video_aspect, cam_layout, has_cam);
-        let viewport = eval_reframe_viewport(
-            ir,
-            &cursor_track,
-            &screen_id,
-            source_us,
-            video_aspect,
-            &stage,
+        let skey = (
+            [
+                stage.card_size_uv[0].to_bits(),
+                stage.card_size_uv[1].to_bits(),
+            ],
+            stage.framing_mode,
         );
+        let sampler = match samplers.iter().position(|(k, _)| *k == skey) {
+            Some(pos) => &samplers[pos].1,
+            None => {
+                let s = ReframeSampler::new(ir, &cursor_track, &screen_id, video_aspect, &stage);
+                samplers.push((skey, s));
+                &samplers.last().unwrap().1
+            }
+        };
+        let viewport = sampler.eval(ir, &screen_id, source_us);
         let webcam = eval_cam.map(to_webcam_overlay);
         let annotations = lumen_ir::eval_annotations(ir, &screen_id, source_us);
         let subtitle = lumen_ir::eval_subtitle(ir, TimeUs(timeline_us));
@@ -329,7 +333,6 @@ pub fn export_project(
             subtitle,
         });
     }
-    let camera_path = crate::export_camera::camera_material_path(project_root, ir);
     let exported_duration_us = (schedule.len() as i64 * 1_000_000) / i64::from(fps);
     let mixed_audio =
         crate::export_audio::mix_project_audio(project_root, ir, exported_duration_us);

@@ -9,12 +9,13 @@ use crate::cursor_track::CursorTrack;
 use crate::eval::{EvaluatedZoom, eval_zoom};
 use crate::model::{Canvas, FramingMode, ProjectIr, SegmentAnchor, TrackKind};
 use crate::payload::{Payload, ZoomOrigin};
+use crate::reframe_sampler::IdleTrajectory;
 use crate::stage_layout::StageLayout;
 use crate::time::TimeUs;
 
 const DEFAULT_VIDEO_ASPECT: f32 = 16.0 / 9.0;
 const MAX_PAN_UV_PER_SEC: f32 = 1.2;
-const WINDOW_CHANGE_GUARD_US: i64 = 300_000;
+pub(crate) const WINDOW_CHANGE_GUARD_US: i64 = 300_000;
 const DEADZONE_HALF_FRACTION: f32 = 0.25;
 
 /// Normalized source-space viewport crop with independent per-axis cover scales.
@@ -152,32 +153,7 @@ fn deadzone_axis_target(cur: f32, cursor: f32, dz: f32, half: f32) -> f32 {
     clamp_axis_center(raw, half)
 }
 
-fn unsuppressed_dt_us(window_changes: &[i64], from_t: i64, to_t: i64) -> i64 {
-    if to_t <= from_t {
-        return 0;
-    }
-    let (mut active_dt, mut cursor) = (0_i64, from_t);
-    let start_idx =
-        window_changes.partition_point(|&wc| wc.saturating_add(WINDOW_CHANGE_GUARD_US) <= from_t);
-    for &wc in &window_changes[start_idx..] {
-        if wc >= to_t {
-            break;
-        }
-        if wc > cursor {
-            active_dt = active_dt.saturating_add(wc - cursor);
-        }
-        cursor = cursor.max(wc.saturating_add(WINDOW_CHANGE_GUARD_US));
-        if cursor >= to_t {
-            break;
-        }
-    }
-    if cursor < to_t {
-        active_dt = active_dt.saturating_add(to_t - cursor);
-    }
-    active_dt
-}
-
-fn step_toward_deadzone(
+pub(crate) fn step_toward_deadzone(
     cur: (f32, f32),
     cursor: (f32, f32),
     base_sx: f32,
@@ -203,35 +179,6 @@ fn step_toward_deadzone(
         (cur.0 + dx * ratio, cur.1 + dy * ratio)
     };
     (clamp_axis_center(nx, half_x), clamp_axis_center(ny, half_y))
-}
-
-fn eval_idle_focus(
-    cursor_track: &CursorTrack,
-    recording_us: i64,
-    base_sx: f32,
-    base_sy: f32,
-) -> (f32, f32) {
-    let (mut cur, mut prev_pos) = ((0.5, 0.5), (0.5, 0.5));
-    let mut prev_t: Option<i64> = None;
-    let window_changes = cursor_track.window_changes_us();
-    for p in cursor_track.moves() {
-        if p.t_us > recording_us {
-            break;
-        }
-        if let Some(t0) = prev_t {
-            let active_dt = unsuppressed_dt_us(window_changes, t0, p.t_us);
-            cur = step_toward_deadzone(cur, prev_pos, base_sx, base_sy, active_dt);
-        }
-        if p.u.is_finite() && p.v.is_finite() {
-            prev_pos = (p.u.clamp(0.0, 1.0), p.v.clamp(0.0, 1.0));
-        }
-        prev_t = Some(p.t_us);
-    }
-    if let Some(t0) = prev_t {
-        let active_dt = unsuppressed_dt_us(window_changes, t0, recording_us);
-        cur = step_toward_deadzone(cur, prev_pos, base_sx, base_sy, active_dt);
-    }
-    cur
 }
 
 struct ActiveZoomCue {
@@ -302,6 +249,102 @@ fn cue_alpha(cue: &ActiveZoomCue, source_us: TimeUs) -> f32 {
     }
 }
 
+/// Precomputed `O(N)` cursor trajectory sampler enabling `O(log N)` per-frame
+/// [`ViewportCrop`] evaluation without re-simulating `cursor_track.moves()`.
+#[derive(Debug, Clone)]
+pub struct ReframeSampler {
+    framing_mode: FramingMode,
+    screen_origin_us: i64,
+    base_sx: f32,
+    base_sy: f32,
+    trajectory: IdleTrajectory,
+}
+
+impl ReframeSampler {
+    /// Builds the sampler in one `O(N)` pass over `cursor_track.moves()`.
+    pub fn new(
+        ir: &ProjectIr,
+        cursor_track: &CursorTrack,
+        material_id: &str,
+        video_aspect: f32,
+        stage: &StageLayout,
+    ) -> Self {
+        if stage.framing_mode == FramingMode::FitCard {
+            return Self {
+                framing_mode: FramingMode::FitCard,
+                screen_origin_us: 0,
+                base_sx: 1.0,
+                base_sy: 1.0,
+                trajectory: IdleTrajectory::default(),
+            };
+        }
+        let (base_sx, base_sy) = cover_base_scale(&ir.canvas, video_aspect, stage);
+        let screen_origin_us = ir.materials.get(material_id).map_or(0, |m| m.origin_us.0);
+        let trajectory = IdleTrajectory::build(cursor_track, base_sx, base_sy);
+        Self {
+            framing_mode: stage.framing_mode,
+            screen_origin_us,
+            base_sx,
+            base_sy,
+            trajectory,
+        }
+    }
+
+    /// Evaluates the reframed viewport crop for `material_id` at `source_us` in `O(log N)`.
+    pub fn eval(&self, ir: &ProjectIr, material_id: &str, source_us: TimeUs) -> ViewportCrop {
+        if self.framing_mode == FramingMode::FitCard {
+            let z = eval_zoom(ir, material_id, source_us);
+            let s = z.scale.max(1.0);
+            return ViewportCrop {
+                center_x: z.center_x,
+                center_y: z.center_y,
+                scale_x: s,
+                scale_y: s,
+            };
+        }
+        let recording_us = source_us.0.saturating_add(self.screen_origin_us);
+        let (idle_x, idle_y) = self
+            .trajectory
+            .eval(recording_us, self.base_sx, self.base_sy);
+        let Some(cue) = select_active_zoom_cue(ir, material_id, source_us) else {
+            return ViewportCrop::clamp_bounds(idle_x, idle_y, self.base_sx, self.base_sy);
+        };
+        let span = cue.source[1].0.saturating_sub(cue.source[0].0);
+        if span <= 0 || !cue.scale.is_finite() || cue.scale <= 1.0 {
+            return ViewportCrop::clamp_bounds(idle_x, idle_y, self.base_sx, self.base_sy);
+        }
+
+        let alpha = cue_alpha(&cue, source_us);
+        let (rx, ry) = (finite_or(cue.rect[0], 0.5), finite_or(cue.rect[1], 0.5));
+        let rw = finite_or(cue.rect[2], 0.0).clamp(0.0, 1.0);
+        let rh = finite_or(cue.rect[3], 0.0).clamp(0.0, 1.0);
+        let fit_x = if rw > 1e-4 {
+            1.0 / (self.base_sx * rw)
+        } else {
+            f32::INFINITY
+        };
+        let fit_y = if rh > 1e-4 {
+            1.0 / (self.base_sy * rh)
+        } else {
+            f32::INFINITY
+        };
+        let target_scale = cue.scale.min(fit_x.min(fit_y).max(1.0)).max(1.0);
+        let (scale_x, scale_y) = safe_scaled_axes(
+            self.base_sx,
+            self.base_sy,
+            1.0 + (target_scale - 1.0) * alpha,
+        );
+        let target_cx = clamp_axis_center(rx + rw * 0.5, 0.5 / scale_x);
+        let target_cy = clamp_axis_center(ry + rh * 0.5, 0.5 / scale_y);
+        ViewportCrop::clamp_bounds(
+            idle_x + (target_cx - idle_x) * alpha,
+            idle_y + (target_cy - idle_y) * alpha,
+            scale_x,
+            scale_y,
+        )
+    }
+}
+
 /// Evaluates the pure reframed viewport crop for `material_id` at `source_us`.
 ///
 /// `FitCard` delegates directly to [`eval_zoom`] for zero v0.1 drift. `SmartCrop`
@@ -315,54 +358,9 @@ pub fn eval_reframe_viewport(
     video_aspect: f32,
     stage: &StageLayout,
 ) -> ViewportCrop {
-    if stage.framing_mode == FramingMode::FitCard {
-        let z = eval_zoom(ir, material_id, source_us);
-        let s = z.scale.max(1.0);
-        return ViewportCrop {
-            center_x: z.center_x,
-            center_y: z.center_y,
-            scale_x: s,
-            scale_y: s,
-        };
-    }
-    let (base_sx, base_sy) = cover_base_scale(&ir.canvas, video_aspect, stage);
-    let screen_origin_us = ir.materials.get(material_id).map_or(0, |m| m.origin_us.0);
-    let (idle_x, idle_y) = eval_idle_focus(
-        cursor_track,
-        source_us.0.saturating_add(screen_origin_us),
-        base_sx,
-        base_sy,
-    );
-    let Some(cue) = select_active_zoom_cue(ir, material_id, source_us) else {
-        return ViewportCrop::clamp_bounds(idle_x, idle_y, base_sx, base_sy);
-    };
-    let span = cue.source[1].0.saturating_sub(cue.source[0].0);
-    if span <= 0 || !cue.scale.is_finite() || cue.scale <= 1.0 {
-        return ViewportCrop::clamp_bounds(idle_x, idle_y, base_sx, base_sy);
-    }
-
-    let alpha = cue_alpha(&cue, source_us);
-    let (rx, ry) = (finite_or(cue.rect[0], 0.5), finite_or(cue.rect[1], 0.5));
-    let rw = finite_or(cue.rect[2], 0.0).clamp(0.0, 1.0);
-    let rh = finite_or(cue.rect[3], 0.0).clamp(0.0, 1.0);
-    let fit_x = if rw > 1e-4 {
-        1.0 / (base_sx * rw)
-    } else {
-        f32::INFINITY
-    };
-    let fit_y = if rh > 1e-4 {
-        1.0 / (base_sy * rh)
-    } else {
-        f32::INFINITY
-    };
-    let target_scale = cue.scale.min(fit_x.min(fit_y).max(1.0)).max(1.0);
-    let (scale_x, scale_y) = safe_scaled_axes(base_sx, base_sy, 1.0 + (target_scale - 1.0) * alpha);
-    let target_cx = clamp_axis_center(rx + rw * 0.5, 0.5 / scale_x);
-    let target_cy = clamp_axis_center(ry + rh * 0.5, 0.5 / scale_y);
-    ViewportCrop::clamp_bounds(
-        idle_x + (target_cx - idle_x) * alpha,
-        idle_y + (target_cy - idle_y) * alpha,
-        scale_x,
-        scale_y,
+    ReframeSampler::new(ir, cursor_track, material_id, video_aspect, stage).eval(
+        ir,
+        material_id,
+        source_us,
     )
 }

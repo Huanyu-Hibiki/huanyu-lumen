@@ -71,9 +71,7 @@ pub(crate) fn camera_layout_and_flag(
     eval_cam: Option<lumen_ir::EvaluatedCamera>,
 ) -> (&'static str, bool) {
     match eval_cam {
-        Some(c) if c.split_top => ("split_top", true),
-        Some(c) if c.layout.size >= 0.999 && c.layout.margin <= 0.001 => ("fullscreen", true),
-        Some(_) => ("pip_auto_avoid", true),
+        Some(c) => (c.stage_layout_key(), true),
         None => ("hidden", false),
     }
 }

@@ -358,3 +358,38 @@ fn portrait_9_16_split_top_places_webcam_above_and_screen_below() {
         "split_top camera cover failed: left={cl} right={cr}"
     );
 }
+
+#[test]
+fn portrait_9_16_split_top_without_camera_frame_degrades_to_full_screen() {
+    let (cw, ch, vw, vh) = (540_u32, 960_u32, 640_u32, 360_u32);
+    let canvas = make_canvas(cw, ch, "9:16", 0.0, Some(FramingMode::SmartCrop));
+    let scr = solid_nv12(vw, vh, 128, 80, 176); // BT.709 -> [216, 115, 29]
+    let webcam = Some(WebcamOverlay {
+        preferred: PipCorner::TopLeft,
+        dwell_us: TimeUs(0),
+        layout: PipLayout {
+            size: 1.0,
+            margin: 0.0,
+            subtitle_safe_bottom: 1.0,
+        },
+        mirror: false,
+        circular: false,
+        split_top: true,
+    });
+    let mut composer = FrameComposer::new_headless().expect("headless GPU");
+    let mut host = OffscreenHeadlessHost::new(cw, ch);
+    let rgba = render(
+        &mut composer,
+        &mut host,
+        &canvas,
+        Some(nv12(vw, vh, &scr)),
+        None,
+        webcam,
+        None,
+        None,
+    );
+    // Must render full main screen (orange) across top 35% instead of grey-blue placeholder bar.
+    for &(x, y) in &[(270, 80), (16, 16), (cw - 16, 200), (270, 700)] {
+        expect_rgb(px(&rgba, cw, x, y), [216, 115, 29], 2, "split_top fallback");
+    }
+}

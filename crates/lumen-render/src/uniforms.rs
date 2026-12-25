@@ -68,6 +68,8 @@ pub(crate) struct AnnotationUniforms {
     pub(crate) rect: [f32; 4],
     // rgb in linear light, a: strength
     pub(crate) color: [f32; 4],
+    // xy: source video width/height px, zw: reserved
+    pub(crate) video: [f32; 4],
 }
 
 /// Renderer design constant until real camera frames arrive (M1-2/M3):

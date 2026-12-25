@@ -207,35 +207,26 @@ impl WinMfDecoder {
             let fs_h = packed as u32;
             let raw_stride = actual
                 .GetUINT32(&MF_MT_DEFAULT_STRIDE)
-                .map(|s| s as i32)
-                .unwrap_or(fs_w as i32);
-            if raw_stride < 0 {
-                return Err(DecoderError::Unsupported(format!(
-                    "negative (bottom-up) video stride {raw_stride} is unsupported"
-                )));
-            }
-            self.y_stride = (raw_stride as u32).max(fs_w);
-            self.buffer_height = fs_h;
-            let (mut out_w, mut out_h) = (fs_w, fs_h);
-            if actual
+                .ok()
+                .map(|s| s as i32);
+            let mut ap_buf = [0_u8; 16];
+            let aperture_blob = (actual
                 .GetBlobSize(&MF_MT_MINIMUM_DISPLAY_APERTURE)
                 .is_ok_and(|n| n == 16)
-            {
-                let mut ap = [0_u8; 16];
-                if actual
-                    .GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &mut ap, None)
-                    .is_ok()
-                {
-                    let cx = i32::from_le_bytes([ap[8], ap[9], ap[10], ap[11]]);
-                    let cy = i32::from_le_bytes([ap[12], ap[13], ap[14], ap[15]]);
-                    if cx > 0 && cy > 0 && (cx as u32) <= fs_w && (cy as u32) <= fs_h {
-                        out_w = cx as u32;
-                        out_h = cy as u32;
-                    }
-                }
-            }
-            self.info.width = out_w;
-            self.info.height = out_h;
+                && actual
+                    .GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &mut ap_buf, None)
+                    .is_ok())
+            .then_some(&ap_buf[..]);
+            let meta = crate::decoder_meta::parse_mf_media_type_meta(
+                fs_w,
+                fs_h,
+                raw_stride,
+                aperture_blob,
+            )?;
+            self.y_stride = meta.y_stride;
+            self.buffer_height = meta.buffer_height;
+            self.info.width = meta.width;
+            self.info.height = meta.height;
         }
         Ok(())
     }
@@ -244,33 +235,40 @@ impl WinMfDecoder {
     /// planes into owned buffers.
     fn read_frame(&mut self) -> Result<Option<DecodedFrame>, DecoderError> {
         use windows::Win32::Media::MediaFoundation::*;
+        const MAX_EMPTY_SAMPLES: usize = 32;
         let err = |c: &'static str| {
             move |e: windows::core::Error| DecoderError::MediaFoundation(format!("{c}: {e}"))
         };
         unsafe {
-            let mut actual_stream = 0u32;
-            let mut flags = 0u32;
-            let mut timestamp = 0i64;
-            let mut sample: Option<IMFSample> = None;
-            self.reader
-                .ReadSample(
-                    MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-                    0,
-                    Some(&mut actual_stream),
-                    Some(&mut flags),
-                    Some(&mut timestamp),
-                    Some(&mut sample),
-                )
-                .map_err(err("ReadSample"))?;
-            if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
-                return Ok(None);
-            }
-            if flags & (MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32) != 0 {
-                self.refresh_media_type()?;
-            }
-            let sample = match sample {
-                Some(sample) => sample,
-                None => return Ok(None),
+            let sample = 'read: {
+                for _ in 0..MAX_EMPTY_SAMPLES {
+                    let mut actual_stream = 0u32;
+                    let mut flags = 0u32;
+                    let mut timestamp = 0i64;
+                    let mut sample: Option<IMFSample> = None;
+                    self.reader
+                        .ReadSample(
+                            MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                            0,
+                            Some(&mut actual_stream),
+                            Some(&mut flags),
+                            Some(&mut timestamp),
+                            Some(&mut sample),
+                        )
+                        .map_err(err("ReadSample"))?;
+                    if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                        return Ok(None);
+                    }
+                    if flags & (MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32) != 0 {
+                        self.refresh_media_type()?;
+                    }
+                    if let Some(sample) = sample {
+                        break 'read sample;
+                    }
+                }
+                return Err(DecoderError::MediaFoundation(format!(
+                    "ReadSample returned {MAX_EMPTY_SAMPLES} consecutive empty samples without EOS"
+                )));
             };
             let pts_us = sample.GetSampleTime().map_err(err("GetSampleTime"))? / 10;
 

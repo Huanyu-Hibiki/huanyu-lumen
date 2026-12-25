@@ -197,6 +197,7 @@ impl FrameComposer {
                 zoom: [vp.center_x, vp.center_y, vp.scale_x, vp.scale_y],
                 rect: ann.rect,
                 color: [color[0], color[1], color[2], ann.strength.clamp(0.05, 1.0)],
+                video: [video.width as f32, video.height as f32, 0.0, 0.0],
             };
             self.queue.write_buffer(
                 &self.annotation_uniform,

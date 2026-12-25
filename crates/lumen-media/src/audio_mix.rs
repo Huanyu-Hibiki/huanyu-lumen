@@ -3,6 +3,10 @@
 
 use crate::wav::PcmMono;
 
+/// Hard upper bound on a single mixed buffer (4 hours) to guard against
+/// corrupted durations or metadata triggering unbounded allocations.
+pub const MAX_MIX_DURATION_US: i64 = 4 * 3600 * 1_000_000;
+
 /// One mono PCM clip positioned on the output timeline.
 #[derive(Debug, Clone, Copy)]
 pub struct AudioMixClip<'a> {
@@ -22,15 +26,22 @@ pub fn mix_clips_mono(
     total_duration_us: i64,
     sample_rate: u32,
 ) -> Vec<f32> {
-    if total_duration_us <= 0 || sample_rate == 0 {
+    if total_duration_us <= 0 || total_duration_us > MAX_MIX_DURATION_US || sample_rate == 0 {
         return Vec::new();
     }
-    let total_frames = ((total_duration_us as u128 * u128::from(sample_rate)) / 1_000_000) as usize;
+    let total_frames_u128 = (total_duration_us as u128 * u128::from(sample_rate)) / 1_000_000;
+    let Ok(total_frames) = usize::try_from(total_frames_u128) else {
+        return Vec::new();
+    };
     if total_frames == 0 {
         return Vec::new();
     }
 
-    let mut mix_mono = vec![0.0_f32; total_frames];
+    let mut mix_mono = Vec::new();
+    if mix_mono.try_reserve_exact(total_frames).is_err() {
+        return Vec::new();
+    }
+    mix_mono.resize(total_frames, 0.0_f32);
     let inv_out_rate = 1.0 / f64::from(sample_rate);
 
     for clip in clips {
@@ -99,4 +110,16 @@ pub fn mono_f32_to_stereo_s16(mono: &[f32]) -> Vec<i16> {
         pcm_s16.push(q);
     }
     pcm_s16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_excessive_duration_without_allocating() {
+        assert!(mix_clips_mono(&[], MAX_MIX_DURATION_US + 1, 48_000).is_empty());
+        assert!(mix_clips_mono(&[], i64::MAX, 48_000).is_empty());
+        assert!(mix_clips_mono(&[], 1_000_000, 0).is_empty());
+    }
 }

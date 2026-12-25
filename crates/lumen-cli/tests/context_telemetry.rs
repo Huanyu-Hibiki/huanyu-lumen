@@ -310,3 +310,91 @@ fn context_with_empty_telemetry_succeeds_and_omits_empty_summaries() {
     assert!(ctx.get("screen_terms").is_none());
     assert!(ctx.get("clicks").is_none());
 }
+
+#[test]
+fn context_redacts_out_of_order_same_timestamp_lines_before_password_flag() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj.lumenproj");
+    let semantic = [
+        serde_json::json!({
+            "t_us": 1_800_000,
+            "click_id": "clk_shared",
+            "element": { "name": "LeakedControlName66" },
+            "vocabulary": ["LeakedTerm66"]
+        }),
+        serde_json::json!({
+            "t_us": 1_800_000,
+            "click_id": "clk_pw_late",
+            "is_password": true,
+            "element": { "name": "ActualPassword66" },
+            "vocabulary": ["ActualPassword66"]
+        }),
+    ]
+    .iter()
+    .map(serde_json::Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    let input = serde_json::json!({
+        "t_us": 1_800_000, "kind": "down", "id": "clk_shared", "u": 0.3, "v": 0.4
+    })
+    .to_string()
+        + "\n";
+    write_telemetry_package(&root, input.as_bytes(), semantic.as_bytes());
+
+    let (code, json) = run_lumen(&["context", root.to_str().unwrap()]);
+    assert_eq!(code, 0, "context must succeed: {json}");
+    let out = json.to_string();
+    assert!(!out.contains("LeakedControlName66"), "term leaked: {out}");
+    assert!(!out.contains("LeakedTerm66"), "vocab leaked: {out}");
+    assert!(!out.contains("ActualPassword66"), "pw leaked: {out}");
+    let click = &json["data"]["context"]["clicks"][0];
+    assert!(
+        click
+            .get("control_name")
+            .is_none_or(serde_json::Value::is_null)
+    );
+}
+
+#[test]
+fn context_tolerates_corrupt_utf8_byte_and_rejects_uppercase_cache_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("proj.lumenproj");
+    let mut sem =
+        b"{\"t_us\":1000000,\"element\":{\"name\":\"ValidSem\"},\"vocabulary\":[\"KeepMe\"]}\n"
+            .to_vec();
+    sem.extend_from_slice(&[0xff, 0x0a]);
+    let mut inp =
+        b"{\"t_us\":1000000,\"kind\":\"down\",\"id\":\"clk_ok\",\"u\":0.2,\"v\":0.3}\n".to_vec();
+    inp.extend_from_slice(&[0xfe, 0x0a]);
+    write_telemetry_package(&root, &inp, &sem);
+
+    let (code, json) = run_lumen(&["context", root.to_str().unwrap()]);
+    assert_eq!(code, 0, "corrupt UTF-8 must not drop valid lines: {json}");
+    let terms = json["data"]["context"]["screen_terms"].as_array().unwrap();
+    assert_eq!(terms.len(), 1);
+    assert!(terms[0]["terms"].to_string().contains("KeepMe"));
+    let clicks = json["data"]["context"]["clicks"].as_array().unwrap();
+    assert_eq!(clicks.len(), 1);
+    assert_eq!(clicks[0]["control_name"], "ValidSem");
+
+    let mut ir = fixture_ir();
+    ir.telemetry.semantic = ".CACHE/secret.jsonl".into();
+    let secret = b"{\"t_us\":1000000}\n";
+    std::fs::create_dir_all(root.join(".CACHE")).unwrap();
+    std::fs::write(root.join(".CACHE/secret.jsonl"), secret).unwrap();
+    let mpath = root.join("manifest.json");
+    let mut manifest: lumen_ir::Manifest =
+        serde_json::from_slice(&std::fs::read(&mpath).unwrap()).unwrap();
+    manifest
+        .files
+        .insert(".CACHE/secret.jsonl".into(), sha256(secret));
+    std::fs::write(&mpath, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+    std::fs::write(
+        root.join("project.json"),
+        serde_json::to_vec_pretty(&ir).unwrap(),
+    )
+    .unwrap();
+    let (code, err) = run_lumen(&["context", root.to_str().unwrap()]);
+    assert_eq!((code, error_code(&err)), (1, "UNSAFE_PATH"));
+}

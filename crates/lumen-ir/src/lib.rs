@@ -30,6 +30,7 @@ pub mod payload;
 pub mod projection;
 pub mod proposal;
 pub mod reframe;
+mod reframe_sampler;
 pub mod session;
 pub mod srt;
 pub mod stage_layout;
@@ -68,7 +69,7 @@ pub use projection::{
     timeline_duration,
 };
 pub use proposal::{PENDING_PROPOSAL_PATH, PENDING_PROPOSAL_SCHEMA_VERSION, PendingProposal};
-pub use reframe::{ViewportCrop, eval_reframe_viewport};
+pub use reframe::{ReframeSampler, ViewportCrop, eval_reframe_viewport};
 pub use session::{CommitReceipt, CommitStatus, EditorSession, ValidationReport};
 pub use srt::export_srt;
 pub use stage_layout::{StageLayout, SubtitleSafeArea, WebcamStageSlot, resolve_stage_layout};

@@ -4,6 +4,7 @@ struct AnnotationUniforms {
     zoom: vec4<f32>,  // xy: viewport crop centre (source uv), zw: scale_x, scale_y
     rect: vec4<f32>,  // box [x,y,w,h] | arrow [x0,y0,x1,y1] in source uv
     color: vec4<f32>, // rgb linear light, a: strength
+    video: vec4<f32>, // xy: source video width/height px, zw: reserved
 };
 
 @group(0) @binding(0) var<uniform> u: AnnotationUniforms;
@@ -118,7 +119,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (kind == 1u) {
             // Block mosaic aligned to source screen coordinates.
             let cells_x = mix(96.0, 24.0, u.color.w);
-            let cells_y = max(4.0, cells_x * (u.frame.y / max(u.frame.x, 1.0)));
+            let cells_y = max(4.0, cells_x * (u.video.y / max(u.video.x, 1.0)));
             let grid = vec2<f32>(cells_x, cells_y);
             let block_uv = (floor(uv_src * grid) + vec2<f32>(0.5, 0.5)) / grid;
             let lin = sample_nv12_linear(block_uv);

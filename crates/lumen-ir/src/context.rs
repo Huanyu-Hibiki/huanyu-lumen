@@ -168,136 +168,144 @@ pub fn attach_telemetry(
     let mut redacted_times: BTreeSet<i64> = BTreeSet::new();
     let mut screen_terms = Vec::new();
 
-    if let Ok(text) = std::str::from_utf8(semantic_jsonl) {
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let Ok(raw) = serde_json::from_str::<RawSemanticLine>(trimmed) else {
-                continue;
-            };
-            if is_password_flagged(&raw) {
-                if let Some(id) = raw
-                    .click_id
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-                {
-                    redacted_ids.insert(id);
-                }
-                redacted_times.insert(raw.t_us);
-                continue;
-            }
-
-            let elem_name = raw
-                .element
-                .as_ref()
-                .and_then(|e| e.name.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let click_id = raw
+    let semantic_text = String::from_utf8_lossy(semantic_jsonl);
+    let mut parsed_semantic = Vec::new();
+    for line in semantic_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(raw) = serde_json::from_str::<RawSemanticLine>(trimmed) else {
+            continue;
+        };
+        if is_password_flagged(&raw) {
+            if let Some(id) = raw
                 .click_id
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            if let Some(ref id) = click_id {
-                id_by_time.entry(raw.t_us).or_insert_with(|| id.clone());
-                if let Some(ref name) = elem_name {
-                    name_by_id.insert(id.clone(), name.clone());
-                }
-            }
-            if let Some(ref name) = elem_name {
-                name_by_time.insert(raw.t_us, name.clone());
-            }
-
-            let mut set = BTreeSet::new();
-            for term in raw.vocabulary.into_iter().flatten() {
-                push_term(&mut set, &term);
-            }
-            for named in [raw.element, raw.container, raw.window]
-                .into_iter()
-                .flatten()
             {
-                if let Some(name) = named.name {
-                    push_term(&mut set, &name);
-                    for tok in
-                        name.split(|c: char| c.is_whitespace() || matches!(c, '/' | ':' | '|'))
-                    {
-                        push_term(&mut set, tok);
-                    }
+                redacted_ids.insert(id.to_owned());
+            }
+            redacted_times.insert(raw.t_us);
+            continue;
+        }
+        parsed_semantic.push(raw);
+    }
+
+    for raw in parsed_semantic {
+        let click_id = raw
+            .click_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if redacted_times.contains(&raw.t_us)
+            || click_id
+                .as_ref()
+                .is_some_and(|id| redacted_ids.contains(id))
+        {
+            continue;
+        }
+        let elem_name = raw
+            .element
+            .as_ref()
+            .and_then(|e| e.name.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if let Some(ref id) = click_id {
+            id_by_time.entry(raw.t_us).or_insert_with(|| id.clone());
+            if let Some(ref name) = elem_name {
+                name_by_id.insert(id.clone(), name.clone());
+            }
+        }
+        if let Some(ref name) = elem_name {
+            name_by_time.insert(raw.t_us, name.clone());
+        }
+
+        let mut set = BTreeSet::new();
+        for term in raw.vocabulary.into_iter().flatten() {
+            push_term(&mut set, &term);
+        }
+        for named in [raw.element, raw.container, raw.window]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = named.name {
+                push_term(&mut set, &name);
+                for tok in name.split(|c: char| c.is_whitespace() || matches!(c, '/' | ':' | '|')) {
+                    push_term(&mut set, tok);
                 }
             }
-            if !set.is_empty() {
-                let source_us = TimeUs(raw.t_us.saturating_sub(screen_origin_us));
-                let timeline_us = project_source_to_timeline(ir, screen_material_id, source_us);
-                if in_timeline_range(timeline_us, opts.timeline_range) {
-                    screen_terms.push(ScreenTermSummary {
-                        source_us,
-                        timeline_us,
-                        terms: set.into_iter().collect(),
-                    });
-                }
+        }
+        if !set.is_empty() {
+            let source_us = TimeUs(raw.t_us.saturating_sub(screen_origin_us));
+            let timeline_us = project_source_to_timeline(ir, screen_material_id, source_us);
+            if in_timeline_range(timeline_us, opts.timeline_range) {
+                screen_terms.push(ScreenTermSummary {
+                    source_us,
+                    timeline_us,
+                    terms: set.into_iter().collect(),
+                });
             }
         }
     }
 
     let mut clicks = Vec::new();
     let mut click_idx = 0_usize;
-    if let Ok(text) = std::str::from_utf8(input_jsonl) {
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let Ok(raw) = serde_json::from_str::<RawInputLine>(trimmed) else {
-                continue;
-            };
-            if !matches!(raw.kind.as_deref(), Some("down") | Some("click")) {
-                continue;
-            }
-            let (Some(u), Some(v)) = (raw.u.or(raw.x), raw.v.or(raw.y)) else {
-                continue;
-            };
-            if !u.is_finite() || !v.is_finite() {
-                continue;
-            }
-            let id = raw
-                .id
-                .or(raw.click_id)
+    let input_text = String::from_utf8_lossy(input_jsonl);
+    for line in input_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(raw) = serde_json::from_str::<RawInputLine>(trimmed) else {
+            continue;
+        };
+        if !matches!(raw.kind.as_deref(), Some("down") | Some("click")) {
+            continue;
+        }
+        let (Some(u), Some(v)) = (raw.u.or(raw.x), raw.v.or(raw.y)) else {
+            continue;
+        };
+        if !u.is_finite() || !v.is_finite() {
+            continue;
+        }
+        let id = raw
+            .id
+            .or(raw.click_id)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .or_else(|| id_by_time.get(&raw.t_us).cloned())
+            .unwrap_or_else(|| format!("clk_{click_idx}"));
+        click_idx += 1;
+
+        let source_us = TimeUs(raw.t_us.saturating_sub(screen_origin_us));
+        let timeline_us = project_source_to_timeline(ir, screen_material_id, source_us);
+        if !in_timeline_range(timeline_us, opts.timeline_range) {
+            continue;
+        }
+        let redacted = raw.is_password == Some(true)
+            || redacted_ids.contains(&id)
+            || redacted_times.contains(&raw.t_us);
+        let control_name = if redacted {
+            None
+        } else {
+            raw.control_name
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
-                .or_else(|| id_by_time.get(&raw.t_us).cloned())
-                .unwrap_or_else(|| format!("clk_{click_idx}"));
-            click_idx += 1;
-
-            let source_us = TimeUs(raw.t_us.saturating_sub(screen_origin_us));
-            let timeline_us = project_source_to_timeline(ir, screen_material_id, source_us);
-            if !in_timeline_range(timeline_us, opts.timeline_range) {
-                continue;
-            }
-            let redacted = raw.is_password == Some(true)
-                || redacted_ids.contains(&id)
-                || redacted_times.contains(&raw.t_us);
-            let control_name = if redacted {
-                None
-            } else {
-                raw.control_name
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| name_by_id.get(&id).cloned())
-                    .or_else(|| name_by_time.get(&raw.t_us).cloned())
-            };
-            clicks.push(ClickSummary {
-                id,
-                source_us,
-                timeline_us,
-                u: (u as f32).clamp(0.0, 1.0),
-                v: (v as f32).clamp(0.0, 1.0),
-                control_name,
-            });
-        }
+                .or_else(|| name_by_id.get(&id).cloned())
+                .or_else(|| name_by_time.get(&raw.t_us).cloned())
+        };
+        clicks.push(ClickSummary {
+            id,
+            source_us,
+            timeline_us,
+            u: (u as f32).clamp(0.0, 1.0),
+            v: (v as f32).clamp(0.0, 1.0),
+            control_name,
+        });
     }
 
     screen_terms.sort_by_key(|entry| entry.source_us.0);

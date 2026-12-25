@@ -1,12 +1,15 @@
 //! Argument parsing and safe telemetry loading for `lumen context` (V2-7).
 
-use std::io::ErrorKind;
+use std::fs::File;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 use lumen_ir::context::attach_telemetry;
 use lumen_ir::{ContextQuery, MaterialKind, ProjectContext, ProjectIr, TimeUs};
 
 use crate::{CliError, USAGE, err};
+
+const MAX_TELEMETRY_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(crate) struct ContextArgs {
     pub proj: String,
@@ -116,9 +119,12 @@ fn validate_rel_path(rel_path: &str) -> Result<(), CliError> {
     if rel_path.is_empty()
         || rel_path.contains('\\')
         || rel_path.starts_with('/')
-        || rel_path
-            .split('/')
-            .any(|c| c.is_empty() || matches!(c, "." | ".." | ".cache") || c.contains(':'))
+        || rel_path.split('/').any(|c| {
+            c.is_empty()
+                || matches!(c, "." | "..")
+                || c.eq_ignore_ascii_case(".cache")
+                || c.contains(':')
+        })
     {
         return Err(err(
             "UNSAFE_PATH",
@@ -156,11 +162,33 @@ fn read_telemetry_bytes(root: &Path, rel_path: &str) -> Result<Vec<u8>, CliError
             format!("{rel_path}: path escapes project root"),
         ));
     }
-    match std::fs::read(&canon_full) {
-        Ok(bytes) => Ok(bytes),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(err("PACKAGE_ERROR", format!("{rel_path}: {e}"))),
+    let canon_meta = match std::fs::metadata(&canon_full) {
+        Ok(m) => m,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(err("PACKAGE_ERROR", format!("{rel_path}: {e}"))),
+    };
+    if !canon_meta.is_file() {
+        return Err(err(
+            "UNSAFE_PATH",
+            format!("{rel_path}: telemetry path must be a regular file"),
+        ));
     }
+    let file = match File::open(&canon_full) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(err("PACKAGE_ERROR", format!("{rel_path}: {e}"))),
+    };
+    let mut buf = Vec::new();
+    file.take(MAX_TELEMETRY_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| err("PACKAGE_ERROR", format!("{rel_path}: {e}")))?;
+    if (buf.len() as u64) > MAX_TELEMETRY_BYTES {
+        return Err(err(
+            "TELEMETRY_TOO_LARGE",
+            format!("{rel_path}: exceeds {MAX_TELEMETRY_BYTES} byte limit"),
+        ));
+    }
+    Ok(buf)
 }
 
 #[cfg(test)]
@@ -180,10 +208,18 @@ mod tests {
             "/etc/passwd",
             "telemetry\\semantic.jsonl",
             "C:secret.jsonl",
+            ".CACHE/secret.jsonl",
         ] {
             let err = read_telemetry_bytes(tmp.path(), bad).unwrap_err();
             assert_eq!(err.code, "UNSAFE_PATH", "expected rejection for `{bad}`");
         }
+        std::fs::create_dir_all(tmp.path().join("telemetry/dir.jsonl")).unwrap();
+        assert_eq!(
+            read_telemetry_bytes(tmp.path(), "telemetry/dir.jsonl")
+                .unwrap_err()
+                .code,
+            "UNSAFE_PATH"
+        );
     }
 
     #[test]

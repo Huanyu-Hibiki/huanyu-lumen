@@ -49,7 +49,11 @@ impl FrameComposer {
         let video_aspect = active_dims
             .map(|(vw, vh)| vw as f32 / vh.max(1) as f32)
             .unwrap_or_else(|| input.canvas.width as f32 / input.canvas.height.max(1) as f32);
-        let camera_layout_str = match &input.webcam {
+        let active_webcam = input
+            .webcam
+            .as_ref()
+            .filter(|w| !w.split_top || input.camera_video.is_some());
+        let camera_layout_str = match active_webcam {
             Some(w) if w.split_top => "split_top",
             Some(w) if w.layout.size >= 0.999 && w.layout.margin <= 0.001 => "fullscreen",
             Some(_) => "pip_auto_avoid",
@@ -59,7 +63,7 @@ impl FrameComposer {
             input.canvas,
             video_aspect,
             camera_layout_str,
-            input.webcam.is_some(),
+            active_webcam.is_some(),
         );
         let vp = input.viewport.unwrap_or_else(|| {
             ViewportCrop::from_zoom_and_layout(
@@ -112,7 +116,7 @@ impl FrameComposer {
                     cursor,
                 )?;
             }
-            if let Some(webcam) = &input.webcam {
+            if let Some(webcam) = active_webcam {
                 self.encode_webcam(
                     encoder,
                     view,
