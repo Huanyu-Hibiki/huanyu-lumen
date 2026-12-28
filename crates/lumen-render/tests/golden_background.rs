@@ -30,6 +30,7 @@ fn sample_canvas() -> Canvas {
         padding_ratio: 0.06,
         corner_radius_px: 16.0,
         shadow_intensity: 0.35,
+        framing_mode: None,
     }
 }
 
@@ -43,6 +44,7 @@ fn offscreen_host_composes_gradient_background_golden() {
             canvas: &sample_canvas(),
             video: None,
             zoom: ZoomState::default(),
+            viewport: None,
             cursor: None,
             webcam: None,
             camera_video: None,

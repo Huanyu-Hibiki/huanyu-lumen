@@ -29,9 +29,18 @@ pub(crate) fn timeline_pending_proposal(
 pub(crate) fn timeline_accept_proposal(
     state: tauri::State<'_, AppState>,
 ) -> Result<TimelineState, String> {
-    let mut guard = state.timeline.lock().expect("timeline lock");
-    let session = guard.as_mut().ok_or("timeline session unavailable")?;
-    let (_, st) = session.accept_pending().map_err(|e| e.to_string())?;
+    let (ir_opt, st) = {
+        let mut guard = state.timeline.lock().expect("timeline lock");
+        let session = guard.as_mut().ok_or("timeline session unavailable")?;
+        let before_sig = crate::playback_audio::audio_projection_signature(session.session_ir());
+        let (_, st) = session.accept_pending().map_err(|e| e.to_string())?;
+        let after_sig = crate::playback_audio::audio_projection_signature(session.session_ir());
+        let ir = (before_sig != after_sig).then(|| session.ir_snapshot());
+        (ir, st)
+    };
+    if let Some(ir) = ir_opt {
+        crate::playback_audio::sync_playback_audio(&state.playback, &ir);
+    }
     Ok(st)
 }
 

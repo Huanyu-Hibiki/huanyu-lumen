@@ -15,19 +15,13 @@
 
 @interface LumenVtEncoderObj : NSObject
 @property (nonatomic, strong) AVAssetWriter *writer;
-@property (nonatomic, strong) AVAssetWriterInput *videoInput;
+@property (nonatomic, strong) AVAssetWriterInput *videoInput, *audioInput;
 @property (nonatomic, strong) AVAssetWriterInputPixelBufferAdaptor *adaptor;
-@property (nonatomic, strong) AVAssetWriterInput *audioInput;
 @property (nonatomic, assign) CMAudioFormatDescriptionRef audioFmtDesc;
-@property (nonatomic, assign) uint32_t width;
-@property (nonatomic, assign) uint32_t height;
-@property (nonatomic, assign) uint32_t audioSampleRate;
+@property (nonatomic, assign) uint32_t width, height, audioSampleRate;
 @property (nonatomic, assign) uint16_t audioChannels;
-@property (nonatomic, assign) int64_t audioFramesWritten;
-@property (nonatomic, assign) BOOL hasAudioBasePts;
-@property (nonatomic, assign) int64_t audioBasePtsUs;
-@property (nonatomic, assign) BOOL sessionStarted;
-@property (nonatomic, assign) BOOL finalized, realtime;
+@property (nonatomic, assign) int64_t audioFramesWritten, audioBasePtsUs;
+@property (nonatomic, assign) BOOL hasAudioBasePts, sessionStarted, finalized, realtime, audioFinished;
 @end
 
 @implementation LumenVtEncoderObj
@@ -153,21 +147,12 @@ void *lumen_vt_encoder_create(
         }
         [writer startSessionAtSourceTime:kCMTimeZero];
 
-        LumenVtEncoderObj *obj = [[LumenVtEncoderObj alloc] init]; obj.realtime = realtime ? YES : NO;
-        obj.writer = writer;
-        obj.videoInput = vInput;
-        obj.adaptor = adaptor;
-        obj.audioInput = aInput;
-        obj.audioFmtDesc = aFmt;
-        obj.width = width;
-        obj.height = height;
-        obj.audioSampleRate = audio_sample_rate;
-        obj.audioChannels = audio_channels;
-        obj.audioFramesWritten = 0;
-        obj.hasAudioBasePts = NO;
-        obj.audioBasePtsUs = 0;
-        obj.sessionStarted = YES;
-        obj.finalized = NO;
+        LumenVtEncoderObj *obj = [[LumenVtEncoderObj alloc] init];
+        obj.writer = writer; obj.videoInput = vInput; obj.adaptor = adaptor; obj.audioInput = aInput;
+        obj.audioFmtDesc = aFmt; obj.width = width; obj.height = height;
+        obj.audioSampleRate = audio_sample_rate; obj.audioChannels = audio_channels;
+        obj.audioFramesWritten = 0; obj.hasAudioBasePts = NO; obj.audioBasePtsUs = 0;
+        obj.sessionStarted = YES; obj.finalized = NO; obj.realtime = realtime ? YES : NO; obj.audioFinished = NO;
         return (__bridge_retained void *)obj;
     }
 }
@@ -286,8 +271,8 @@ int lumen_vt_encoder_write_audio(
 ) {
     @autoreleasepool {
         LumenVtEncoderObj *obj = (__bridge LumenVtEncoderObj *)handle;
-        if (!obj || obj.finalized || !obj.audioInput || !obj.audioFmtDesc) {
-            lumen_media_write_err(err_buf, err_cap, @"audio stream not configured on encoder");
+        if (!obj || obj.finalized || obj.audioFinished || !obj.audioInput || !obj.audioFmtDesc) {
+            lumen_media_write_err(err_buf, err_cap, @"audio stream not configured or already finished");
             return -1;
         }
         if (pts_us < 0) {
@@ -360,17 +345,28 @@ int lumen_vt_encoder_write_audio(
     }
 }
 
+int lumen_vt_encoder_video_ready(void *handle) {
+    @autoreleasepool { LumenVtEncoderObj *o = (__bridge LumenVtEncoderObj *)handle; return (o && !o.finalized && o.videoInput.readyForMoreMediaData) ? 1 : 0; }
+}
+int lumen_vt_encoder_audio_ready(void *handle) {
+    @autoreleasepool { LumenVtEncoderObj *o = (__bridge LumenVtEncoderObj *)handle; return (o && !o.finalized && o.audioInput && !o.audioFinished && o.audioInput.readyForMoreMediaData) ? 1 : 0; }
+}
+int lumen_vt_encoder_finish_audio(void *handle, char *err_buf, size_t err_cap) {
+    @autoreleasepool {
+        LumenVtEncoderObj *o = (__bridge LumenVtEncoderObj *)handle; (void)err_buf; (void)err_cap;
+        if (o && !o.finalized && o.audioInput && !o.audioFinished) { [o.audioInput markAsFinished]; o.audioFinished = YES; }
+        return 0;
+    }
+}
+
 int lumen_vt_encoder_finalize(void *handle, char *err_buf, size_t err_cap) {
     @autoreleasepool {
         if (!handle) return -1;
         LumenVtEncoderObj *obj = (__bridge_transfer LumenVtEncoderObj *)handle;
         if (obj.finalized) return 0;
         obj.finalized = YES;
-
         [obj.videoInput markAsFinished];
-        if (obj.audioInput) {
-            [obj.audioInput markAsFinished];
-        }
+        if (obj.audioInput && !obj.audioFinished) { [obj.audioInput markAsFinished]; obj.audioFinished = YES; }
         dispatch_semaphore_t sem = dispatch_semaphore_create(0);
         [obj.writer finishWritingWithCompletionHandler:^{
             dispatch_semaphore_signal(sem);

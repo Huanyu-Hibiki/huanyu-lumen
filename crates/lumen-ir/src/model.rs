@@ -55,17 +55,59 @@ pub struct Background {
     pub stops: Vec<String>,
 }
 
+/// How the main screen video is fitted inside the canvas stage (v0.2 multi-aspect).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FramingMode {
+    FitCard,
+    SmartCrop,
+}
+
+impl FramingMode {
+    /// Returns the default framing mode for a canvas aspect label.
+    pub fn default_for_aspect(aspect: &str) -> Self {
+        match aspect {
+            "9:16" | "1:1" => FramingMode::SmartCrop,
+            _ => FramingMode::FitCard,
+        }
+    }
+}
+
+/// Supported canvas aspect labels for v0.2 multi-aspect output.
+pub const VALID_CANVAS_ASPECTS: [&str; 3] = ["16:9", "9:16", "1:1"];
+
+/// Returns the canonical even pixel dimensions `(width, height)` for an aspect label.
+pub fn canonical_canvas_dimensions(aspect: &str) -> Option<(u32, u32)> {
+    match aspect {
+        "16:9" => Some((1920, 1080)),
+        "9:16" => Some((1080, 1920)),
+        "1:1" => Some((1080, 1080)),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Canvas {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    /// Reserved for v0.2 multi-aspect; v0.1 is always `"16:9"` (decision P4).
+    /// Canvas aspect label (`"16:9"`, `"9:16"`, or `"1:1"`); v0.1 is always `"16:9"` (decision P4).
     pub aspect: String,
     pub background: Background,
     pub padding_ratio: f32,
     pub corner_radius_px: f32,
     pub shadow_intensity: f32,
+    /// Optional v0.2 framing mode; omitted in v0.1 files and derived from `aspect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub framing_mode: Option<FramingMode>,
+}
+
+impl Canvas {
+    /// Effective framing mode, defaulting from [`Canvas::aspect`] when omitted.
+    pub fn effective_framing_mode(&self) -> FramingMode {
+        self.framing_mode
+            .unwrap_or_else(|| FramingMode::default_for_aspect(&self.aspect))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

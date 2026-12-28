@@ -46,6 +46,13 @@ unsafe extern "C" {
         err_buf: *mut c_char,
         err_cap: usize,
     ) -> c_int;
+    fn lumen_vt_encoder_video_ready(handle: *mut c_void) -> c_int;
+    fn lumen_vt_encoder_audio_ready(handle: *mut c_void) -> c_int;
+    fn lumen_vt_encoder_finish_audio(
+        handle: *mut c_void,
+        err_buf: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
     fn lumen_vt_encoder_finalize(
         handle: *mut c_void,
         err_buf: *mut c_char,
@@ -238,6 +245,29 @@ impl VideoEncoder for MacVtEncoder {
         if rc != 0 {
             return Err(EncoderError::MediaFoundation(format!(
                 "videotoolbox write_audio: {}",
+                c_err_string(&err)
+            )));
+        }
+        Ok(())
+    }
+
+    fn video_ready(&self) -> bool {
+        !self.handle.is_null() && unsafe { lumen_vt_encoder_video_ready(self.handle) != 0 }
+    }
+
+    fn audio_ready(&self) -> bool {
+        !self.handle.is_null() && unsafe { lumen_vt_encoder_audio_ready(self.handle) != 0 }
+    }
+
+    fn finish_audio(&mut self) -> Result<(), EncoderError> {
+        if self.handle.is_null() {
+            return Ok(());
+        }
+        let mut err = [0 as c_char; ERR_CAP];
+        let rc = unsafe { lumen_vt_encoder_finish_audio(self.handle, err.as_mut_ptr(), err.len()) };
+        if rc != 0 {
+            return Err(EncoderError::MediaFoundation(format!(
+                "videotoolbox finish_audio: {}",
                 c_err_string(&err)
             )));
         }

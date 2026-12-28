@@ -24,6 +24,7 @@ fn sample_canvas() -> Canvas {
         padding_ratio: 0.0,
         corner_radius_px: 0.0,
         shadow_intensity: 0.0,
+        framing_mode: None,
     }
 }
 
@@ -156,6 +157,7 @@ fn annotation_pass_renders_all_four_kinds_and_matches_nv12_export() {
             uv_stride: W,
         }),
         zoom: ZoomState::default(),
+        viewport: None,
         cursor: None,
         webcam: None,
         camera_video: None,
@@ -178,6 +180,7 @@ fn annotation_pass_renders_all_four_kinds_and_matches_nv12_export() {
             uv_stride: W,
         }),
         zoom: ZoomState::default(),
+        viewport: None,
         cursor: None,
         webcam: None,
         camera_video: None,

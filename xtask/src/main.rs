@@ -2,7 +2,7 @@
 //!
 //!   cargo xtask check-guardrails [--root <path>]
 //!   cargo xtask sample gen [--out <dir.lumenproj>] [--null-encoder] [--frames <n>]
-//!   cargo xtask cross-ssim render --project <dir.lumenproj> --out <dir> [--seconds <n>]
+//!   cargo xtask cross-ssim render --project <dir.lumenproj> --out <dir> [--seconds <n>] [--aspect <16:9|9:16|1:1>]
 //!   cargo xtask cross-ssim compare --a <dir_a> --b <dir_b> [--min-ssim <f64>]
 //!
 //! Exit code is non-zero on any error; guardrail warnings never fail.
@@ -185,7 +185,7 @@ fn cross_ssim_command(args: &[String]) -> ExitCode {
         Some("compare") => cross_ssim_compare(&args[1..]),
         _ => {
             eprintln!(
-                "usage:\n  cargo xtask cross-ssim render --project <dir.lumenproj> --out <dir> [--seconds <n>]\n  cargo xtask cross-ssim compare --a <dir_a> --b <dir_b> [--min-ssim <f64>]"
+                "usage:\n  cargo xtask cross-ssim render --project <dir.lumenproj> --out <dir> [--seconds <n>] [--aspect <16:9|9:16|1:1>]\n  cargo xtask cross-ssim compare --a <dir_a> --b <dir_b> [--min-ssim <f64>]"
             );
             ExitCode::from(2)
         }
@@ -196,6 +196,7 @@ fn cross_ssim_render(args: &[String]) -> ExitCode {
     let mut project: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut seconds: i64 = 2;
+    let mut aspect: Option<&str> = None;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -205,6 +206,13 @@ fn cross_ssim_render(args: &[String]) -> ExitCode {
                 Some(s) if s > 0 => seconds = s,
                 _ => {
                     eprintln!("--seconds needs a positive integer");
+                    return ExitCode::from(2);
+                }
+            },
+            "--aspect" => match rest.next() {
+                Some(value) => aspect = Some(value.as_str()),
+                None => {
+                    eprintln!("--aspect needs a value (16:9, 9:16, or 1:1)");
                     return ExitCode::from(2);
                 }
             },
@@ -218,9 +226,21 @@ fn cross_ssim_render(args: &[String]) -> ExitCode {
         eprintln!("--project and --out are required");
         return ExitCode::from(2);
     };
-    match cross_ssim::render_golden_pack(&project, &out, seconds, cross_ssim::DEFAULT_SAMPLE_FRAMES)
-    {
-        Ok(man) => {
+    match cross_ssim::render_golden_pack_with_aspect(
+        &project,
+        &out,
+        seconds,
+        cross_ssim::DEFAULT_SAMPLE_FRAMES,
+        aspect,
+    ) {
+        Ok(report) => {
+            let man = &report.manifest;
+            let fps = if report.wall_secs > 0.0 {
+                report.frames_exported as f64 / report.wall_secs
+            } else {
+                0.0
+            };
+            let t = &report.timings;
             println!(
                 "cross-ssim rendered {} frames ({}x{}, {} / {}) -> {}",
                 man.frames.len(),
@@ -229,6 +249,19 @@ fn cross_ssim_render(args: &[String]) -> ExitCode {
                 man.platform,
                 man.encoder_backend,
                 out.display()
+            );
+            println!(
+                "export: frames={} wall_secs={:.2} fps={:.2} ssim_frame0={:.5} timings=(setup={:.2}s decode={:.2}s gpu={:.2}s encode={:.2}s finalize={:.2}s ssim={:.2}s)",
+                report.frames_exported,
+                report.wall_secs,
+                fps,
+                report.ssim_frame0,
+                t.setup_secs,
+                t.decode_active_secs,
+                t.gpu_active_secs,
+                t.encode_active_secs,
+                t.finalize_secs,
+                t.ssim_secs
             );
             ExitCode::SUCCESS
         }

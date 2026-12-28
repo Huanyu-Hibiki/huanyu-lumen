@@ -41,15 +41,21 @@
    - WinRT / COM FFI 回调内对可空 `Ref<T>` 必须判空，禁止 `unwrap()` 跨 FFI panic。
    - `D3D11_USAGE_STAGING` 纹理必须配齐对应 `CPUAccessFlags`，且不与 SRV 绑定标记混用。
    - `MFStartup` / `MFShutdown` RAII 守护字段必须放在结构体末尾，保证 COM 接口严格先于 `MFShutdown` 释放。
+   - `WinMfDecoder::ReadSample` 可在 `S_OK` 下返回 `sample = None` 并置 `CURRENTMEDIATYPECHANGED` / `STREAMTICK`（未置 `ENDOFSTREAM`）：必须有界重试并在类型变更时通过纯函数 `parse_mf_media_type_meta` 刷新尺寸/stride/aperture（校验 `>= 2px`、非负 stride、零偏移，并用 `buffer_height` 计算 NV12 UV 偏移）。
 
 4. **冷启动与热路径**
    - 禁止在 `tauri::Builder::run()` 主线程启动路径上同步扫描 `PATH` 探测外部 CLI，改用 `OnceLock` 惰性初始化。
    - 内嵌大字体注入 `fontdb` 使用 `Source::Binary(Arc::new(STATIC_BYTES))`，避免每次构造拷贝数 MB。
    - `> 512 KB` 帧缓冲跨线程池化复用（规避 Windows `HeapAlloc` 直走 `VirtualAlloc` 清零与 TLB shootdown）。
    - 防录屏浮窗须先 `.visible(false)` 创建，成功应用 `WDA_EXCLUDEFROMCAPTURE` 后再 `.show()`，失败即关闭防止入镜。
+   - 60 Hz 渲染循环与高频 IPC 严禁在 `state.timeline.lock()` 内同步读盘解析 JSONL 或从第 0 条事件重算整段轨迹：使用按 `(path, len, mtime)` 失效的锁外 `Arc<CursorTrack>` 缓存（`CursorTrackCache`）与 `O(N)` 预计算 / `O(log N)` 查询的 `ReframeSampler`，并用 `audio_projection_signature` 跳过非音频编辑引发的重载。
 
-5. **无头 CI 与 macOS M3-2 对等**
+5. **无头 CI、跨端布局与凭据安全（双端对等）**
    - `wgpu::Instance::request_adapter` 在无物理 GPU 环境须链式回退 `force_fallback_adapter: true`（WARP）。
    - 静音播放时钟在无物理输出音频设备时须回退 `Instant` 墙钟。
    - 仅真正依赖物理显示器 / WGC / 摄像头 / `SendInput` 的实机测试在 `CI` 或硬件缺失时显式跳过。
    - 打开共享 `.lumenproj` 样例的测试一律使用 `open_package`（只读内存会话），仅需写盘验证的临时拷贝测试使用 `open_package_persisting`。
+   - **原生预览层几何与显隐解耦**：`place_slot`（Windows 子 HWND / macOS `CAMetalLayer`）仅负责几何与缩放同步，严禁顺手 `show()` / `setHidden(false)`；显隐状态必须由独立的 `set_visible` 幂等原语控制。
+   - **外部 CLI 凭据与管道安全**：调用系统 `curl` 等子进程传密钥或带签名 URL 时，严禁走命令行 `argv`，改写 `0o600`（Unix）或句柄级受保护 owner-only NTFS DACL（Windows，零 TOCTOU）临时 `-K` 配置文件，且必须并发排空 stdout/stderr 防 >64 KB 管道死锁；外部 `base_url` 须做 host allowlist 校验，密钥结构体手写脱敏 `Debug`。
+   - **遥测 JSONL 脱敏与限额**：`semantic.jsonl` 须两遍扫描（先汇总全部 `is_password == true` 的 id/时间戳，再过滤输出 `screen_terms` 与点击名）并使用 `from_utf8_lossy`；读取遥测文件必须校验 `is_file()`、`File::take` 限额（64 MiB）且 `.cache` 大小写无关拒绝（防 Windows `.CACHE` 绕过）。
+   - **前端异步初始化竞态与多屏混合 DPI**：`settings_get` 首次返回前触发的主题/语言变更不得整块写回覆盖既有凭据；多屏混合 DPI 采集与指针映射须以全局物理锚点（`max(main, active displays)`）统一正逆变换，浮窗缩放锚定自身 `current_monitor()`。

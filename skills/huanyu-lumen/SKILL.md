@@ -38,15 +38,15 @@ metadata:
   - **Immediate**：仅字幕改字、步骤改名这类纯文本修改。返回 `status:"applied","auto_applied":true` 表示已生效；撤销在 App 内进行（Ctrl+Z / 撤销按钮）。CLI 无 headless 撤销。
 - 提交前必须先 `plan validate`；校验不过就修正再校验，不要跳过。`plan validate` 只检查你提交的条目，不能发现漏写进方案的删减。
 - 任何一次落地（Immediate 生效或审阅应用）都会改变 `project_fingerprint`。**落地后继续工作前重新取 `context`**。
-- 大输出（context / subtitles）加 `--out <文件>` 落盘后读文件；`--out` 目标已存在会直接覆盖，自选新文件名。
+- 大输出（context / subtitles）加 `--out <文件>` 落盘后读文件；`--out` 目标已存在会直接覆盖，自选新文件名。`context` 可选 `--timeline-range <start_us>:<end_us>` 同时按成片时间裁剪 `items`、`screen_terms` 与 `clicks`；标记为 `is_password: true` 的语义记录会整条剔除，绝不输出密码控件名、值或词表。
 - 时间字段一律微秒（`*_us`）；`frame` 的 `--output-ms` 按架构契约用毫秒。
 
 ## 命令参考
 
 | 命令 | 用途 | 关键返回 |
 | --- | --- | --- |
-| `status` | 版本与能力位 | `cli.version` · `capabilities` |
-| `context <proj> [--out <f>]` | 只读快照：双指纹、成片时长、缩放/字幕/步骤条目投影 | `project_fingerprint` · `context_fingerprint` · `timeline_duration_us` · `items[]`（`source`/`timeline`/`payload`）· `pending` |
+| `status` | 版本与能力位 | `cli.version` · `capabilities`（含 `context_telemetry`） |
+| `context <proj> [--timeline-range <start_us>:<end_us>] [--out <f>]` | 只读快照：双指纹、成片时长、缩放/字幕/步骤条目投影、脱敏屏幕词表与点击摘要 | `project_fingerprint` · `context_fingerprint` · `timeline_duration_us` · `items[]` · `screen_terms[]`（`source_us`/`timeline_us`/`terms`）· `clicks[]`（`id`/`source_us`/`timeline_us`/`u`/`v`/`control_name`）· `pending` |
 | `plan validate <proj> <plan.json>` | 校验提案（不写工程） | `valid:true` 或错误信封 |
 | `plan submit <proj> <plan.json>` | 提交提案 | Immediate → `status:"applied"`；Proposal → `status:"staged","proposal_id"` |
 | `subtitles get <proj> [--out <f>]` | 字幕工作副本（词级时间戳、置信度、`corrected_from`） | `cues[]` |

@@ -39,6 +39,8 @@ pub enum IrError {
     InvalidSpeed { segment_id: String, speed: f64 },
     #[error("invalid camera layout `{layout}` for segment `{segment_id}`")]
     InvalidCameraLayout { segment_id: String, layout: String },
+    #[error("invalid canvas aspect `{aspect}`: expected one of 16:9, 9:16, 1:1")]
+    InvalidCanvasAspect { aspect: String },
     #[error("move index {to_index} out of range for the track of segment `{segment_id}`")]
     InvalidMoveIndex { segment_id: String, to_index: usize },
     #[error("unknown segment `{segment_id}`")]

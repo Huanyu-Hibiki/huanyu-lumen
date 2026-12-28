@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { CanvasAspectBar, type CanvasAspectKey, type FramingModeKey } from "./CanvasAspectBar";
 import { HomeView } from "./HomeView";
 import { PreviewSlot, type CanvasTool } from "./PreviewSlot";
 import { ReviewBar } from "./ReviewBar";
@@ -47,8 +48,15 @@ interface IrTrackJson {
   segments: { payload?: { type?: string; layout?: string; cutout?: boolean } }[];
 }
 
+interface IrCanvasJson {
+  width?: number;
+  height?: number;
+  aspect?: string;
+  framing_mode?: string;
+}
+
 interface StateSnapshot {
-  ir?: { tracks?: IrTrackJson[] };
+  ir?: { canvas?: IrCanvasJson; tracks?: IrTrackJson[] };
 }
 
 type AppView = "home" | "editor" | "settings";
@@ -101,6 +109,9 @@ export function App() {
   const [rev, setRev] = useState(0);
   const [cameraLayout, setCameraLayout] = useState("pip_auto_avoid");
   const [cameraCutout, setCameraCutout] = useState(false);
+  const [canvasAspectKey, setCanvasAspectKey] = useState<CanvasAspectKey>("16:9");
+  const [canvasAspectRatio, setCanvasAspectRatio] = useState(16 / 9);
+  const [framingMode, setFramingMode] = useState<FramingModeKey>("fit_card");
   const [canvasTool, setCanvasTool] = useState<CanvasTool>("zoom");
   const [hasAnnSelection, setHasAnnSelection] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -247,13 +258,29 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [capture.ocr_running, lang]);
 
-  // Keep camera layout selector derived from the live IR (survives Undo/Redo).
+  // Keep canvas framing and camera layout selectors derived from the live IR (survives Undo/Redo).
   useEffect(() => {
     if (view !== "editor") return;
     const gen = ++timelineLoadGenRef.current;
     invoke<StateSnapshot>("timeline_state")
       .then((s) => {
         if (gen !== timelineLoadGenRef.current) return;
+        const canvas = s?.ir?.canvas;
+        const nextAspect: CanvasAspectKey =
+          canvas?.aspect === "9:16" || canvas?.aspect === "1:1" ? canvas.aspect : "16:9";
+        setCanvasAspectKey(nextAspect);
+        if (canvas?.width && canvas?.height && canvas.height > 0) {
+          setCanvasAspectRatio(canvas.width / canvas.height);
+        } else {
+          setCanvasAspectRatio(nextAspect === "9:16" ? 9 / 16 : nextAspect === "1:1" ? 1 : 16 / 9);
+        }
+        const nextFraming: FramingModeKey =
+          canvas?.framing_mode === "fit_card" || canvas?.framing_mode === "smart_crop"
+            ? canvas.framing_mode
+            : nextAspect === "16:9"
+              ? "fit_card"
+              : "smart_crop";
+        setFramingMode(nextFraming);
         const cam = s?.ir?.tracks?.find((tr) => tr.kind === "camera");
         const layout = cam?.segments?.[0]?.payload?.layout;
         if (layout) setCameraLayout(layout);
@@ -509,8 +536,13 @@ export function App() {
     },
   ];
 
+  const displayCameraLayout =
+    cameraLayout === "split_top" && canvasAspectKey !== "9:16" ? "pip_auto_avoid" : cameraLayout;
+
   const cameraLayoutText = (() => {
-    switch (cameraLayout) {
+    switch (displayCameraLayout) {
+      case "split_top":
+        return t(lang, "layoutSplitTop");
       case "pip_fixed":
         return t(lang, "layoutPipFixed");
       case "fullscreen":
@@ -576,72 +608,82 @@ export function App() {
           {projectLabel && <span className="project-crumb mono">/ {projectLabel}</span>}
         </div>
 
-        <div className="mode-switch" role="group" aria-label={t(lang, "workspaceModeLabel")} data-popover-root>
-          <button
-            type="button"
-            className={`mode-item${openPopover === "record" || capture.recording ? " active" : ""}`}
-            onClick={() => {
-              if (capture.recording) {
-                setOpenPopover((p) => (p === "record" ? null : "record"));
-              } else {
-                void openFloatingHud();
-              }
-            }}
-          >
-            {t(lang, "modeRecord")}
-          </button>
-          <button
-            type="button"
-            className={`mode-item${openPopover !== "record" && !capture.recording ? " active" : ""}`}
-            onClick={() => setOpenPopover(null)}
-          >
-            {t(lang, "modeEdit")}
-          </button>
-          {openPopover === "record" && (
-            <div className="popover popover-record" role="dialog" aria-label={t(lang, "recordSettingsTitle")}>
-              <div className="popover-title">{t(lang, "recordSettingsTitle")}</div>
-              <label className="popover-check">
-                <input
-                  type="checkbox"
-                  checked={enableMic}
-                  disabled={recBusy}
-                  onChange={(e) => setEnableMic(e.target.checked)}
-                />
-                <span>{t(lang, "recordMicToggle")}</span>
-              </label>
-              <label className="popover-check">
-                <input
-                  type="checkbox"
-                  checked={enableSystem}
-                  disabled={recBusy}
-                  onChange={(e) => setEnableSystem(e.target.checked)}
-                />
-                <span>{t(lang, "recordSystemToggle")}</span>
-              </label>
-              <label className="popover-check">
-                <input
-                  type="checkbox"
-                  checked={enableCamera}
-                  disabled={recBusy}
-                  onChange={(e) => setEnableCamera(e.target.checked)}
-                />
-                <span>{t(lang, "recordCameraToggle")}</span>
-              </label>
-              <button
-                type="button"
-                className={`popover-start popover-rec-btn${capture.recording ? " recording" : ""}`}
-                disabled={capture.finalizing || exporting}
-                onClick={() => void onToggleRecord()}
-              >
-                <span className="rec-dot" aria-hidden="true" />
-                {capture.finalizing
-                  ? t(lang, "recordFinalizing")
-                  : capture.recording
-                    ? t(lang, "recordStopBtn")
-                    : t(lang, "recordStartBtn")}
-              </button>
-            </div>
-          )}
+        <div className="topbar-center">
+          <div className="mode-switch" role="group" aria-label={t(lang, "workspaceModeLabel")} data-popover-root>
+            <button
+              type="button"
+              className={`mode-item${openPopover === "record" || capture.recording ? " active" : ""}`}
+              onClick={() => {
+                if (capture.recording) {
+                  setOpenPopover((p) => (p === "record" ? null : "record"));
+                } else {
+                  void openFloatingHud();
+                }
+              }}
+            >
+              {t(lang, "modeRecord")}
+            </button>
+            <button
+              type="button"
+              className={`mode-item${openPopover !== "record" && !capture.recording ? " active" : ""}`}
+              onClick={() => setOpenPopover(null)}
+            >
+              {t(lang, "modeEdit")}
+            </button>
+            {openPopover === "record" && (
+              <div className="popover popover-record" role="dialog" aria-label={t(lang, "recordSettingsTitle")}>
+                <div className="popover-title">{t(lang, "recordSettingsTitle")}</div>
+                <label className="popover-check">
+                  <input
+                    type="checkbox"
+                    checked={enableMic}
+                    disabled={recBusy}
+                    onChange={(e) => setEnableMic(e.target.checked)}
+                  />
+                  <span>{t(lang, "recordMicToggle")}</span>
+                </label>
+                <label className="popover-check">
+                  <input
+                    type="checkbox"
+                    checked={enableSystem}
+                    disabled={recBusy}
+                    onChange={(e) => setEnableSystem(e.target.checked)}
+                  />
+                  <span>{t(lang, "recordSystemToggle")}</span>
+                </label>
+                <label className="popover-check">
+                  <input
+                    type="checkbox"
+                    checked={enableCamera}
+                    disabled={recBusy}
+                    onChange={(e) => setEnableCamera(e.target.checked)}
+                  />
+                  <span>{t(lang, "recordCameraToggle")}</span>
+                </label>
+                <button
+                  type="button"
+                  className={`popover-start popover-rec-btn${capture.recording ? " recording" : ""}`}
+                  disabled={capture.finalizing || exporting}
+                  onClick={() => void onToggleRecord()}
+                >
+                  <span className="rec-dot" aria-hidden="true" />
+                  {capture.finalizing
+                    ? t(lang, "recordFinalizing")
+                    : capture.recording
+                      ? t(lang, "recordStopBtn")
+                      : t(lang, "recordStartBtn")}
+                </button>
+              </div>
+            )}
+          </div>
+          <CanvasAspectBar
+            lang={lang}
+            aspect={canvasAspectKey}
+            framingMode={framingMode}
+            disabled={recBusy || exporting}
+            onChanged={() => setRev((r) => r + 1)}
+            onError={setExportStatus}
+          />
         </div>
 
         <div className="topbar-controls">
@@ -781,11 +823,14 @@ export function App() {
             <label className="popover-field">
               <span>{t(lang, "cameraLayoutLabel")}</span>
               <select
-                value={cameraLayout}
+                value={displayCameraLayout}
                 onChange={(e) => void onLayoutChange(e.target.value)}
               >
                 <option value="pip_auto_avoid">{t(lang, "layoutPipAuto")}</option>
                 <option value="pip_fixed">{t(lang, "layoutPipFixed")}</option>
+                {canvasAspectKey === "9:16" && (
+                  <option value="split_top">{t(lang, "layoutSplitTop")}</option>
+                )}
                 <option value="fullscreen">{t(lang, "layoutFullscreen")}</option>
                 <option value="hidden">{t(lang, "layoutHidden")}</option>
               </select>
@@ -806,6 +851,8 @@ export function App() {
         lang={lang}
         tool={canvasTool}
         refreshKey={rev}
+        aspectKey={canvasAspectKey}
+        canvasAspect={canvasAspectRatio}
         onZoomAdded={() => setRev((r) => r + 1)}
         onSelectionChange={setHasAnnSelection}
       />

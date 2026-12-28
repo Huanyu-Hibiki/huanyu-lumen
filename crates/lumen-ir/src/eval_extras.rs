@@ -21,6 +21,20 @@ pub struct EvaluatedCamera {
     pub circular: bool,
     pub cutout: bool,
     pub source_us: TimeUs,
+    pub split_top: bool,
+}
+
+impl EvaluatedCamera {
+    /// Returns the canonical `resolve_stage_layout` camera layout key.
+    pub fn stage_layout_key(&self) -> &'static str {
+        if self.split_top {
+            "split_top"
+        } else if self.layout.size >= 0.999 && self.layout.margin <= 0.001 {
+            "fullscreen"
+        } else {
+            "pip_auto_avoid"
+        }
+    }
 }
 
 /// Resolved active annotation overlay on `TrackKind::Annotation` for one frame.
@@ -228,7 +242,12 @@ pub fn eval_camera(ir: &ProjectIr, timeline_us: TimeUs) -> Option<EvaluatedCamer
     let last_idx = track.segments.len().checked_sub(1);
     let mut cursor_us = 0_i64;
     for (idx, seg) in track.segments.iter().enumerate() {
-        let SegmentAnchor::Media { source, speed, .. } = &seg.anchor else {
+        let SegmentAnchor::Media {
+            material_id,
+            source,
+            speed,
+        } = &seg.anchor
+        else {
             continue;
         };
         let dur = segment_timeline_length(*source, *speed);
@@ -249,6 +268,14 @@ pub fn eval_camera(ir: &ProjectIr, timeline_us: TimeUs) -> Option<EvaluatedCamer
             else {
                 return None;
             };
+            if layout == "split_top"
+                && !ir
+                    .materials
+                    .get(material_id)
+                    .is_some_and(|m| m.kind == crate::model::MaterialKind::CameraVideo)
+            {
+                return None;
+            }
             let source_us = TimeUs(
                 source[0]
                     .0
@@ -258,7 +285,21 @@ pub fn eval_camera(ir: &ProjectIr, timeline_us: TimeUs) -> Option<EvaluatedCamer
             let circular = shape == "circle";
             return match layout.as_str() {
                 "hidden" => None,
-                "pip_auto_avoid" => {
+                "split_top" if ir.canvas.aspect == "9:16" => Some(EvaluatedCamera {
+                    preferred: PipCorner::TopLeft,
+                    dwell_us: TimeUs(0),
+                    layout: PipLayout {
+                        size: 1.0,
+                        margin: 0.0,
+                        subtitle_safe_bottom: 1.0,
+                    },
+                    mirror: *mirror,
+                    circular: false,
+                    cutout: *cutout,
+                    source_us,
+                    split_top: true,
+                }),
+                "pip_auto_avoid" | "split_top" => {
                     let pip_layout = PipLayout {
                         size: *size,
                         margin: *margin,
@@ -273,6 +314,7 @@ pub fn eval_camera(ir: &ProjectIr, timeline_us: TimeUs) -> Option<EvaluatedCamer
                         circular,
                         cutout: *cutout,
                         source_us,
+                        split_top: false,
                     })
                 }
                 "pip_fixed" => Some(EvaluatedCamera {
@@ -287,6 +329,7 @@ pub fn eval_camera(ir: &ProjectIr, timeline_us: TimeUs) -> Option<EvaluatedCamer
                     circular,
                     cutout: *cutout,
                     source_us,
+                    split_top: false,
                 }),
                 "fullscreen" => Some(EvaluatedCamera {
                     preferred: PipCorner::TopLeft,
@@ -300,6 +343,7 @@ pub fn eval_camera(ir: &ProjectIr, timeline_us: TimeUs) -> Option<EvaluatedCamer
                     circular: false,
                     cutout: *cutout,
                     source_us,
+                    split_top: false,
                 }),
                 _ => None,
             };

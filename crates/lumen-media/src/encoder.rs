@@ -128,6 +128,18 @@ pub trait VideoEncoder {
             "encoder does not support audio muxing".into(),
         ))
     }
+    /// Non-blocking readiness hint for cooperative video/audio interleaving.
+    fn video_ready(&self) -> bool {
+        true
+    }
+    /// Non-blocking readiness hint for cooperative audio pumping.
+    fn audio_ready(&self) -> bool {
+        false
+    }
+    /// Idempotently marks the audio stream complete before container finalize.
+    fn finish_audio(&mut self) -> Result<(), EncoderError> {
+        Ok(())
+    }
     /// Diagnostic backend label recorded in export reports and manifests.
     fn backend_label(&self) -> &str {
         "unknown"

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use lumen_ir::{Payload, ProjectIr, SegmentAnchor, TrackKind, segment_timeline_length};
-use lumen_media::{PcmMono, parse_pcm_mono};
+use lumen_media::{AudioMixClip, PcmMono, mix_clips_mono, mono_f32_to_stereo_s16, parse_pcm_mono};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -13,9 +13,9 @@ pub const EXPORT_AUDIO_SAMPLE_RATE: u32 = 48_000;
 pub const EXPORT_AUDIO_CHANNELS: u16 = 2;
 const AUDIO_CHUNK_FRAMES: usize = 4_800; // 100 ms @ 48 kHz
 /// Audio muxed this far ahead of the current video frame. `AVAssetWriter` (macOS) stalls
-/// its interleaving without a lead; Media Foundation needs none, so it stays 0 there.
+/// its interleaving without a lead exceeding its ~1s interleave window; Media Foundation needs none.
 pub(crate) const AUDIO_LEAD_US: i64 = if cfg!(target_os = "macos") {
-    200_000
+    1_500_000
 } else {
     0
 };
@@ -63,14 +63,24 @@ pub struct MixedAudioTrack {
     pub pcm_s16: Vec<i16>,
 }
 
+struct PendingMixClip {
+    timeline_start_us: i64,
+    timeline_end_us: i64,
+    source_start_us: i64,
+    speed: f64,
+    gain_db: f32,
+    material_id: String,
+}
+
 /// Mixes every audible `TrackKind::Audio` track (`m_mic`, `m_system`, etc.)
-/// across `[0, total_duration_us)` respecting `gain_db`, `muted`, and `speed`.
-/// Returns `None` if no audible audio samples exist.
-pub fn mix_project_audio(
+/// across `[0, total_duration_us)` into clamped mono `f32` PCM at 48 kHz,
+/// respecting `origin_us`, `gain_db`, `muted`, and `speed`.
+/// Returns `None` if no audible audio clips exist.
+pub fn mix_project_audio_mono(
     project_root: &Path,
     ir: &ProjectIr,
     total_duration_us: i64,
-) -> Option<MixedAudioTrack> {
+) -> Option<(u32, Vec<f32>)> {
     if total_duration_us <= 0 {
         return None;
     }
@@ -85,9 +95,8 @@ pub fn mix_project_audio(
         .values()
         .find(|m| m.kind == lumen_ir::MaterialKind::ScreenVideo)
         .map_or(0_i64, |m| m.origin_us.0);
-    let mut mix_mono = vec![0.0_f32; total_frames];
     let mut wav_cache: HashMap<String, Option<(i64, PcmMono)>> = HashMap::new();
-    let mut any_audible = false;
+    let mut pending: Vec<PendingMixClip> = Vec::new();
 
     for track in &ir.tracks {
         if track.kind != TrackKind::Audio {
@@ -110,7 +119,8 @@ pub fn mix_project_audio(
             let Payload::Audio { gain_db, muted } = &seg.payload else {
                 continue;
             };
-            if *muted || dur_us == 0 {
+            if *muted || dur_us == 0 || !speed.is_finite() || *speed <= 0.0 || !gain_db.is_finite()
+            {
                 continue;
             }
             let pcm_opt = wav_cache.entry(material_id.clone()).or_insert_with(|| {
@@ -129,52 +139,64 @@ pub fn mix_project_audio(
                 / 1_000_000) as usize;
             let end_idx = ((cursor_us.max(0) as u128 * u128::from(EXPORT_AUDIO_SAMPLE_RATE))
                 / 1_000_000) as usize;
-            let start_idx = start_idx.min(total_frames);
-            let end_idx = end_idx.min(total_frames);
-            if start_idx >= end_idx {
+            if start_idx.min(total_frames) >= end_idx.min(total_frames) {
                 continue;
             }
 
-            let gain = 10.0_f32.powf(*gain_db / 20.0);
             let origin_delta_us = screen_origin_us.saturating_sub(*mat_origin_us);
-            let src_start_sec = source[0].0.saturating_add(origin_delta_us) as f64 / 1_000_000.0;
-            let src_rate = pcm.sample_rate as f64;
-            let inv_out_rate = 1.0 / f64::from(EXPORT_AUDIO_SAMPLE_RATE);
-            let max_idx = (pcm.samples.len() - 1) as f64;
-
-            for (offset, dst) in mix_mono[start_idx..end_idx].iter_mut().enumerate() {
-                let src_pos = (src_start_sec + offset as f64 * inv_out_rate * *speed) * src_rate;
-                if src_pos < 0.0 || src_pos > max_idx {
-                    continue;
-                }
-                let idx0 = src_pos.floor() as usize;
-                let frac = (src_pos - idx0 as f64) as f32;
-                let s0 = pcm.samples[idx0];
-                let s1 = if idx0 + 1 < pcm.samples.len() {
-                    pcm.samples[idx0 + 1]
-                } else {
-                    s0
-                };
-                *dst += (s0 + (s1 - s0) * frac) * gain;
-            }
-            any_audible = true;
+            pending.push(PendingMixClip {
+                timeline_start_us: seg_start_us,
+                timeline_end_us: cursor_us,
+                source_start_us: source[0].0.saturating_add(origin_delta_us),
+                speed: *speed,
+                gain_db: *gain_db,
+                material_id: material_id.clone(),
+            });
         }
     }
 
-    if !any_audible {
+    if pending.is_empty() {
         return None;
     }
 
-    let mut pcm_s16 = Vec::with_capacity(total_frames * usize::from(EXPORT_AUDIO_CHANNELS));
-    for sample in mix_mono {
-        let q = (sample.clamp(-1.0, 1.0) * 32_767.0).round() as i16;
-        pcm_s16.push(q);
-        pcm_s16.push(q);
+    let clips: Vec<AudioMixClip<'_>> = pending
+        .iter()
+        .filter_map(|p| {
+            let (_, pcm) = wav_cache.get(&p.material_id)?.as_ref()?;
+            Some(AudioMixClip {
+                timeline_start_us: p.timeline_start_us,
+                timeline_end_us: p.timeline_end_us,
+                source_start_us: p.source_start_us,
+                speed: p.speed,
+                gain_db: p.gain_db,
+                pcm,
+            })
+        })
+        .collect();
+    if clips.is_empty() {
+        return None;
     }
+
+    let mix_mono = mix_clips_mono(&clips, total_duration_us, EXPORT_AUDIO_SAMPLE_RATE);
+    if mix_mono.is_empty() {
+        return None;
+    }
+    Some((EXPORT_AUDIO_SAMPLE_RATE, mix_mono))
+}
+
+/// Mixes every audible `TrackKind::Audio` track (`m_mic`, `m_system`, etc.)
+/// across `[0, total_duration_us)` respecting `gain_db`, `muted`, and `speed`.
+/// Returns `None` if no audible audio samples exist.
+pub fn mix_project_audio(
+    project_root: &Path,
+    ir: &ProjectIr,
+    total_duration_us: i64,
+) -> Option<MixedAudioTrack> {
+    let (sample_rate, mix_mono) = mix_project_audio_mono(project_root, ir, total_duration_us)?;
     Some(MixedAudioTrack {
-        sample_rate: EXPORT_AUDIO_SAMPLE_RATE,
+        sample_rate,
         channels: EXPORT_AUDIO_CHANNELS,
-        pcm_s16,
+        pcm_s16: mono_f32_to_stereo_s16(&mix_mono),
     })
 }
 
@@ -196,6 +218,10 @@ impl AudioMuxCursor {
         }
     }
 
+    pub(crate) fn is_exhausted(&self) -> bool {
+        self.next_frame >= self.total_frames
+    }
+
     pub(crate) fn flush_up_to(
         &mut self,
         encoder: &mut dyn lumen_media::VideoEncoder,
@@ -204,7 +230,27 @@ impl AudioMuxCursor {
         let target_frame = ((video_pts_us.max(0) as u128 * u128::from(self.track.sample_rate))
             / 1_000_000) as usize;
         let limit = target_frame.min(self.total_frames);
-        self.write_chunks_until(encoder, limit, false)
+        let flush_partial = limit >= self.total_frames;
+        self.write_chunks_until(encoder, limit, flush_partial)
+    }
+
+    pub(crate) fn flush_next_chunk(
+        &mut self,
+        encoder: &mut dyn lumen_media::VideoEncoder,
+    ) -> Result<bool, String> {
+        if self.next_frame >= self.total_frames {
+            return Ok(false);
+        }
+        let end_frame = (self.next_frame + AUDIO_CHUNK_FRAMES).min(self.total_frames);
+        let ch = usize::from(self.track.channels.max(1));
+        let pts_us =
+            ((self.next_frame as u128 * 1_000_000) / u128::from(self.track.sample_rate)) as i64;
+        let slice = &self.track.pcm_s16[self.next_frame * ch..end_frame * ch];
+        encoder
+            .write_audio_pcm_s16(pts_us, slice)
+            .map_err(|e| format!("encode audio @ {pts_us}us: {e}"))?;
+        self.next_frame = end_frame;
+        Ok(true)
     }
 
     pub(crate) fn flush_remaining(
@@ -236,5 +282,118 @@ impl AudioMuxCursor {
             self.next_frame = end_frame;
         }
         Ok(())
+    }
+}
+
+/// Flushes audio ahead of `video_pts_us`, marks audio finished once exhausted,
+/// and cooperatively pumps additional audio chunks whenever `video_ready()` is
+/// paused while `audio_ready()` is true (breaking `AVAssetWriter` interleaving stalls).
+pub(crate) fn pump_audio_before_video(
+    cursor: Option<&mut AudioMuxCursor>,
+    encoder: &mut dyn lumen_media::VideoEncoder,
+    audio_finished: &mut bool,
+    video_pts_us: i64,
+) -> Result<(), String> {
+    let Some(cursor) = cursor else {
+        return Ok(());
+    };
+    if *audio_finished {
+        return Ok(());
+    }
+    cursor.flush_up_to(encoder, video_pts_us + AUDIO_LEAD_US)?;
+    if cursor.is_exhausted() {
+        encoder
+            .finish_audio()
+            .map_err(|e| format!("finish audio: {e}"))?;
+        *audio_finished = true;
+        return Ok(());
+    }
+    while !encoder.video_ready() && !*audio_finished {
+        if !encoder.audio_ready() {
+            break;
+        }
+        if !cursor.flush_next_chunk(encoder)? {
+            encoder
+                .finish_audio()
+                .map_err(|e| format!("finish audio: {e}"))?;
+            *audio_finished = true;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumen_media::{EncoderError, VideoEncoder};
+
+    struct InterleavingMockEncoder {
+        video_ready_flag: bool,
+        audio_ready_flag: bool,
+        audio_chunks: usize,
+        audio_finished: bool,
+        unblock_after_chunks: usize,
+    }
+
+    impl VideoEncoder for InterleavingMockEncoder {
+        fn write_frame(&mut self, _pts_us: i64, _nv12: &[u8]) -> Result<(), EncoderError> {
+            Ok(())
+        }
+        fn write_audio_pcm_s16(
+            &mut self,
+            _pts_us: i64,
+            _pcm_s16: &[i16],
+        ) -> Result<(), EncoderError> {
+            assert!(!self.audio_finished, "must not write audio after finish");
+            self.audio_chunks += 1;
+            if self.audio_chunks >= self.unblock_after_chunks {
+                self.video_ready_flag = true;
+            }
+            Ok(())
+        }
+        fn video_ready(&self) -> bool {
+            self.video_ready_flag
+        }
+        fn audio_ready(&self) -> bool {
+            self.audio_ready_flag && !self.audio_finished
+        }
+        fn finish_audio(&mut self) -> Result<(), EncoderError> {
+            self.audio_finished = true;
+            self.video_ready_flag = true;
+            Ok(())
+        }
+        fn finalize(self: Box<Self>) -> Result<(), EncoderError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn cooperative_pump_breaks_video_stall_by_advancing_or_finishing_audio() {
+        let track = MixedAudioTrack {
+            sample_rate: 48_000,
+            channels: 2,
+            pcm_s16: vec![0; 48_000 * 2 * 2 + 200], // 2s + partial tail
+        };
+        let mut cursor = AudioMuxCursor::new(track);
+        let mut enc = InterleavingMockEncoder {
+            video_ready_flag: false,
+            audio_ready_flag: true,
+            audio_chunks: 0,
+            audio_finished: false,
+            unblock_after_chunks: 18,
+        };
+        let mut finished = false;
+        pump_audio_before_video(Some(&mut cursor), &mut enc, &mut finished, 0).expect("pump");
+        assert!(enc.video_ready());
+        assert!(enc.audio_chunks >= 18);
+
+        // Once remaining chunks exhaust, audio is finished idempotently.
+        enc.video_ready_flag = false;
+        enc.unblock_after_chunks = usize::MAX;
+        pump_audio_before_video(Some(&mut cursor), &mut enc, &mut finished, 1_100_000)
+            .expect("pump to finish");
+        assert!(finished);
+        assert!(enc.audio_finished);
+        assert!(cursor.is_exhausted());
     }
 }

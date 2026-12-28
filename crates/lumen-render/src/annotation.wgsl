@@ -1,9 +1,10 @@
 struct AnnotationUniforms {
     frame: vec4<f32>, // xy: target px, z: card corner radius px, w: kind
     card: vec4<f32>,  // xy: card origin uv, zw: card size uv
-    zoom: vec4<f32>,  // xy: zoom centre (source uv), z: scale, w: strength
+    zoom: vec4<f32>,  // xy: viewport crop centre (source uv), zw: scale_x, scale_y
     rect: vec4<f32>,  // box [x,y,w,h] | arrow [x0,y0,x1,y1] in source uv
-    color: vec4<f32>, // rgb linear light
+    color: vec4<f32>, // rgb linear light, a: strength
+    video: vec4<f32>, // xy: source video width/height px, zw: reserved
 };
 
 @group(0) @binding(0) var<uniform> u: AnnotationUniforms;
@@ -67,7 +68,7 @@ fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
 }
 
 fn src_to_px(src_uv: vec2<f32>) -> vec2<f32> {
-    let uv_card = (src_uv - u.zoom.xy) * u.zoom.z + vec2<f32>(0.5, 0.5);
+    let uv_card = (src_uv - u.zoom.xy) * u.zoom.zw + vec2<f32>(0.5, 0.5);
     return (u.card.xy + uv_card * u.card.zw) * u.frame.xy;
 }
 
@@ -84,7 +85,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     let uv = in.pos.xy / max(u.frame.xy, vec2<f32>(1.0));
     let uv_card = (uv - u.card.xy) / max(u.card.zw, vec2<f32>(1e-4));
-    let uv_src = u.zoom.xy + (uv_card - vec2<f32>(0.5, 0.5)) / max(u.zoom.z, 1e-4);
+    let uv_src = u.zoom.xy + (uv_card - vec2<f32>(0.5, 0.5)) / max(u.zoom.zw, vec2<f32>(1e-4));
     let kind = u32(round(u.frame.w));
 
     if (kind == 0u || kind == 1u || kind == 2u) {
@@ -101,7 +102,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
         if (kind == 0u) {
             // 5x5 Gaussian blur on NV12 planes in source UV space.
-            let step_uv = vec2<f32>(0.002 + 0.008 * u.zoom.w);
+            let step_uv = vec2<f32>(0.002 + 0.008 * u.color.w);
             var w = array<f32, 5>(1.0, 4.0, 6.0, 4.0, 1.0);
             var sum = vec3<f32>(0.0, 0.0, 0.0);
             for (var iy = -2; iy <= 2; iy = iy + 1) {
@@ -117,8 +118,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
         if (kind == 1u) {
             // Block mosaic aligned to source screen coordinates.
-            let cells_x = mix(96.0, 24.0, u.zoom.w);
-            let cells_y = max(4.0, cells_x * (u.frame.y / max(u.frame.x, 1.0)));
+            let cells_x = mix(96.0, 24.0, u.color.w);
+            let cells_y = max(4.0, cells_x * (u.video.y / max(u.video.x, 1.0)));
             let grid = vec2<f32>(cells_x, cells_y);
             let block_uv = (floor(uv_src * grid) + vec2<f32>(0.5, 0.5)) / grid;
             let lin = sample_nv12_linear(block_uv);
@@ -127,7 +128,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
 
         // Highlight box: soft translucent fill + crisp strength-scaled inner border.
-        let half_bw = min(1.0 + 4.5 * u.zoom.w, min(bsize.x, bsize.y) * 0.25);
+        let half_bw = min(1.0 + 4.5 * u.color.w, min(bsize.x, bsize.y) * 0.25);
         let border_a = saturate(0.5 - (abs(d + half_bw) - half_bw)) * 0.95;
         let fill_a = inside_a * 0.14;
         let a = (border_a + fill_a * (1.0 - border_a)) * card_alpha;
@@ -141,10 +142,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let len = max(length(delta), 1.0);
     let dir = delta / len;
     let perp = vec2<f32>(-dir.y, dir.x);
-    let head_len = min(len * 0.65, 14.0 + 18.0 * u.zoom.w);
+    let head_len = min(len * 0.65, 14.0 + 18.0 * u.color.w);
     let head_hw = head_len * 0.45;
     let base = p1 - dir * head_len;
-    let half_w = 1.2 + 4.8 * u.zoom.w;
+    let half_w = 1.2 + 4.8 * u.color.w;
     let d_shaft = sd_segment(in.pos.xy, p0, base) - half_w;
 
     let rel = in.pos.xy - base;

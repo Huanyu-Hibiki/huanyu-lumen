@@ -178,8 +178,12 @@ fn full_chain_context_validate_submit_accept_frame_export_with_stale_refusals_an
         "policy": "proposal",
         "expected_project": project_fp2,
         "expected_context": context_fp,
-        "summary": "cut the 3.6–9.2 s pause",
-        "commands": [{ "kind": "ripple_delete_range", "timeline_range": [3_600_000, 9_200_000] }]
+        "summary": "cut the 3.6–9.2 s pause and trim to 2 s around the splice",
+        "commands": [
+            { "kind": "ripple_delete_range", "timeline_range": [3_600_000, 9_200_000] },
+            { "kind": "ripple_delete_range", "timeline_range": [4_600_000, 24_400_000] },
+            { "kind": "ripple_delete_range", "timeline_range": [0, 2_600_000] }
+        ]
     })
     .to_string();
     let plan_path = tmp.path().join("04-plan.json");
@@ -203,13 +207,14 @@ fn full_chain_context_validate_submit_accept_frame_export_with_stale_refusals_an
     );
 
     // 6. frame: post-cut timeline view renders through the shared composer.
-    // After cutting [3.6, 9.2) s the timeline is 24.4 s; 4.0 s is inside it.
-    let frame_png = tmp.path().join("06-frame-4000.png");
+    // After cutting [3.6, 9.2) s and trimming to [2.6, 3.6) + [9.2, 10.2), the
+    // timeline is 2.0 s with the splice at 1.0 s; 1.5 s is past the splice.
+    let frame_png = tmp.path().join("06-frame-1500.png");
     let frame = run_expect_ok(&[
         "frame",
         &proj,
         "--output-ms",
-        "4000",
+        "1500",
         "--out",
         frame_png.to_str().unwrap(),
     ]);
@@ -217,10 +222,10 @@ fn full_chain_context_validate_submit_accept_frame_export_with_stale_refusals_an
     let png = std::fs::read(&frame_png).unwrap();
     assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
 
-    // 7. export: the ripple cut is visible in the exported duration.
+    // 7. export: the ripple cuts are visible in the exported duration.
     let mp4 = tmp.path().join("07-out.mp4");
     let export = run_expect_ok(&["export", &proj, "--out", mp4.to_str().unwrap()]);
-    assert_eq!(export["duration_us"], 24_400_000);
+    assert_eq!(export["duration_us"], 2_000_000);
     let mp4_bytes = std::fs::read(&mp4).unwrap();
     assert_eq!(&mp4_bytes[4..8], b"ftyp");
 

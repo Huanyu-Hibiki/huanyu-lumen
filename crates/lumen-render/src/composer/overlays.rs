@@ -2,10 +2,9 @@
 //! `composer` so the GPU context fields stay private to the composer family.
 
 use super::{FormatResources, FrameComposer};
-use crate::geometry::card_rect_uv;
 use crate::uniforms::OverlayUniforms;
-use crate::{CursorOverlay, Nv12Frame, RenderError, ZoomState};
-use lumen_ir::Canvas;
+use crate::{CursorOverlay, RenderError};
+use lumen_ir::{Canvas, StageLayout, ViewportCrop};
 
 impl FrameComposer {
     /// §6.2 pass 3: vector cursor disc + outline + click ripple, mapped from
@@ -21,26 +20,26 @@ impl FrameComposer {
         width: u32,
         height: u32,
         canvas: &Canvas,
-        zoom: ZoomState,
-        video: &Nv12Frame,
+        stage: &StageLayout,
+        vp: ViewportCrop,
         cursor: &CursorOverlay,
     ) -> Result<(), RenderError> {
-        let (origin, size) = card_rect_uv(
-            width,
-            height,
-            canvas.padding_ratio,
-            video.width as f32 / video.height as f32,
-        );
-        let uv_card_x = (cursor.u - zoom.center_x) * zoom.scale + 0.5;
-        let uv_card_y = (cursor.v - zoom.center_y) * zoom.scale + 0.5;
+        let origin = stage.card_origin_uv;
+        let size = stage.card_size_uv;
+        let (uv_card_x, uv_card_y) = vp.source_uv_to_card_uv(cursor.u, cursor.v);
         let px_x = (origin[0] + uv_card_x * size[0]) * width as f32;
         let px_y = (origin[1] + uv_card_y * size[1]) * height as f32;
         let ripple = match cursor.ripple {
             Some(p) if cursor.style.click_ripple && (0.0..=1.0).contains(&p) => p,
             _ => -1.0,
         };
+        let corner_radius = if stage.split_webcam_rect_uv.is_some() {
+            0.0
+        } else {
+            canvas.corner_radius_px
+        };
         let uniform = OverlayUniforms {
-            frame: [width as f32, height as f32, canvas.corner_radius_px, ripple],
+            frame: [width as f32, height as f32, corner_radius, ripple],
             rect: [px_x, px_y, cursor.style.size_scale, 0.0],
             aux: [origin[0], origin[1], size[0], size[1]],
         };

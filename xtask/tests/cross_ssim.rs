@@ -183,3 +183,90 @@ fn render_golden_pack_decodes_exact_non_keyframe_timestamps() {
         "frame 30 and frame 90 must differ"
     );
 }
+
+#[test]
+fn render_with_invalid_aspect_is_rejected_by_lib_and_cli() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sample_dir = tmp.path().join("s.lumenproj");
+    xtask::sample::package::generate(
+        &sample_dir,
+        4,
+        2,
+        &|_, cfg| Box::new(lumen_media::NullEncoder::new(cfg)),
+        "null",
+    )
+    .unwrap();
+    let out_dir = tmp.path().join("golden-bad");
+
+    let lib_err = xtask::cross_ssim::render_golden_pack_with_aspect(
+        &sample_dir,
+        &out_dir,
+        1,
+        &[0],
+        Some("4:3"),
+    )
+    .expect_err("invalid aspect 4:3 must fail");
+    assert!(
+        lib_err.contains("4:3") && lib_err.contains("16:9"),
+        "unexpected error: {lib_err}"
+    );
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args([
+            "cross-ssim",
+            "render",
+            "--project",
+            sample_dir.to_str().unwrap(),
+            "--out",
+            out_dir.to_str().unwrap(),
+            "--seconds",
+            "1",
+            "--aspect",
+            "4:3",
+        ])
+        .output()
+        .expect("run xtask binary");
+    assert!(!output.status.success(), "CLI must reject --aspect 4:3");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("4:3") && stderr.contains("9:16"),
+        "CLI stderr must explain valid aspects, got: {stderr}"
+    );
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn render_golden_pack_aspect_9_16_emits_portrait_and_self_compares() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sample_dir = tmp.path().join("s.lumenproj");
+    xtask::sample::package::generate(
+        &sample_dir,
+        96,
+        48,
+        &|path, cfg| lumen_media::open_video_encoder(path, cfg, None).expect("native encoder"),
+        "native",
+    )
+    .unwrap();
+    let out_dir = tmp.path().join("golden-9x16");
+    let report = xtask::cross_ssim::render_golden_pack_with_aspect(
+        &sample_dir,
+        &out_dir,
+        2,
+        &[0, 30, 90],
+        Some("9:16"),
+    )
+    .expect("render 9:16 golden pack");
+    assert_eq!(report.manifest.width, 1080);
+    assert_eq!(report.manifest.height, 1920);
+    assert!(report.wall_secs > 0.0 && report.wall_secs.is_finite());
+    assert!(
+        report.ssim_frame0 >= 0.99,
+        "ssim_frame0={}",
+        report.ssim_frame0
+    );
+
+    let results =
+        compare_golden_packs(&out_dir, &out_dir, 0.99).expect("9:16 self-compare must pass");
+    assert_eq!(results.len(), 3);
+    assert!(results.iter().all(|r| r.ssim >= 0.99));
+}

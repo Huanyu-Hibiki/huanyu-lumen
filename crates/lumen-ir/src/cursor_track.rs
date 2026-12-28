@@ -25,18 +25,24 @@ pub struct EvaluatedCursor {
     pub ripple: Option<f32>,
 }
 
-/// Sorted mouse trajectory parsed from `telemetry/input.jsonl`.
+/// Sorted mouse trajectory and window-switch events parsed from `telemetry/input.jsonl`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CursorTrack {
     moves: Vec<CursorPoint>,
     clicks_us: Vec<i64>,
+    window_changes_us: Vec<i64>,
 }
 
 impl CursorTrack {
-    /// Parses `move` and `down` events from JSONL bytes; malformed lines are skipped.
+    /// Parses `move`, `down`, and `window` / `window_change` events from JSONL bytes;
+    /// malformed lines are skipped.
+    ///
+    /// Both `"window"` (emitted by `lumen-capture` and `xtask` sample generator) and
+    /// `"window_change"` are recognized as L3 window-change timestamps.
     pub fn parse_jsonl(bytes: &[u8]) -> Self {
         let mut moves = Vec::new();
         let mut clicks_us = Vec::new();
+        let mut window_changes_us = Vec::new();
         let text = String::from_utf8_lossy(bytes);
         for line in text.lines() {
             let trimmed = line.trim();
@@ -79,16 +85,36 @@ impl CursorTrack {
                         });
                     }
                 }
+                Some("window") | Some("window_change") => {
+                    window_changes_us.push(t_us);
+                }
                 _ => {}
             }
         }
         moves.sort_by_key(|p| p.t_us);
         clicks_us.sort_unstable();
-        Self { moves, clicks_us }
+        window_changes_us.sort_unstable();
+        Self {
+            moves,
+            clicks_us,
+            window_changes_us,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
         self.moves.is_empty()
+    }
+
+    pub fn moves(&self) -> &[CursorPoint] {
+        &self.moves
+    }
+
+    pub fn clicks_us(&self) -> &[i64] {
+        &self.clicks_us
+    }
+
+    pub fn window_changes_us(&self) -> &[i64] {
+        &self.window_changes_us
     }
 
     /// Evaluates cursor position (in source UV) and click ripple at `recording_us`.

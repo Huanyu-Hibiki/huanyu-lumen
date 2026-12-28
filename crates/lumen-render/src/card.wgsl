@@ -1,7 +1,7 @@
 struct CardUniforms {
     frame: vec4<f32>, // xy: target size px, z: corner radius px, w: unused
     card: vec4<f32>,  // xy: card origin uv, zw: card size uv
-    zoom: vec4<f32>,  // xy: spring camera centre (source uv), z: scale, w: unused
+    zoom: vec4<f32>,  // xy: viewport crop centre (source uv), zw: scale_x, scale_y
 };
 
 @group(0) @binding(0) var<uniform> u: CardUniforms;
@@ -48,7 +48,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Spring camera: card UV -> source UV (clamp guards roundoff at edges).
     let uv_card = (uv - u.card.xy) / u.card.zw;
     let uv_src = clamp(
-        u.zoom.xy + (uv_card - vec2<f32>(0.5, 0.5)) / u.zoom.z,
+        u.zoom.xy + (uv_card - vec2<f32>(0.5, 0.5)) / max(u.zoom.zw, vec2<f32>(1e-4)),
         vec2<f32>(0.0, 0.0),
         vec2<f32>(1.0, 1.0),
     );

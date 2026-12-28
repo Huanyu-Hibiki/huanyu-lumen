@@ -48,6 +48,8 @@ npx tauri build --bundles nsis
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
 3. 若接入远端自动更新端点，在 `src-tauri/tauri.conf.json` 的 `plugins.updater` 填入公钥与 `latest.json` 地址（并随 M3-2 macOS 构建合并双端签名清单）。
 
+通过 GitHub Actions 触发（独立工作流 `.github/workflows/release.yml`，与 PR CI 解耦）：在 Actions 页面运行 `Release` 的 `workflow_dispatch` 并勾选 `build_nsis`、推送 `v*` tag，或给 PR 添加 `build-nsis` 标签（对应 `windows-release` 作业；必需产物 `huanyu-lumen-windows-nsis`，可选 updater 产物 `huanyu-lumen-windows-updater`）。未配置 `TAURI_SIGNING_PRIVATE_KEY` 时会自动通过临时 `--config` 关闭 `createUpdaterArtifacts`，避免空私钥导致构建失败。
+
 ## 4. Windows 出口量化门禁复测
 
 先生成 30s 标准 1080p60 样例包（如尚未生成）：

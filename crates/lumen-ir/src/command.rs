@@ -2,11 +2,11 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use crate::command_media::is_valid_speed;
 use crate::command_media::{
-    move_segment, segment_or_unknown, set_camera_cutout, set_camera_layout, set_speed,
-    split_main_at,
+    move_segment, segment_or_unknown, set_camera_cutout, set_camera_layout, set_canvas_layout,
+    set_speed, split_main_at,
 };
 use crate::error::IrError;
-use crate::model::{ProjectIr, Segment, TrackKind};
+use crate::model::{FramingMode, ProjectIr, Segment, TrackKind};
 use crate::payload::Payload;
 use crate::time::TimeUs;
 
@@ -22,8 +22,14 @@ pub enum ApplyPolicy {
     Proposal,
 }
 
-/// Supported v0.1 webcam layouts (decision P6).
-pub const VALID_CAMERA_LAYOUTS: [&str; 4] = ["pip_auto_avoid", "pip_fixed", "fullscreen", "hidden"];
+/// Supported webcam layouts (v0.1 layouts plus v0.2 portrait `"split_top"`).
+pub const VALID_CAMERA_LAYOUTS: [&str; 5] = [
+    "pip_auto_avoid",
+    "pip_fixed",
+    "fullscreen",
+    "hidden",
+    "split_top",
+];
 
 /// One atomic edit. Time fields are [`TimeUs`]; derived tracks never need rewriting
 /// because they are source-anchored.
@@ -96,6 +102,12 @@ pub enum Command {
     },
     /// Inserts or replaces an annotation segment on `TrackKind::Annotation`.
     UpsertAnnotation { segment: Segment },
+    /// Switches the canvas aspect preset and optional framing mode.
+    SetCanvasLayout {
+        aspect: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        framing_mode: Option<FramingMode>,
+    },
 }
 
 impl Command {
@@ -120,6 +132,7 @@ impl Command {
             Command::UpsertStep { .. } => "upsert_step",
             Command::SetStepRange { .. } => "set_step_range",
             Command::UpsertAnnotation { .. } => "upsert_annotation",
+            Command::SetCanvasLayout { .. } => "set_canvas_layout",
         }
     }
 
@@ -258,6 +271,10 @@ pub(crate) fn apply(ir: &mut ProjectIr, cmd: &Command) -> Result<(), IrError> {
         Command::SetCameraCutout { segment_id, cutout } => {
             set_camera_cutout(ir, segment_id, *cutout)
         }
+        Command::SetCanvasLayout {
+            aspect,
+            framing_mode,
+        } => set_canvas_layout(ir, aspect, *framing_mode),
         Command::RippleDeleteRange { timeline_range } => {
             crate::command_ripple::ripple_delete_range(ir, *timeline_range)
         }

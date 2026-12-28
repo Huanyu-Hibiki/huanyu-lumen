@@ -2,7 +2,10 @@
 
 use crate::command::VALID_CAMERA_LAYOUTS;
 use crate::error::IrError;
-use crate::model::{ProjectIr, Segment, SegmentAnchor, TrackKind};
+use crate::model::{
+    FramingMode, ProjectIr, Segment, SegmentAnchor, TrackKind, VALID_CANVAS_ASPECTS,
+    canonical_canvas_dimensions,
+};
 use crate::payload::Payload;
 use crate::time::TimeUs;
 
@@ -100,6 +103,28 @@ pub(crate) fn set_camera_cutout(
             expected: "camera",
         }),
     }
+}
+
+pub(crate) fn set_canvas_layout(
+    ir: &mut ProjectIr,
+    aspect: &str,
+    framing_mode: Option<FramingMode>,
+) -> Result<(), IrError> {
+    if !VALID_CANVAS_ASPECTS.contains(&aspect) {
+        return Err(IrError::InvalidCanvasAspect {
+            aspect: aspect.into(),
+        });
+    }
+    let (width, height) =
+        canonical_canvas_dimensions(aspect).ok_or_else(|| IrError::InvalidCanvasAspect {
+            aspect: aspect.into(),
+        })?;
+    ir.canvas.aspect = aspect.into();
+    ir.canvas.width = width;
+    ir.canvas.height = height;
+    ir.canvas.framing_mode =
+        Some(framing_mode.unwrap_or_else(|| FramingMode::default_for_aspect(aspect)));
+    Ok(())
 }
 
 pub(crate) fn segment_or_unknown<'a>(

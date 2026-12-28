@@ -27,12 +27,16 @@ export function PreviewSlot({
   lang,
   tool = "zoom",
   refreshKey = 0,
+  aspectKey = "16:9",
+  canvasAspect = 16 / 9,
   onZoomAdded,
   onSelectionChange,
 }: {
   lang: Lang;
   tool?: CanvasTool;
   refreshKey?: number;
+  aspectKey?: string;
+  canvasAspect?: number;
   onZoomAdded?: () => void;
   onSelectionChange?: (hasSelection: boolean) => void;
 }) {
@@ -62,7 +66,7 @@ export function PreviewSlot({
 
   useEffect(() => {
     void fetchAnnotations();
-  }, [fetchAnnotations, refreshKey]);
+  }, [fetchAnnotations, refreshKey, aspectKey]);
 
   useEffect(() => {
     let disposed = false;
@@ -97,8 +101,10 @@ export function PreviewSlot({
     const stage = stageRef.current;
     const slot = slotRef.current;
     if (!stage || !slot) return;
+    let cancelled = false;
 
     const sync = () => {
+      if (cancelled) return;
       const r = slot.getBoundingClientRect();
       invoke("sync_preview_slot", {
         slot: {
@@ -117,14 +123,16 @@ export function PreviewSlot({
           stageWidth: stage.clientWidth,
           stageHeight: stage.clientHeight,
         });
+        if (cancelled) return;
         const nextW = `${Math.max(1, Math.floor(w))}px`;
         const nextH = `${Math.max(1, Math.floor(h))}px`;
         if (slot.style.width !== nextW) slot.style.width = nextW;
         if (slot.style.height !== nextH) slot.style.height = nextH;
       } catch {
+        if (cancelled) return;
         const availW = Math.max(160, stage.clientWidth - 48);
         const availH = Math.max(90, stage.clientHeight - 40);
-        const aspect = 16 / 9;
+        const aspect = Number.isFinite(canvasAspect) && canvasAspect > 0 ? canvasAspect : 16 / 9;
         let fitW = availW;
         let fitH = fitW / aspect;
         if (fitH > availH) {
@@ -134,11 +142,12 @@ export function PreviewSlot({
         slot.style.width = `${Math.max(1, Math.floor(fitW))}px`;
         slot.style.height = `${Math.max(1, Math.floor(fitH))}px`;
       }
+      if (cancelled) return;
       sync();
     };
 
     const ro = new ResizeObserver(() => {
-      void fit();
+      if (!cancelled) void fit();
     });
     ro.observe(stage);
     window.addEventListener("resize", sync);
@@ -146,10 +155,12 @@ export function PreviewSlot({
     // Re-sync native drawable scale when dragged across Retina 2× <-> 1× displays.
     let dprCleanup: (() => void) | null = null;
     const watchDpr = () => {
+      if (cancelled) return;
       dprCleanup?.();
       if (typeof window.matchMedia !== "function") return;
       const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
       const onChange = () => {
+        if (cancelled) return;
         sync();
         watchDpr();
       };
@@ -159,11 +170,12 @@ export function PreviewSlot({
     watchDpr();
     void fit();
     return () => {
+      cancelled = true;
       ro.disconnect();
       window.removeEventListener("resize", sync);
       dprCleanup?.();
     };
-  }, []);
+  }, [aspectKey, canvasAspect]);
 
   const handleDeleteSelected = useCallback(async () => {
     if (!selectedId) return;

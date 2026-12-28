@@ -102,6 +102,8 @@ pub struct WinMfDecoder {
     info: DecoderInfo,
     /// Luma row stride (NV12 chroma stride equals it).
     y_stride: u32,
+    /// Allocated luma plane height in the decoder buffer (may exceed `info.height` when 16-aligned).
+    buffer_height: u32,
     /// Must remain the last field so `reader` drops strictly before `MFShutdown`.
     _mf_session: crate::mf::MfSession,
 }
@@ -157,25 +159,6 @@ impl WinMfDecoder {
                 .SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, None, &mtype)
                 .map_err(err("SetCurrentMediaType(NV12)"))?;
 
-            // The resolved type carries the real frame size and stride (the
-            // decoder may align rows beyond the coded width).
-            let actual = reader
-                .GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32)
-                .map_err(err("GetCurrentMediaType"))?;
-            let packed = actual
-                .GetUINT64(&MF_MT_FRAME_SIZE)
-                .map_err(err("frame size"))?;
-            let width = (packed >> 32) as u32;
-            let height = packed as u32;
-            let raw_stride = actual
-                .GetUINT32(&MF_MT_DEFAULT_STRIDE)
-                .map_err(err("default stride"))? as i32;
-            if raw_stride < 0 {
-                return Err(DecoderError::Unsupported(format!(
-                    "negative (bottom-up) video stride {raw_stride} is unsupported"
-                )));
-            }
-            let y_stride = (raw_stride as u32).max(width);
             let dur_var = reader
                 .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
                 .map_err(err("duration"))?;
@@ -189,47 +172,103 @@ impl WinMfDecoder {
             } else {
                 0
             };
-            Ok(WinMfDecoder {
+            let mut dec = WinMfDecoder {
                 reader,
                 info: DecoderInfo {
-                    width,
-                    height,
+                    width: 0,
+                    height: 0,
                     duration_us: duration / 10,
                 },
-                y_stride,
+                y_stride: 0,
+                buffer_height: 0,
                 _mf_session: mf_session,
-            })
+            };
+            dec.refresh_media_type()?;
+            Ok(dec)
         }
+    }
+
+    /// Refreshes stride, aligned plane height, and display aperture after
+    /// `MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED` fires on non-16-aligned H.264 streams.
+    fn refresh_media_type(&mut self) -> Result<(), DecoderError> {
+        use windows::Win32::Media::MediaFoundation::*;
+        let err = |c: &'static str| {
+            move |e: windows::core::Error| DecoderError::MediaFoundation(format!("{c}: {e}"))
+        };
+        unsafe {
+            let actual = self
+                .reader
+                .GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32)
+                .map_err(err("GetCurrentMediaType"))?;
+            let packed = actual
+                .GetUINT64(&MF_MT_FRAME_SIZE)
+                .map_err(err("frame size"))?;
+            let fs_w = (packed >> 32) as u32;
+            let fs_h = packed as u32;
+            let raw_stride = actual
+                .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+                .ok()
+                .map(|s| s as i32);
+            let mut ap_buf = [0_u8; 16];
+            let aperture_blob = (actual
+                .GetBlobSize(&MF_MT_MINIMUM_DISPLAY_APERTURE)
+                .is_ok_and(|n| n == 16)
+                && actual
+                    .GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &mut ap_buf, None)
+                    .is_ok())
+            .then_some(&ap_buf[..]);
+            let meta = crate::decoder_meta::parse_mf_media_type_meta(
+                fs_w,
+                fs_h,
+                raw_stride,
+                aperture_blob,
+            )?;
+            self.y_stride = meta.y_stride;
+            self.buffer_height = meta.buffer_height;
+            self.info.width = meta.width;
+            self.info.height = meta.height;
+        }
+        Ok(())
     }
 
     /// Reads one frame sequentially (or `None` at EOS) and detaches the NV12
     /// planes into owned buffers.
     fn read_frame(&mut self) -> Result<Option<DecodedFrame>, DecoderError> {
         use windows::Win32::Media::MediaFoundation::*;
+        const MAX_EMPTY_SAMPLES: usize = 32;
         let err = |c: &'static str| {
             move |e: windows::core::Error| DecoderError::MediaFoundation(format!("{c}: {e}"))
         };
         unsafe {
-            let mut actual_stream = 0u32;
-            let mut flags = 0u32;
-            let mut timestamp = 0i64;
-            let mut sample: Option<IMFSample> = None;
-            self.reader
-                .ReadSample(
-                    MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
-                    0,
-                    Some(&mut actual_stream),
-                    Some(&mut flags),
-                    Some(&mut timestamp),
-                    Some(&mut sample),
-                )
-                .map_err(err("ReadSample"))?;
-            if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
-                return Ok(None);
-            }
-            let sample = match sample {
-                Some(sample) => sample,
-                None => return Ok(None),
+            let sample = 'read: {
+                for _ in 0..MAX_EMPTY_SAMPLES {
+                    let mut actual_stream = 0u32;
+                    let mut flags = 0u32;
+                    let mut timestamp = 0i64;
+                    let mut sample: Option<IMFSample> = None;
+                    self.reader
+                        .ReadSample(
+                            MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                            0,
+                            Some(&mut actual_stream),
+                            Some(&mut flags),
+                            Some(&mut timestamp),
+                            Some(&mut sample),
+                        )
+                        .map_err(err("ReadSample"))?;
+                    if flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                        return Ok(None);
+                    }
+                    if flags & (MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32) != 0 {
+                        self.refresh_media_type()?;
+                    }
+                    if let Some(sample) = sample {
+                        break 'read sample;
+                    }
+                }
+                return Err(DecoderError::MediaFoundation(format!(
+                    "ReadSample returned {MAX_EMPTY_SAMPLES} consecutive empty samples without EOS"
+                )));
             };
             let pts_us = sample.GetSampleTime().map_err(err("GetSampleTime"))? / 10;
 
@@ -243,19 +282,32 @@ impl WinMfDecoder {
                 .map_err(err("buffer lock"))?;
             let (width, height) = (self.info.width, self.info.height);
             let y_stride = self.y_stride;
-            let y_len = (y_stride as usize) * (height as usize);
             let uv_stride = y_stride;
-            let uv_len = (uv_stride as usize) * ((height as usize) / 2);
-            if data.is_null() || (len as usize) < y_len + uv_len {
+            let y_len = (y_stride as usize)
+                .checked_mul(height as usize)
+                .ok_or_else(|| {
+                    DecoderError::MediaFoundation("NV12 Y plane size overflow".into())
+                })?;
+            let uv_offset = (y_stride as usize)
+                .checked_mul(self.buffer_height.max(height) as usize)
+                .ok_or_else(|| DecoderError::MediaFoundation("NV12 UV offset overflow".into()))?;
+            let uv_len = (uv_stride as usize)
+                .checked_mul((height as usize) / 2)
+                .ok_or_else(|| {
+                    DecoderError::MediaFoundation("NV12 UV plane size overflow".into())
+                })?;
+            let total_need = uv_offset
+                .checked_add(uv_len)
+                .ok_or_else(|| DecoderError::MediaFoundation("NV12 buffer size overflow".into()))?;
+            if data.is_null() || (len as usize) < total_need {
                 let _ = contiguous.Unlock();
                 return Err(DecoderError::MediaFoundation(format!(
-                    "truncated NV12 sample buffer: len={len}, need={}",
-                    y_len + uv_len
+                    "truncated NV12 sample buffer: len={len}, need={total_need}"
                 )));
             }
             let bytes = std::slice::from_raw_parts(data, len as usize);
             let y = bytes[..y_len].to_vec();
-            let uv = bytes[y_len..y_len + uv_len].to_vec();
+            let uv = bytes[uv_offset..uv_offset + uv_len].to_vec();
             contiguous.Unlock().map_err(err("buffer unlock"))?;
 
             Ok(Some(DecodedFrame {

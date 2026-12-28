@@ -21,47 +21,156 @@ pub fn fit_stage(
     (w.floor(), h.floor())
 }
 
-fn card_uv_bounds(canvas: &lumen_ir::Canvas, video_aspect: f32) -> (f32, f32, f32, f32) {
-    let cw = canvas.width.max(1) as f32;
-    let ch = canvas.height.max(1) as f32;
-    let aspect = if video_aspect.is_finite() && video_aspect > 0.0 {
-        video_aspect
-    } else {
-        cw / ch
+/// Resolved active camera layout state and viewport crop for preview hit-testing.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) struct ActiveFraming {
+    pub(crate) camera_layout: &'static str,
+    pub(crate) has_camera: bool,
+    pub(crate) viewport: lumen_ir::ViewportCrop,
+}
+
+/// Cached `CursorTrack` and camera-file existence inputs collected outside
+/// `state.timeline.lock()` so hot-path IPC avoids disk I/O under the mutex.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) struct FramingInputs {
+    pub(crate) cursor_track: std::sync::Arc<lumen_ir::CursorTrack>,
+    pub(crate) has_camera_file: bool,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+type CursorCacheKey = (std::path::PathBuf, u64, Option<std::time::SystemTime>);
+
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Default)]
+struct CursorTrackCache {
+    key: Option<CursorCacheKey>,
+    track: std::sync::Arc<lumen_ir::CursorTrack>,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn load_cursor_track_with_cache(
+    cache: &std::sync::Mutex<CursorTrackCache>,
+    path: &std::path::Path,
+) -> std::sync::Arc<lumen_ir::CursorTrack> {
+    use std::sync::Arc;
+    let Some(meta) = std::fs::metadata(path).ok() else {
+        return Arc::new(lumen_ir::CursorTrack::default());
     };
-    let box_x = canvas.padding_ratio * cw;
-    let box_y = canvas.padding_ratio * ch;
-    let box_w = ((1.0 - 2.0 * canvas.padding_ratio) * cw).max(1.0);
-    let box_h = ((1.0 - 2.0 * canvas.padding_ratio) * ch).max(1.0);
-    let (w, h) = if aspect >= box_w / box_h {
-        (box_w, box_w / aspect)
-    } else {
-        (box_h * aspect, box_h)
+    let key = (path.to_path_buf(), meta.len(), meta.modified().ok());
+    if let Ok(guard) = cache.lock() {
+        if guard.key.as_ref() == Some(&key) {
+            return Arc::clone(&guard.track);
+        }
+    }
+    let track = Arc::new(
+        std::fs::read(path)
+            .map(|b| lumen_ir::CursorTrack::parse_jsonl(&b))
+            .unwrap_or_default(),
+    );
+    if let Ok(mut guard) = cache.lock() {
+        guard.key = Some(key);
+        guard.track = Arc::clone(&track);
+    }
+    track
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn load_cursor_track_cached(
+    path: &std::path::Path,
+) -> std::sync::Arc<lumen_ir::CursorTrack> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<CursorTrackCache>> = OnceLock::new();
+    load_cursor_track_with_cache(
+        CACHE.get_or_init(|| Mutex::new(CursorTrackCache::default())),
+        path,
+    )
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn session_framing_paths(
+    session: &crate::timeline_session::TimelineSession,
+) -> (std::path::PathBuf, Option<std::path::PathBuf>) {
+    let ir = session.session_ir();
+    let root = session.root();
+    let cursor_path = root.join(&ir.telemetry.input);
+    let cam_path = ir
+        .materials
+        .values()
+        .find(|m| m.kind == lumen_ir::MaterialKind::CameraVideo)
+        .map(|m| root.join(&m.rel_path));
+    (cursor_path, cam_path)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn load_framing_inputs(
+    cursor_path: Option<&std::path::Path>,
+    cam_path: Option<&std::path::Path>,
+) -> FramingInputs {
+    FramingInputs {
+        cursor_track: cursor_path
+            .map(load_cursor_track_cached)
+            .unwrap_or_default(),
+        has_camera_file: cam_path.is_some_and(|p| p.is_file()),
+    }
+}
+
+/// Evaluates the live camera layout, stage bounds, and reframed viewport crop
+/// matching `LiveCameraState::resolve_live_viewport` so hit-testing aligns 1:1
+/// with rendered pixels across 16:9, 9:16 `smart_crop`, `split_top`, and 1:1.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn resolve_active_framing(
+    ir: &lumen_ir::ProjectIr,
+    inputs: &FramingInputs,
+    screen_id: &str,
+    tl_us: i64,
+    src_us: i64,
+    video_aspect: f32,
+) -> ActiveFraming {
+    let eval_cam = crate::playback_camera::effective_camera(
+        lumen_ir::eval_camera(ir, lumen_ir::TimeUs(tl_us)),
+        inputs.has_camera_file,
+    );
+    let (camera_layout, has_camera) = match eval_cam {
+        Some(c) => (c.stage_layout_key(), true),
+        None => ("hidden", false),
     };
-    let origin_x = (box_x + (box_w - w) * 0.5) / cw;
-    let origin_y = (box_y + (box_h - h) * 0.5) / ch;
-    let size_w = (w / cw).max(1e-4);
-    let size_h = (h / ch).max(1e-4);
-    (origin_x, origin_y, size_w, size_h)
+    let stage = lumen_ir::resolve_stage_layout(&ir.canvas, video_aspect, camera_layout, has_camera);
+    let viewport = lumen_ir::eval_reframe_viewport(
+        ir,
+        &inputs.cursor_track,
+        screen_id,
+        lumen_ir::TimeUs(src_us),
+        video_aspect,
+        &stage,
+    );
+    ActiveFraming {
+        camera_layout,
+        has_camera,
+        viewport,
+    }
 }
 
 /// Converts a drag rect reported in raw `PreviewSlot` UV coords (`0..=1`) into
-/// source-video UV coords by inverting card padding, letterboxing, and zoom.
-#[allow(dead_code)]
+/// source-video UV coords through the unified stage layout and reframed viewport.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) fn slot_rect_to_source_uv(
     canvas: &lumen_ir::Canvas,
     video_aspect: f32,
-    zoom: lumen_ir::EvaluatedZoom,
+    camera_layout: &str,
+    has_camera: bool,
+    viewport: lumen_ir::ViewportCrop,
     rect: [f32; 4],
     is_arrow: bool,
 ) -> [f32; 4] {
-    let (origin_x, origin_y, size_w, size_h) = card_uv_bounds(canvas, video_aspect);
-    let scale = zoom.scale.max(1.0);
+    let stage = lumen_ir::resolve_stage_layout(canvas, video_aspect, camera_layout, has_camera);
+    let origin_x = stage.card_origin_uv[0];
+    let origin_y = stage.card_origin_uv[1];
+    let size_w = stage.card_size_uv[0].max(1e-4);
+    let size_h = stage.card_size_uv[1].max(1e-4);
     let map_pt = |u: f32, v: f32| -> (f32, f32) {
         let cu = (u - origin_x) / size_w;
         let cv = (v - origin_y) / size_h;
-        let su = zoom.center_x + (cu - 0.5) / scale;
-        let sv = zoom.center_y + (cv - 0.5) / scale;
+        let (su, sv) = viewport.card_uv_to_source_uv(cu, cv);
         (su.clamp(0.0, 1.0), sv.clamp(0.0, 1.0))
     };
     if is_arrow {
@@ -78,20 +187,24 @@ pub(crate) fn slot_rect_to_source_uv(
 }
 
 /// Exact inverse of [`slot_rect_to_source_uv`]: projects a source-video UV
-/// annotation rect into raw `PreviewSlot` UV coords (`0..=1`) under `zoom`.
-#[allow(dead_code)]
+/// annotation rect into raw `PreviewSlot` UV coords (`0..=1`) under `viewport`.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) fn source_uv_to_slot_rect(
     canvas: &lumen_ir::Canvas,
     video_aspect: f32,
-    zoom: lumen_ir::EvaluatedZoom,
+    camera_layout: &str,
+    has_camera: bool,
+    viewport: lumen_ir::ViewportCrop,
     rect: [f32; 4],
     is_arrow: bool,
 ) -> [f32; 4] {
-    let (origin_x, origin_y, size_w, size_h) = card_uv_bounds(canvas, video_aspect);
-    let scale = zoom.scale.max(1.0);
+    let stage = lumen_ir::resolve_stage_layout(canvas, video_aspect, camera_layout, has_camera);
+    let origin_x = stage.card_origin_uv[0];
+    let origin_y = stage.card_origin_uv[1];
+    let size_w = stage.card_size_uv[0].max(1e-4);
+    let size_h = stage.card_size_uv[1].max(1e-4);
     let map_pt = |su: f32, sv: f32| -> (f32, f32) {
-        let cu = (su - zoom.center_x) * scale + 0.5;
-        let cv = (sv - zoom.center_y) * scale + 0.5;
+        let (cu, cv) = viewport.source_uv_to_card_uv(su, sv);
         (origin_x + cu * size_w, origin_y + cv * size_h)
     };
     if is_arrow {
@@ -106,147 +219,9 @@ pub(crate) fn source_uv_to_slot_rect(
 }
 
 #[cfg(test)]
-mod coord_tests {
-    use super::{slot_rect_to_source_uv, source_uv_to_slot_rect};
+#[path = "preview_layout_tests.rs"]
+mod tests;
 
-    fn test_canvas() -> lumen_ir::Canvas {
-        lumen_ir::Canvas {
-            width: 1920,
-            height: 1080,
-            fps: 60,
-            aspect: "16:9".into(),
-            background: lumen_ir::Background {
-                kind: lumen_ir::BackgroundKind::Gradient,
-                angle_deg: 0,
-                stops: vec!["#000".into(), "#000".into()],
-            },
-            padding_ratio: 0.06,
-            corner_radius_px: 16.0,
-            shadow_intensity: 0.0,
-        }
-    }
-
-    #[test]
-    fn inverts_padding_and_active_zoom() {
-        let canvas = test_canvas();
-        let mapped = slot_rect_to_source_uv(
-            &canvas,
-            16.0 / 9.0,
-            lumen_ir::EvaluatedZoom::IDENTITY,
-            [0.06, 0.06, 0.88, 0.88],
-            false,
-        );
-        assert!(mapped[0].abs() < 1e-4 && mapped[1].abs() < 1e-4);
-        assert!((mapped[2] - 1.0).abs() < 1e-4 && (mapped[3] - 1.0).abs() < 1e-4);
-
-        let zoomed = slot_rect_to_source_uv(
-            &canvas,
-            16.0 / 9.0,
-            lumen_ir::EvaluatedZoom {
-                center_x: 0.5,
-                center_y: 0.5,
-                scale: 2.0,
-            },
-            [0.06, 0.06, 0.88, 0.88],
-            false,
-        );
-        assert!((zoomed[0] - 0.25).abs() < 1e-4 && (zoomed[2] - 0.5).abs() < 1e-4);
-    }
-
-    #[test]
-    fn roundtrips_box_and_arrow_across_zooms() {
-        let canvas = test_canvas();
-        let cases = [
-            (
-                lumen_ir::EvaluatedZoom::IDENTITY,
-                [0.22, 0.28, 0.31, 0.24],
-                false,
-            ),
-            (
-                lumen_ir::EvaluatedZoom {
-                    center_x: 0.45,
-                    center_y: 0.52,
-                    scale: 2.0,
-                },
-                [0.25, 0.30, 0.28, 0.22],
-                false,
-            ),
-            (
-                lumen_ir::EvaluatedZoom {
-                    center_x: 0.5,
-                    center_y: 0.5,
-                    scale: 1.5,
-                },
-                [0.20, 0.30, 0.72, 0.65],
-                true,
-            ),
-        ];
-        for (zoom, slot_rect, is_arrow) in cases {
-            let src = slot_rect_to_source_uv(&canvas, 16.0 / 9.0, zoom, slot_rect, is_arrow);
-            let back = source_uv_to_slot_rect(&canvas, 16.0 / 9.0, zoom, src, is_arrow);
-            for i in 0..4 {
-                assert!(
-                    (back[i] - slot_rect[i]).abs() < 1e-4,
-                    "roundtrip mismatch idx={i}: got={} expected={}",
-                    back[i],
-                    slot_rect[i]
-                );
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod golden {
-    use super::fit_stage;
-
-    /// Independent truth source: spike `App.tsx::fit()` semantics
-    /// (`w = min(stage_w - margin, (stage_h - margin) * aspect)`, then
-    /// `h = w / aspect`, both `Math.floor`d, clamped to minimums) with the
-    /// hand-computed values below.
-    const ASPECT_16_9: f64 = 16.0 / 9.0;
-
-    #[test]
-    fn wide_stage_height_bounds_the_fit() {
-        // avail (1248, 788): w = min(1248, 788 × 16/9 = 1400.89) = 1248 → h = 702
-        assert_eq!(
-            fit_stage(1280.0, 820.0, ASPECT_16_9, 32.0, 160.0, 90.0),
-            (1248.0, 702.0)
-        );
-    }
-
-    #[test]
-    fn narrow_stage_width_bounds_the_fit() {
-        // avail (568, 788): w = 568 → h = 568 × 9/16 = 319.5 → floor 319
-        assert_eq!(
-            fit_stage(600.0, 820.0, ASPECT_16_9, 32.0, 160.0, 90.0),
-            (568.0, 319.0)
-        );
-    }
-
-    #[test]
-    fn tiny_stage_clamps_to_minimums() {
-        // avail (138, 68) → fit w = 120.89 < min 160 → clamp (160, 90)
-        assert_eq!(
-            fit_stage(170.0, 100.0, ASPECT_16_9, 32.0, 160.0, 90.0),
-            (160.0, 90.0)
-        );
-    }
-
-    #[test]
-    fn exact_fit_has_no_letterbox() {
-        // 4:3 stage exactly fitting a 4:3 stage with no margin.
-        assert_eq!(
-            fit_stage(1000.0, 750.0, 4.0 / 3.0, 0.0, 0.0, 0.0),
-            (1000.0, 750.0)
-        );
-    }
-
-    #[test]
-    fn degenerate_stage_still_meets_minimums() {
-        assert_eq!(
-            fit_stage(50.0, 50.0, ASPECT_16_9, 32.0, 160.0, 90.0),
-            (160.0, 90.0)
-        );
-    }
-}
+#[cfg(all(test, any(windows, target_os = "macos")))]
+#[path = "preview_layout_framing_tests.rs"]
+mod framing_tests;

@@ -58,6 +58,40 @@ pub(crate) fn sync_preview_slot(
     Ok(())
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+#[tauri::command]
+pub(crate) fn preview_slot_size(
+    state: tauri::State<'_, AppState>,
+    stage_width: f64,
+    stage_height: f64,
+) -> (f64, f64) {
+    let aspect = state
+        .timeline
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.as_ref().map(|s| {
+                let c = &s.session_ir().canvas;
+                let ratio = c.width as f64 / c.height.max(1) as f64;
+                if ratio.is_finite() && ratio > 0.0 {
+                    ratio
+                } else {
+                    STAGE_ASPECT
+                }
+            })
+        })
+        .unwrap_or(STAGE_ASPECT);
+    crate::preview_layout::fit_stage(
+        stage_width,
+        stage_height,
+        aspect,
+        SLOT_MARGIN,
+        SLOT_MIN_W,
+        SLOT_MIN_H,
+    )
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 #[tauri::command]
 pub(crate) fn preview_slot_size(stage_width: f64, stage_height: f64) -> (f64, f64) {
     crate::preview_layout::fit_stage(

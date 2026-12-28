@@ -112,6 +112,7 @@ fn make_audio_ir_for_duration(
             padding_ratio: 0.0,
             corner_radius_px: 0.0,
             shadow_intensity: 0.0,
+            framing_mode: None,
         },
         telemetry: Telemetry {
             input: "telemetry/input.jsonl".into(),

@@ -6,9 +6,12 @@
 //! `compare_golden_packs` compares two packs (e.g. Windows vs macOS) with [`lumen_media::ssim`].
 
 use std::path::Path;
+use std::time::Instant;
 
+use lumen_export::export_audio::ExportStageTimings;
 use lumen_ir::{
-    DirProjectStore, ProjectIr, ProjectPackage, SegmentAnchor, TimeUs, TrackKind, timeline_duration,
+    ApplyPolicy, Command, DirProjectStore, EditorSession, ProjectIr, ProjectPackage, SegmentAnchor,
+    TimeUs, TrackKind, Transaction, VALID_CANVAS_ASPECTS, timeline_duration,
 };
 use lumen_media::open_decoder;
 use serde::{Deserialize, Serialize};
@@ -39,6 +42,15 @@ pub struct FrameSsimResult {
     pub index: usize,
     pub pts_us: i64,
     pub ssim: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct GoldenRenderReport {
+    pub manifest: CrossSsimManifest,
+    pub frames_exported: usize,
+    pub wall_secs: f64,
+    pub ssim_frame0: f64,
+    pub timings: ExportStageTimings,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -99,6 +111,32 @@ pub fn trim_ir_to_duration(ir: &ProjectIr, max_dur_us: i64) -> ProjectIr {
     out
 }
 
+fn apply_aspect_override(ir: ProjectIr, aspect: &str) -> Result<ProjectIr, String> {
+    if !VALID_CANVAS_ASPECTS.contains(&aspect) {
+        return Err(format!(
+            "invalid aspect `{aspect}`; expected one of: {}",
+            VALID_CANVAS_ASPECTS.join(", ")
+        ));
+    }
+    let mut session = EditorSession::new(ir);
+    session
+        .commit(Transaction {
+            policy: ApplyPolicy::Proposal,
+            expected_project: None,
+            expected_context: None,
+            summary: "set_canvas_layout".into(),
+            commands: vec![Command::SetCanvasLayout {
+                aspect: aspect.to_owned(),
+                framing_mode: None,
+            }],
+        })
+        .map_err(|e| format!("stage SetCanvasLayout({aspect}): {e}"))?;
+    session
+        .accept_proposal()
+        .map_err(|e| format!("accept SetCanvasLayout({aspect}): {e}"))?;
+    Ok(session.ir().clone())
+}
+
 /// Verifies `project_dir`, exports up to `seconds` via the native hardware encoder,
 /// and saves sampled decoded luma `.y8` planes + `manifest.json` under `out_dir`.
 pub fn render_golden_pack(
@@ -107,6 +145,27 @@ pub fn render_golden_pack(
     seconds: i64,
     sample_indices: &[usize],
 ) -> Result<CrossSsimManifest, String> {
+    render_golden_pack_with_aspect(project_dir, out_dir, seconds, sample_indices, None)
+        .map(|r| r.manifest)
+}
+
+/// Like [`render_golden_pack`], optionally overriding the canvas layout via
+/// `Command::SetCanvasLayout` in memory and returning export timing telemetry.
+pub fn render_golden_pack_with_aspect(
+    project_dir: &Path,
+    out_dir: &Path,
+    seconds: i64,
+    sample_indices: &[usize],
+    aspect: Option<&str>,
+) -> Result<GoldenRenderReport, String> {
+    if let Some(a) = aspect {
+        if !VALID_CANVAS_ASPECTS.contains(&a) {
+            return Err(format!(
+                "invalid aspect `{a}`; expected one of: {}",
+                VALID_CANVAS_ASPECTS.join(", ")
+            ));
+        }
+    }
     let store = DirProjectStore::open(project_dir);
     let pkg = ProjectPackage::open_and_verify(&store)
         .map_err(|e| format!("open_and_verify {}: {e}", project_dir.display()))?;
@@ -116,12 +175,17 @@ pub fn render_golden_pack(
     } else {
         full_dur
     };
-    let trimmed = trim_ir_to_duration(&pkg.project.ir, max_dur_us);
+    let mut trimmed = trim_ir_to_duration(&pkg.project.ir, max_dur_us);
+    if let Some(a) = aspect {
+        trimmed = apply_aspect_override(trimmed, a)?;
+    }
     std::fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
     let out_mp4 = out_dir.join("export.mp4");
+    let export_started = Instant::now();
     let export =
         lumen_export::export_project::export_project(project_dir, &trimmed, &out_mp4, 8_000_000)
             .map_err(|e| format!("export_project: {e}"))?;
+    let wall_secs = export_started.elapsed().as_secs_f64();
 
     let fps = trimmed.canvas.fps.max(1);
     let half_frame_us = 500_000 / i64::from(fps);
@@ -224,7 +288,13 @@ pub fn render_golden_pack(
     let json = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
     std::fs::write(out_dir.join("manifest.json"), json)
         .map_err(|e| format!("write manifest.json: {e}"))?;
-    Ok(manifest)
+    Ok(GoldenRenderReport {
+        manifest,
+        frames_exported: export.frames,
+        wall_secs,
+        ssim_frame0: export.ssim_frame0,
+        timings: export.timings,
+    })
 }
 
 fn load_luma_verified(

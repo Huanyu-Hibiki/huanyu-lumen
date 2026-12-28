@@ -15,8 +15,11 @@ pub struct PlaybackSession {
     pub(crate) clock: lumen_media::AudioClock,
     pub(crate) duration_us: i64,
     pub(crate) pos_handle: Arc<AtomicI64>,
+    pub(crate) project_root: Option<std::path::PathBuf>,
+    pub(crate) muted: bool,
     #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     pub(crate) generation: u64,
+    pub(crate) last_audio_sig: Option<u64>,
 }
 
 impl PlaybackSession {
@@ -51,7 +54,10 @@ impl PlaybackSession {
             clock,
             duration_us,
             pos_handle,
+            project_root: None,
+            muted,
             generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+            last_audio_sig: None,
         })
     }
 
@@ -78,27 +84,8 @@ impl PlaybackSession {
             .map_err(|e| e.to_string())?;
         let duration_us = lumen_ir::timeline_duration(ir).0.max(1);
         let engine = lumen_media::PlaybackEngine::new(dec);
-        let audio_mat = ir
-            .materials
-            .values()
-            .find(|m| m.kind == MaterialKind::MicAudio)
-            .or_else(|| {
-                ir.materials
-                    .values()
-                    .find(|m| m.kind == MaterialKind::SystemAudio)
-            });
-        let (mut samples, sample_rate) = audio_mat
-            .and_then(|m| {
-                let bytes = std::fs::read(project_root.join(&m.rel_path)).ok()?;
-                let pcm = lumen_media::parse_pcm_mono(&bytes).ok()?;
-                Some((pcm.samples, pcm.sample_rate.max(8_000)))
-            })
-            .unwrap_or_else(|| (Vec::new(), 48_000));
-        let target_len =
-            ((duration_us as u128 * u128::from(sample_rate)) / 1_000_000).max(480) as usize;
-        if samples.len() < target_len {
-            samples.resize(target_len, 0.0);
-        }
+        let (samples, sample_rate) =
+            crate::playback_audio::build_project_audio_buffer(project_root, ir, duration_us);
         let clock = lumen_media::AudioClock::start(Arc::from(samples), sample_rate, muted)
             .map_err(|e| e.to_string())?;
         let pos_handle = clock.position_handle();
@@ -107,7 +94,10 @@ impl PlaybackSession {
             clock,
             duration_us,
             pos_handle,
+            project_root: Some(project_root.to_path_buf()),
+            muted,
             generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+            last_audio_sig: Some(crate::playback_audio::audio_projection_signature(ir)),
         })
     }
 
@@ -234,8 +224,8 @@ pub(crate) fn render_loop(
             screen_origin_us,
             cam_origin_delta,
             cursor_style,
-            cursor_path,
             zoom,
+            viewport,
             eval_cam,
             cam_path,
             annotations,
@@ -265,24 +255,32 @@ pub(crate) fn render_loop(
             let c = lumen_ir::eval_camera(ir, lumen_ir::TimeUs(tl_us));
             let sub = lumen_ir::eval_subtitle(ir, lumen_ir::TimeUs(tl_us));
             let anns = lumen_ir::eval_annotations(ir, screen_id, lumen_ir::TimeUs(src_us));
+            cam_state.sync_cursor_path(Some(session.root().join(&ir.telemetry.input)));
+            let v_aspect = screen_mat
+                .and_then(|(_, m)| Some(m.width? as f32 / m.height?.max(1) as f32))
+                .unwrap_or(16.0 / 9.0);
+            let has_cam_file = cam_state.has_camera_file_cached(current_gen, cam_path.as_deref());
+            let c = crate::playback_camera::effective_camera(c, has_cam_file);
+            let vp = cam_state.resolve_live_viewport(ir, screen_id, src_us, v_aspect, c);
             (
                 ir.canvas.clone(),
                 src_us,
                 scr_origin,
                 cam_delta,
                 ir.cursor,
-                Some(session.root().join(&ir.telemetry.input)),
                 ZoomState {
                     center_x: z.center_x,
                     center_y: z.center_y,
                     scale: z.scale,
                 },
+                Some(vp),
                 c,
                 cam_path,
                 anns,
                 sub,
             )
         } else {
+            cam_state.sync_cursor_path(None);
             (
                 fallback_canvas.clone(),
                 clock_pos.max(0),
@@ -294,8 +292,8 @@ pub(crate) fn render_loop(
                     size_scale: 1.0,
                     click_ripple: false,
                 },
-                None,
                 ZoomState::default(),
+                None,
                 None,
                 None,
                 Vec::new(),
@@ -303,16 +301,9 @@ pub(crate) fn render_loop(
             )
         };
         cam_state.sync_project(current_gen, cam_path);
-        cam_state.sync_cursor_path(cursor_path);
         let cursor =
             cam_state.sample_cursor(source_us.saturating_add(screen_origin_us), cursor_style);
-        let webcam = eval_cam.map(|c| lumen_render::WebcamOverlay {
-            preferred: c.preferred,
-            dwell_us: c.dwell_us,
-            layout: c.layout,
-            mirror: c.mirror,
-            circular: c.circular,
-        });
+        let webcam = eval_cam.map(crate::playback_camera::to_webcam_overlay);
         let (cam_frame, cam_matte) = eval_cam
             .map(|c| {
                 cam_state.sample(
@@ -365,6 +356,7 @@ pub(crate) fn render_loop(
                     uv_stride: frame.uv_stride,
                 }),
                 zoom,
+                viewport,
                 cursor,
                 webcam,
                 camera_video,
@@ -378,6 +370,7 @@ pub(crate) fn render_loop(
                 canvas: &canvas,
                 video: None,
                 zoom: ZoomState::default(),
+                viewport: None,
                 cursor: None,
                 webcam: None,
                 camera_video: None,
