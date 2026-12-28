@@ -85,8 +85,10 @@ jobs:
 
   macos-release:
     if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_dmg) || (github.event_name == 'pull_request' && github.event.label.name == 'build-dmg') }}
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
     steps:
       - uses: actions/checkout@v7
 
